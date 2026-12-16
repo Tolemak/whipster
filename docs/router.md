@@ -6,16 +6,19 @@
 
 In the **Router** tab you make pools of work, such as tests, reviews or your own "Big refactors", and drop agents into them. The **Connections** tab suggests a sensible setup made from the tools you connected.
 
-- A task goes to the first agent in the pool that has limit left. The order is yours, or whoever has most of the limit left goes first.
-- **In background**: Whipster starts the agent itself. Without a check command the agent may only read. With one, it works in a separate Git worktree, Whipster runs the check and gives the agent one more try if it fails. Nothing is committed or merged for you.
+- A task goes to one agent from the pool. With **smart**, the default, the first one is the free agent with the most limit left, corrected by how it did in this pool over the last 30 days. You can also choose the most limit left alone, or your own order.
+- If that agent fails or runs out of its limit, the next one in the pool takes the task over and the report says so. If everyone is busy in this folder, the task waits in a queue.
+- **In background**: Whipster starts the agent itself. Without a check command the agent may only read. With one, it works in a separate Git worktree, Whipster runs the check and gives the agent one more try if it fails. Nothing is committed for you.
+- **Decisions**: a finished change that passed its check waits for a decision: accept, send back with notes (at most twice) or reject. The lead decides by default. For each pool you can choose another agent or yourself. An accepted change lands in your project folder without a commit, and only if it fits. A rejected one is kept as a patch file.
 - **In open session**: the task goes to a session open in the same folder and starts when that agent ends its turn.
-- Each pool asks you before a task is passed on, or not, as you choose. You always approve a check command for background work.
+- Each pool asks you before a task is passed on, or not, as you choose. When you decide about changes, you also approve each check command, once per folder; **Settings** lists the remembered ones. When an agent decides, plain commands such as `npm ci && npm test` start without asking, and you are asked only about commands with other shell syntax, paths outside the project or names of secret files. A check command runs the project's own code with your permissions.
 - One agent hands out work. The others may pass on parts of a received task only if the pool allows it, at most three steps deep.
 - An agent working in a folder with many projects can point a task at one of them.
 - **Subagents**: when the lead tries to start its own subagent and a pool can take work now, Whipster stops it and tells it to use `send_task`. The subagent starts as usual when the router is off or not running in that session, nobody is free, or a task failed or was refused since your last prompt. Kinds listed in **Settings**, such as `browser`, always start. A `Workflow` in Claude Code is not stopped.
-- You can stop a background task and read its report in the Router tab.
+- You can stop a background task, read its report and decide about its change in the Router tab. **Results** shows finished tasks, accepted changes, typical time and tokens per agent and pool, and how often you were asked.
+- Tasks and reports are kept in `~/.whipster/tasks.json`, so they outlive a restart. A task that was running when Whipster closed is marked as not finished. Results are kept for 31 days.
 
-Agents reach the router over MCP with `list_agents`, `send_task`, `wait_for_result`, `wait_for_task` and `finish_task`. Press **Connect router** next to a tool and start a new session in it.
+Agents reach the router over MCP with `list_agents`, `send_task`, `wait_for_result`, `decide_change`, `wait_for_task` and `finish_task`. Press **Connect router** next to a tool and start a new session in it.
 
 The subagent check uses the `PreToolUse` hook of Claude Code, Codex and Grok. OpenCode does not have it in Whipster yet. If you connected a tool in an earlier version, disconnect it and connect it again. In Codex a subagent's own subagents are checked too, because its hook does not say who asks.
 
@@ -45,4 +48,4 @@ Everything you set in the app is in `~/.whipster/config.json`. Open it from the 
 }
 ```
 
-If the file has a mistake, the previous settings stay in use and the app shows what is wrong. With `commands` you can replace the built-in way of starting an agent in the background with your own command.
+If the file has a mistake, the previous settings stay in use and the app shows what is wrong. With `commands` you can replace the built-in way of starting an agent in the background with your own command. It then makes the worktree and runs the check itself. If it prints one JSON object, Whipster reads `worktree`, `tokens`, `limit`, `tests` and `removed` from it.

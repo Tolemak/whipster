@@ -31,7 +31,7 @@ The whip is confirmed in a live Claude Code desktop session. Everything else is 
 
 ![Pools of work with agents in order and their limits](docs/router.png)
 
-The **Router** tab passes work between your agents: you make pools, such as tests or reviews, and the first agent in a pool with limit left takes the task, in the background or in its open session. Agents reach it over MCP. How pools, subagents and the config file work: [router and settings](docs/router.md).
+The **Router** tab passes work between your agents: you make pools, such as tests or reviews, and a free agent with plenty of limit left takes the task, in the background or in its open session. The lead agent, another one or you decide whether a finished change comes in. Agents reach it over MCP. How pools, subagents and the config file work: [router and settings](docs/router.md).
 
 ## Usage
 
@@ -63,7 +63,8 @@ To see it work without any agent, run `npm run demo` in a second terminal.
 - Approvals and the whip start enabled for Claude Desktop only. You can enable other tools and limit everything to chosen folders.
 - Commands with shell operators, variables, quotes, paths outside the project or names of secret files are never approved automatically.
 - Listed test and lint commands run the project's own code. Remove them from the list for projects you do not trust.
-- No AI model makes the decisions, and nothing leaves your computer. Prompts are not sent to the app.
+- No AI model answers approvals in your sessions, and prompts are not sent to the app. In the Router the lead agent decides by default about changes made in the background, and plain check commands start without asking. Choose yourself in a pool to decide about both.
+- Whipster itself sends nothing out. Tasks you route go to the agents in the pool, and their texts and reports are kept in `~/.whipster/tasks.json`.
 - If Whipster is closed or you do not answer within a minute, the tool shows its usual prompt.
 - The whip stops after three uses per prompt, when the agent asks a question, in plan mode and while background work runs. It cannot wake a session that is already idle.
 
