@@ -8,7 +8,7 @@ import { parseSettings } from "./core/settings.ts";
 import { currentShift } from "./core/shift.ts";
 import { dayOf } from "./core/usage.ts";
 import type { AppState } from "./core/types.ts";
-import { LANG_KEY, THEME_KEY } from "./keys.ts";
+import { AUTHOR_URL, LANG_KEY, REPO_URL, THEME_KEY } from "./keys.ts";
 import type { PetPose, WhipsterApi } from "./ui/api.ts";
 import { Pet } from "./ui/Pet.tsx";
 
@@ -131,6 +131,15 @@ afterEach(() => {
 
 describe("App", () => {
   beforeEach(() => mount(<App />));
+
+  it("links to the project and its author", async () => {
+    await mount(<App />);
+    const links = [...container.querySelectorAll<HTMLAnchorElement>("footer a")].map(({ href, target }) => [href, target]);
+    expect(links).toEqual([
+      [REPO_URL, "_blank"],
+      [AUTHOR_URL, "_blank"],
+    ]);
+  });
 
   it("switches theme and language from the page and the bar", () => {
     act(() => button("Jasny motyw").click());

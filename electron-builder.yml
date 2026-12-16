@@ -1,0 +1,23 @@
+appId: pl.tolemak.whipster
+productName: Whipster
+copyright: Copyright © 2026 Tolemak
+publish: null
+directories:
+  output: release
+files:
+  - dist
+  - dist-electron
+  - bridge
+  - "!node_modules"
+artifactName: Whipster-${version}-${os}-${arch}.${ext}
+win:
+  target: nsis
+mac:
+  category: public.app-category.developer-tools
+  identity: "-"
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+linux:
+  category: Development
+  target: AppImage

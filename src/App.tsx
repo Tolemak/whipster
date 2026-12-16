@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { PRESETS, suggestFlow } from "./core/flow.ts";
 import { CLIENTS, type AppState } from "./core/types.ts";
 import { CLIENT_NAMES, initialLang, isLang, MESSAGES, otherLang, SOURCE_NAMES, type Lang, type Messages } from "./i18n.ts";
-import { APP_NAME, LANG_KEY, THEME_KEY } from "./keys.ts";
+import { APP_NAME, AUTHOR_URL, LANG_KEY, REPO_URL, THEME_KEY } from "./keys.ts";
 import { readStored, writeStored } from "./storage.ts";
 import { initialTheme, otherTheme, type Theme } from "./theme.ts";
 import type { TolemakLangEvent, TolemakThemeEvent } from "./tolemak-bar/tolemak-bar.ts";
@@ -186,6 +186,15 @@ export function App() {
             {tab === "settings" && <SettingsForm settings={state.settings} text={text} />}
           </div>
         )}
+        <footer>
+          <a href={REPO_URL} target="_blank" rel="noreferrer">
+            {text.onGitHub}
+          </a>
+          {" · "}
+          <a href={AUTHOR_URL} target="_blank" rel="noreferrer">
+            Tolemak
+          </a>
+        </footer>
       </main>
       {state !== null && <Overseer state={state} text={text} onHit={onHit} />}
       <tolemak-bar

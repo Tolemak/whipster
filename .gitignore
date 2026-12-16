@@ -13,3 +13,4 @@ dist-electron/
 coverage/
 *.local
 *.log
+release/

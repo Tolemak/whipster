@@ -10,7 +10,9 @@
     "typecheck": "tsc -b",
     "test": "vitest run --coverage",
     "build": "tsc -b && vite build && vite build --config vite.electron.config.ts && vite build --config vite.electron.config.ts --mode preload",
-    "capture": "npm run build && electron scripts/capture.mjs"
+    "capture": "npm run build && electron scripts/capture.mjs",
+    "package": "npm run build && electron-builder --publish never",
+    "smoke": "node scripts/smoke.mjs"
   },
   "dependencies": {
     "react": "19.3.1",
@@ -23,6 +25,7 @@
     "@vitejs/plugin-react": "6.1.2",
     "@vitest/coverage-v8": "5.0.5",
     "electron": "45.7.0",
+    "electron-builder": "26.18.0",
     "happy-dom": "21.0.4",
     "oxlint": "1.90.0",
     "typescript": "7.0.2",
@@ -34,5 +37,11 @@
     "node": ">=24"
   },
   "description": "A pixel catgirl with a whip that watches your AI coding agents, answers simple approvals and keeps them on task.",
-  "main": "dist-electron/main.js"
+  "main": "dist-electron/main.js",
+  "author": "Tolemak",
+  "homepage": "https://github.com/Tolemak/whipster",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Tolemak/whipster.git"
+  }
 }

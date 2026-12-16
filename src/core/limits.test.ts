@@ -8,9 +8,9 @@ describe("claudeReading", () => {
   it("reads every window and its reset", () => {
     const output = [
       "You are currently using your subscription",
-      "Current session: 45% used · 2h 44m of 5h · resets 5:30pm (Europe/Warsaw)",
-      "Current week (all models): 17.4% used · day 7 of 7 · resets Dec 16, 8pm (Europe/Warsaw)",
-      "Current week (Fable): 99% used · resets Jan 2, 12am (Europe/Warsaw)",
+      "Current session: 45% used · 2h 30m of 5h · resets 5:30pm (Etc/UTC)",
+      "Current week (all models): 17.4% used · day 7 of 7 · resets Dec 16, 8pm (Etc/UTC)",
+      "Current week (Fable): 99% used · resets Jan 2, 12am (Etc/UTC)",
     ].join("\n");
     expect(claudeReading(output, NOW)).toEqual({
       remaining: 55,
