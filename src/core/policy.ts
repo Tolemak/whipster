@@ -23,7 +23,7 @@ const UNSAFE_ARGUMENT = /^(?:--output|--ext-diff|--textconv|--no-index)|\.\.|^[/
 const HIDDEN_PATH = /(?:[=:,]|^-\w+)[/~]|[=,][a-z]:/iu;
 const CHECKER =
   /^(?:npm|npx|pnpm|yarn|bun|bunx|node|deno|tsc|vitest|jest|eslint|oxlint|pytest|python3?|py|uv|ruff|mypy|cargo|go|php|composer|phpunit|make|dotnet|mvn|gradle|bundle|rake|(?:\.\/)?(?:gradlew|mvnw|vendor\/bin\/[\w-]+))$/u;
-const OUTWARD = /(?:^|:)(?:publish|unpublish|deploy|release|push|upload|login)(?:$|:)/iu;
+const OUTWARD = /(?:^|:)(?:publish|unpublish|deploy|release|push|upload|login)(?:$|:)|^(?:-g|--global|--location=global)$/iu;
 const SENSITIVE =
   /(?:^|[\\/:=])(?:\.env[^\\/]*|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.git-credentials|auth\.json|credentials[^\\/]*|secrets?[^\\/]*|id_(?:rsa|ed25519|ecdsa)[^\\/]*|[^\\/]*\.(?:pem|key|pfx|p12|kdbx))(?:$|[\\/])/iu;
 const READ_TOOLS: Readonly<Record<string, string>> = { Read: "file_path", Glob: "path", Grep: "path" };

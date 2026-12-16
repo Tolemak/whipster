@@ -64,6 +64,7 @@ export class Router {
   private readonly waiters = new Set<() => void>();
   private readonly running = new Map<string, () => void>();
   private readonly settling = new Set<string>();
+  private readonly judges = new Map<string, Client>();
   private readonly released = new Set<string>();
   private readonly options: RouterOptions;
 
@@ -302,6 +303,7 @@ export class Router {
       toSource: takers[0] ?? session.source,
       wanted: asString(args.to) === "" ? null : (takers[0] ?? null),
       flow: flow.id,
+      pool: pool.id,
       kind: pool.name,
       text: detail,
       brief: text,
@@ -430,9 +432,11 @@ export class Router {
   }
 
   private judge(task: RouterTask, source: Source): void {
+    this.judges.set(task.id, clientOf(source));
     this.replace(task);
     const job: Job = { id: task.id, client: clientOf(source), cwd: task.cwd, text: task.brief, check: "", place: task.place, notes: "", judges: true };
     const onJudged = ({ failure, report: text, seal }: JobResult) => {
+      this.judges.delete(task.id);
       const current = this.find(task.id);
       if (current === undefined || !isOpen(current)) {
         return;
@@ -449,6 +453,7 @@ export class Router {
       });
     };
     this.running.set(task.id, this.options.launch(job, onJudged, () => {}));
+    this.dispatch();
   }
 
   private async decideBySender(session: Session, args: JsonObject): Promise<string> {
@@ -495,8 +500,10 @@ export class Router {
     if (notes === "") {
       throw new RouterError("Give notes: what is wrong and what done looks like.");
     }
-    if (task.rounds >= MAX_ROUNDS) {
-      const text = `This change has already been sent back ${MAX_ROUNDS} times. Accept it, reject it or finish it yourself.`;
+    const isLast = task.rounds >= MAX_ROUNDS;
+    if (isLast || this.heirs(task).length === 0) {
+      const reason = isLast ? `This change has already been sent back ${MAX_ROUNDS} times.` : "Nobody can correct this change now.";
+      const text = `${reason} Accept it, reject it or finish it yourself.`;
       this.replace({ ...task, earlier: joined(task.earlier, text) });
       return text;
     }
@@ -513,7 +520,7 @@ export class Router {
   private poolOf(task: RouterTask): Pool | undefined {
     const routing = this.options.routing();
     const flow = activeFlow(routing) === null ? undefined : routing.flows.find(({ id }) => id === task.flow);
-    return flow?.pools.find((item) => isNamed(item, task.kind));
+    return flow?.pools.find(({ id }) => id === task.pool);
   }
 
   private isForUser(task: RouterTask): boolean {
@@ -532,7 +539,8 @@ export class Router {
 
   private isBusy(client: Client, cwd: string): boolean {
     return this.tasks.some(
-      (task) => task.background && task.state === "working" && clientOf(task.toSource) === client && related(task.cwd, cwd),
+      (task) =>
+        task.background && task.state === "working" && (this.judges.get(task.id) ?? clientOf(task.toSource)) === client && related(task.cwd, cwd),
     );
   }
 

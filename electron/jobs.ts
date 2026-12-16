@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Failure } from "../src/core/history.ts";
@@ -67,12 +67,13 @@ function execute(
   input: string,
   signal: AbortSignal,
   temp?: string,
+  extra: NodeJS.ProcessEnv = {},
 ): Promise<Outcome> {
   if (signal.aborted) {
     return Promise.resolve({ ok: false, stdout: "", stderr: "" });
   }
   return new Promise((resolve) => {
-    const options = { cwd, env: environment(temp), windowsHide: true, detached: !IS_WINDOWS };
+    const options = { cwd, env: { ...environment(temp), ...extra }, windowsHide: true, detached: !IS_WINDOWS };
     const child =
       typeof command === "string"
         ? spawn(command, { ...options, shell: true })
@@ -141,8 +142,8 @@ function ownResult(outcome: Outcome, fields: readonly string[]): JobResult {
   };
 }
 
-async function git(cwd: string, args: readonly string[]): Promise<string> {
-  const { ok, stdout, stderr } = await execute(["git", "-C", cwd, ...args], cwd, "", AbortSignal.timeout(GIT_LIMIT_MS));
+async function git(cwd: string, args: readonly string[], extra?: NodeJS.ProcessEnv): Promise<string> {
+  const { ok, stdout, stderr } = await execute(["git", "-C", cwd, ...args], cwd, "", AbortSignal.timeout(GIT_LIMIT_MS), undefined, extra);
   if (!ok) {
     throw new Error(stderr.trim());
   }
@@ -164,8 +165,18 @@ async function writePatch(root: string, place: string, file: string): Promise<st
     throw new Error(`${place} is not a separate worktree of this project`);
   }
   const base = await baseOf(root, place);
-  await git(place, ["add", "--all"]);
-  const tree = await git(place, ["write-tree"]);
+  const index = await git(place, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+  const draft = { GIT_INDEX_FILE: `${file}.index` };
+  if (existsSync(index)) {
+    copyFileSync(index, draft.GIT_INDEX_FILE);
+  }
+  let tree = "";
+  try {
+    await git(place, ["add", "--all"], draft);
+    tree = await git(place, ["write-tree"], draft);
+  } finally {
+    rmSync(draft.GIT_INDEX_FILE, { force: true });
+  }
   await git(place, ["diff", "--binary", "--no-color", "--no-ext-diff", `--output=${file}`, base, tree]);
   return tree;
 }

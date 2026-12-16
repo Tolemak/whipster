@@ -170,7 +170,10 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
       fakeCodex(work);
       const { place } = await perform({ check });
       fakeCodex('console.log("VERDICT: accept");');
+      const status = () => execFileSync("git", ["-C", place, "status", "--porcelain"], { encoding: "utf8" });
+      const before = status();
       const { seal } = await perform({ place, judges: true });
+      expect(status()).toBe(before);
       writeFileSync(join(place, "late.txt"), "late");
       await expect(settleChange(join(home, "runs"), shop, place, "accept", seal)).rejects.toThrow("after they were judged");
       expect(existsSync(join(shop, "menu.txt"))).toBe(false);

@@ -13,6 +13,7 @@ export interface RouterTask {
   readonly toSource: Source;
   readonly wanted: Source | null;
   readonly flow: string;
+  readonly pool: string;
   readonly kind: string;
   readonly text: string;
   readonly brief: string;
@@ -76,6 +77,7 @@ function parseTask(value: unknown): RouterTask | null {
     toSource,
     wanted: oneOf(SOURCES, raw.wanted),
     flow: asString(raw.flow),
+    pool: asString(raw.pool),
     kind: asString(raw.kind),
     text: asString(raw.text),
     brief: asString(raw.brief),

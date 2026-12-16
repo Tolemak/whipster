@@ -194,7 +194,8 @@ describe("the check command", () => {
     await send({ check: "git reset --hard" });
     await send({ check: "npm run deploy:prod" });
     await send({ check: "npm publish" });
-    expect(confirm).toHaveBeenCalledTimes(3);
+    await send({ check: "npm install -g typescript" });
+    expect(confirm).toHaveBeenCalledTimes(4);
   });
 
   it("is asked about once per folder when the user decides", async () => {
@@ -277,6 +278,22 @@ describe("a decision about a change", () => {
     await decide("redo", "Add prices");
     end(1, { failure: "limit", place: "" });
     expect(launch.mock.calls[2]?.[0]).toMatchObject({ client: "grok", place: "C:/runs/a", notes: "Add prices" });
+  });
+
+  it("keeps waiting when nobody can correct it", async () => {
+    await work();
+    limits = { codex: 1, grok: 1 };
+    expect((await decide("redo", "Add prices")).text).toContain("Nobody can correct this change now");
+    expect(router.snapshot()[0]).toMatchObject({ state: "done", decision: "wait", place: "C:/runs/a" });
+  });
+
+  it("stays with its pool when another one takes over the name", async () => {
+    const pools = [{ id: "a", name: "code", providers: ["codex"], ask: false, background: true, decider: "user" }];
+    routing = parseRouting({ active: "f", flows: [{ id: "f", main: "claude-desktop", pools }] });
+    await work();
+    const renamed = [{ ...pools[0], name: "old" }, { id: "b", name: "code", providers: ["grok"] }];
+    routing = parseRouting({ active: "f", flows: [{ id: "f", main: "claude-desktop", pools: renamed }] });
+    expect((await decide("accept")).text).toContain("The user decides");
   });
 
   it("stays with the flow it was sent under", async () => {
@@ -363,6 +380,15 @@ describe("a decision about a change", () => {
       await vi.waitFor(() => expect(router.snapshot()[0]).toMatchObject({ state: "done", decision: "wait" }));
       expect(await read()).toContain("You decide about this change");
       expect(settle).not.toHaveBeenCalled();
+    });
+
+    it("keeps the judge busy and frees the author", async () => {
+      routing = flow({ decider: "grok", pick: "order" });
+      await work();
+      await send();
+      await send();
+      expect(clients()).toEqual(["codex", "grok", "codex"]);
+      expect(router.snapshot()[2]?.state).toBe("queued");
     });
 
     it("stops with the task", async () => {
