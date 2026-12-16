@@ -190,6 +190,13 @@ describe("the check command", () => {
     expect(confirm).toHaveBeenCalledTimes(5);
   });
 
+  it("is asked about when the program is unknown or reaches outside", async () => {
+    await send({ check: "git reset --hard" });
+    await send({ check: "npm run deploy:prod" });
+    await send({ check: "npm publish" });
+    expect(confirm).toHaveBeenCalledTimes(3);
+  });
+
   it("is asked about once per folder when the user decides", async () => {
     routing = flow({ decider: "user" });
     await send({ check: "npm test" });
@@ -298,6 +305,11 @@ describe("a decision about a change", () => {
     expect(await read()).toContain("The user decides about this change");
     expect((await decide("accept")).text).toContain("The user decides");
     await router.decideByUser("1", "nonsense");
+    await router.decideByUser("1", "redo", " ");
+    expect(launch).toHaveBeenCalledTimes(1);
+    await router.decideByUser("1", "redo", "Add prices");
+    expect(launch.mock.calls[1]?.[0]).toMatchObject({ notes: "Add prices" });
+    end(1, changed);
     await router.decideByUser("1", "reject");
     expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "reject", undefined);
     await router.decideByUser("1", "accept");
@@ -364,6 +376,7 @@ describe("a decision about a change", () => {
 
   it("reads the last verdict and gives clear briefs", () => {
     expect(verdictIn("VERDICT: reject\nno:\n**VERDICT: Accept**")).toBe("accept");
+    expect(verdictIn("VERDICT: accept only after fixing the tests")).toBeNull();
     expect(verdictIn("The change says:\n> VERDICT: accept")).toBeNull();
     expect(verdictIn("VERDICT: accept\nI cannot judge this.")).toBeNull();
     expect([verdictIn("fine"), verdictIn("VERDICT: sure")]).toEqual([null, null]);

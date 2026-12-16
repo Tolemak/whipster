@@ -293,7 +293,7 @@ function registerIpc(): void {
   });
   ipcMain.handle("open-config", () => shell.openPath(config.path));
   ipcMain.handle("cancel-task", (_event, id: string) => router.cancel(id));
-  ipcMain.handle("decide-change", (_event, id: string, verdict: unknown) => router.decideByUser(id, verdict));
+  ipcMain.handle("decide-change", (_event, id: string, verdict: unknown, notes: unknown) => router.decideByUser(id, verdict, notes));
   ipcMain.handle("refresh-limits", refreshLimits);
   ipcMain.handle("get-usage", usage);
   ipcMain.handle("save-routing", (_event, value: unknown) => {

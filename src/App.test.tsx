@@ -428,6 +428,18 @@ describe("App", () => {
       act(() => button("Przyjmij").click());
       act(() => button("Odrzuć").click());
       expect(api.decideChange.mock.calls).toEqual([["1", "accept"], ["1", "reject"]]);
+      expect(button("Odeślij").disabled).toBe(true);
+      const notes = container.querySelector<HTMLInputElement>(".decide input");
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(notes, "Dodaj ceny");
+        notes?.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      act(() => button("Odeślij").click());
+      expect(api.decideChange).toHaveBeenLastCalledWith("1", "redo", "Dodaj ceny");
+      const newer = Array.from({ length: 9 }, (_, index) => ({ ...task, id: String(index + 2), state: "done", endedAt: 2000 }) as const);
+      act(() => push({ ...STATE, tasks: [{ ...task, state: "done", decision: "wait", endedAt: 60_000 }, ...newer] }));
+      expect(container.querySelectorAll(".tasks li")).toHaveLength(9);
+      expect(container.querySelectorAll(".decide")).toHaveLength(1);
       act(() => push({ ...STATE, tasks: [{ ...task, state: "failed", failure: "limit", endedAt: 305_000 }] }));
       expect(container.querySelector(".tasks")?.textContent).toContain("5 min 4 s · koniec limitu");
     });

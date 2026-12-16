@@ -181,6 +181,19 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
       expect(await settleChange(join(home, "runs"), shop, place, "accept", seal)).toContain("not committed");
     });
 
+    it("brings in only the task's change after the project moves to an older branch", async () => {
+      git("branch", "older");
+      writeFileSync(join(shop, "unrelated.txt"), "other work");
+      git("add", "-A");
+      git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "unrelated");
+      fakeCodex(work);
+      const { place } = await perform({ check });
+      git("checkout", "-q", "older");
+      await settle(place, "accept");
+      expect(readFileSync(join(shop, "menu.txt"), "utf8")).toBe("menu");
+      expect(existsSync(join(shop, "unrelated.txt"))).toBe(false);
+    });
+
     it("leaves a patch behind when it is rejected", async () => {
       fakeCodex(work);
       const { place } = await perform({ check });

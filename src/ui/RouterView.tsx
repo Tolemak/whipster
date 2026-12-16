@@ -45,6 +45,26 @@ function detailsOf(task: RouterTask, text: Messages, lang: Lang): string {
   return ["", ...spent, ...tokens, ...failure, ...decision].join(" · ");
 }
 
+const isWaiting = (task: RouterTask) => task.decision === "wait" && !isOpen(task);
+
+function Decision({ id, text }: { readonly id: string; readonly text: Messages }) {
+  const [notes, setNotes] = useState("");
+  return (
+    <span className="decide">
+      <button type="button" onClick={() => void window.whipster.decideChange(id, "accept")}>
+        {text.accept}
+      </button>
+      <button type="button" onClick={() => void window.whipster.decideChange(id, "reject")}>
+        {text.reject}
+      </button>
+      <input aria-label={text.notes} placeholder={text.notes} maxLength={2000} value={notes} onChange={(event) => setNotes(event.target.value)} />
+      <button type="button" disabled={notes.trim() === ""} onClick={() => void window.whipster.decideChange(id, "redo", notes)}>
+        {text.sendBack}
+      </button>
+    </span>
+  );
+}
+
 function Tasks({ state, text, lang }: Props & { readonly lang: Lang }) {
   return (
     <section className="card tasks">
@@ -53,7 +73,7 @@ function Tasks({ state, text, lang }: Props & { readonly lang: Lang }) {
       <ul>
         {state.tasks
           .toReversed()
-          .slice(0, SHOWN_TASKS)
+          .filter((task, index) => index < SHOWN_TASKS || isWaiting(task))
           .map((task) => {
             const preset = PRESETS.find((name) => name === task.kind);
             return (
@@ -64,16 +84,7 @@ function Tasks({ state, text, lang }: Props & { readonly lang: Lang }) {
                   {preset === undefined ? task.kind : text.presets[preset]}
                   {detailsOf(task, text, lang)}
                 </span>
-                {task.decision === "wait" && !isOpen(task) && (
-                  <span className="decide">
-                    <button type="button" onClick={() => void window.whipster.decideChange(task.id, "accept")}>
-                      {text.accept}
-                    </button>
-                    <button type="button" onClick={() => void window.whipster.decideChange(task.id, "reject")}>
-                      {text.reject}
-                    </button>
-                  </span>
-                )}
+                {isWaiting(task) && <Decision id={task.id} text={text} />}
                 {task.background && isOpen(task) && (
                   <button type="button" onClick={() => void window.whipster.cancelTask(task.id)}>
                     {text.stop}

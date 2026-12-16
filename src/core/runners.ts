@@ -99,9 +99,11 @@ export function judgeBrief(job: Job, patch: string): string {
   ].join("\n\n");
 }
 
+const VERDICT_LINE = /^[\s*_#`]*VERDICT:[\s*_`]*(?:(accept)[\s*_`.]*$|(redo|reject)\b)/iu;
+
 export function verdictIn(text: string): Verdict | null {
   const last = text.trim().split("\n").at(-1) ?? "";
-  return oneOf(VERDICTS, /^[\s*_#`]*VERDICT:[\s*_`]*(\w+)/iu.exec(last)?.[1]?.toLowerCase());
+  return oneOf(VERDICTS, VERDICT_LINE.exec(last)?.slice(1).find(Boolean)?.toLowerCase());
 }
 
 export function retryOf(job: Job, output: string): string {

@@ -154,11 +154,16 @@ const headOf = (folder: string) => git(folder, ["rev-parse", "HEAD"]);
 
 const sharedOf = async (folder: string) => canonical(await git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
 
+async function baseOf(root: string, copy: string): Promise<string> {
+  const first = (await git(copy, ["log", "--walk-reflogs", "--format=%H", "HEAD"]).catch(() => "")).split("\n").at(-1);
+  return first || git(root, ["merge-base", await headOf(root), await headOf(copy)]);
+}
+
 async function writePatch(root: string, place: string, file: string): Promise<string> {
   if (canonical(await rootOf(place)) === canonical(root) || (await sharedOf(place)) !== (await sharedOf(root))) {
     throw new Error(`${place} is not a separate worktree of this project`);
   }
-  const base = await git(root, ["merge-base", await headOf(root), await headOf(place)]);
+  const base = await baseOf(root, place);
   await git(place, ["add", "--all"]);
   const tree = await git(place, ["write-tree"]);
   await git(place, ["diff", "--binary", "--no-color", "--no-ext-diff", `--output=${file}`, base, tree]);
@@ -215,7 +220,7 @@ async function change({ job, options, name, brief, temp, signal, onPlace }: Run)
     await git(root, ["worktree", "add", "--detach", copy, "HEAD"]);
   }
   onPlace(copy);
-  const base = await git(root, ["merge-base", await headOf(root), await headOf(copy)]);
+  const base = await baseOf(root, copy);
   const cwd = join(copy, inside);
   let tokens: number | null = null;
 

@@ -233,6 +233,11 @@
   grid-column: 2;
 }
 
+.tasks .decide input {
+  flex: 1;
+  min-width: 0;
+}
+
 .stats table {
   width: 100%;
   border-collapse: collapse;
