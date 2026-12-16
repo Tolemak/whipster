@@ -110,6 +110,13 @@
           },
           "description": "Kinds of subagents that always start without the router, for example because they need tools the other agents do not have."
         },
+        "checks": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Check commands you have allowed, each as: folder $ command."
+        },
         "whipMode": {
           "enum": [
             "auto",
@@ -216,10 +223,26 @@
                     },
                     "pick": {
                       "enum": [
-                        "order",
-                        "limit"
+                        "smart",
+                        "limit",
+                        "order"
                       ],
-                      "default": "order"
+                      "default": "smart",
+                      "description": "Who goes first: the most limit left corrected by past results, the most limit left, or your order."
+                    },
+                    "decider": {
+                      "enum": [
+                        "lead",
+                        "user",
+                        "claude-desktop",
+                        "claude-cli",
+                        "claude-other",
+                        "codex",
+                        "grok",
+                        "opencode"
+                      ],
+                      "default": "lead",
+                      "description": "Who accepts or rejects finished changes. Unless it is the user, plain check commands start without asking."
                     },
                     "ask": {
                       "type": "boolean",

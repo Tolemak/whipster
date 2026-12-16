@@ -1,0 +1,105 @@
+import { amount, FAILURES, oneOf, VERDICTS, type Failure, type Verdict } from "./history.ts";
+import { asArray, asObject, asString } from "./json.ts";
+import { SOURCES, type Source } from "./types.ts";
+
+export const TASK_STATES = ["queued", "working", "done", "failed"] as const;
+export type TaskState = (typeof TASK_STATES)[number];
+
+export interface RouterTask {
+  readonly id: string;
+  readonly from: string;
+  readonly fromSource: Source;
+  readonly to: string;
+  readonly toSource: Source;
+  readonly wanted: Source | null;
+  readonly kind: string;
+  readonly text: string;
+  readonly brief: string;
+  readonly check: string;
+  readonly notes: string;
+  readonly state: TaskState;
+  readonly failure: Failure | null;
+  readonly result: string;
+  readonly earlier: string;
+  readonly failed: readonly Source[];
+  readonly place: string;
+  readonly decision: Verdict | "wait" | null;
+  readonly rounds: number;
+  readonly tokens: number | null;
+  readonly returned: boolean;
+  readonly hops: number;
+  readonly background: boolean;
+  readonly cwd: string;
+  readonly sentAt: number;
+  readonly startedAt: number | null;
+  readonly endedAt: number | null;
+}
+
+const RESULT_LIMIT = 8000;
+const HEAD = 3500;
+const MARK_ROOM = 60;
+const MAX_KEPT = 30;
+const UNREAD_FOR_MS = 7 * 24 * 60 * 60 * 1000;
+
+export const isOpen = ({ state }: Pick<RouterTask, "state">): boolean => state === "queued" || state === "working";
+
+export function shorten(text: string, limit = RESULT_LIMIT): string {
+  const clean = text.trim();
+  if (clean.length <= limit) {
+    return clean;
+  }
+  const head = Math.min(HEAD, Math.floor(limit / 2));
+  const tail = limit - head - MARK_ROOM;
+  return `${clean.slice(0, head)}\n\n[… ${clean.length - head - tail} characters left out …]\n\n${clean.slice(-tail)}`;
+}
+
+export function trimmed(tasks: readonly RouterTask[], now: number): readonly RouterTask[] {
+  const isWanted = ({ returned, decision, endedAt }: RouterTask) =>
+    (!returned || decision === "wait") && (endedAt ?? now) > now - UNREAD_FOR_MS;
+  const latest = new Set(tasks.filter((task) => !isOpen(task) && !isWanted(task)).slice(-MAX_KEPT));
+  return tasks.filter((task) => isOpen(task) || isWanted(task) || latest.has(task));
+}
+
+function parseTask(value: unknown): RouterTask | null {
+  const raw = asObject(value);
+  const [fromSource, toSource, state] = [oneOf(SOURCES, raw.fromSource), oneOf(SOURCES, raw.toSource), oneOf(TASK_STATES, raw.state)];
+  const id = asString(raw.id);
+  if (id === "" || fromSource === null || toSource === null || state === null) {
+    return null;
+  }
+  return {
+    id,
+    from: asString(raw.from),
+    fromSource,
+    to: asString(raw.to),
+    toSource,
+    wanted: oneOf(SOURCES, raw.wanted),
+    kind: asString(raw.kind),
+    text: asString(raw.text),
+    brief: asString(raw.brief),
+    check: asString(raw.check),
+    notes: asString(raw.notes),
+    state,
+    failure: oneOf(FAILURES, raw.failure),
+    result: asString(raw.result),
+    earlier: asString(raw.earlier),
+    failed: SOURCES.filter((source) => asArray(raw.failed).includes(source)),
+    place: asString(raw.place),
+    decision: oneOf([...VERDICTS, "wait"], raw.decision),
+    rounds: amount(raw.rounds) ?? 0,
+    tokens: amount(raw.tokens),
+    returned: raw.returned === true,
+    hops: amount(raw.hops) ?? 1,
+    background: raw.background === true,
+    cwd: asString(raw.cwd),
+    sentAt: amount(raw.sentAt) ?? 0,
+    startedAt: amount(raw.startedAt),
+    endedAt: amount(raw.endedAt),
+  };
+}
+
+export function parseTasks(value: unknown): readonly RouterTask[] {
+  return asArray(value)
+    .map(parseTask)
+    .filter((task) => task !== null);
+}

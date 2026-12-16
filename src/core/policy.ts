@@ -24,7 +24,7 @@ const SENSITIVE =
   /(?:^|[\\/:=])(?:\.env[^\\/]*|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.git-credentials|auth\.json|credentials[^\\/]*|secrets?[^\\/]*|id_(?:rsa|ed25519|ecdsa)[^\\/]*|[^\\/]*\.(?:pem|key|pfx|p12|kdbx))(?:$|[\\/])/iu;
 const READ_TOOLS: Readonly<Record<string, string>> = { Read: "file_path", Glob: "path", Grep: "path" };
 
-function canonical(path: string): string {
+export function canonical(path: string): string {
   const slashes = path.replaceAll("\\", "/").replace(/\/+$/u, "");
   return /^[a-z]:/iu.test(slashes) ? slashes.toLowerCase() : slashes;
 }
@@ -61,6 +61,13 @@ export function isSafeCommand(command: string, rules: readonly string[]): boolea
       return false;
     }
     return !rule.endsWith(" *") || !words.slice(1).some((word) => UNSAFE_ARGUMENT.test(word));
+  });
+}
+
+export function isPlainCheck(check: string): boolean {
+  return check.split(" && ").every((part) => {
+    const words = part.trim().split(/\s+/u);
+    return part.trim() !== "" && !SHELL_SYNTAX.test(part) && !words.some((word) => UNSAFE_ARGUMENT.test(word) || SENSITIVE.test(word));
   });
 }
 

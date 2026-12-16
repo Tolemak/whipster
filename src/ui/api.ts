@@ -19,6 +19,7 @@ export interface WhipsterApi {
   setRouterConnected(client: Client, connected: boolean): Promise<void>;
   saveRouting(routing: Routing): Promise<void>;
   cancelTask(id: string): Promise<void>;
+  decideChange(id: string, verdict: "accept" | "reject"): Promise<void>;
   openConfig(): Promise<void>;
   refreshLimits(): Promise<void>;
   getUsage(): Promise<UsageReport>;

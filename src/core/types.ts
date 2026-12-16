@@ -1,6 +1,7 @@
 import type { Routing } from "./flow.ts";
+import type { History } from "./history.ts";
+import type { RouterTask } from "./ledger.ts";
 import type { Limits } from "./limits.ts";
-import type { RouterTask } from "./router.ts";
 import type { Shift } from "./shift.ts";
 
 export const CLIENTS = ["claude", "codex", "grok", "opencode"] as const;
@@ -60,6 +61,7 @@ export interface Approval {
   readonly toolName: string;
   readonly detail: string;
   readonly handover: boolean;
+  readonly remembers: boolean;
 }
 
 export type Choice = "allow" | "deny" | "pass";
@@ -81,6 +83,7 @@ export interface Settings {
   readonly folders: readonly string[];
   readonly rules: readonly string[];
   readonly ownAgents: readonly string[];
+  readonly checks: readonly string[];
   readonly whipMode: "auto" | "manual";
   readonly maxWhips: number;
   readonly walking: boolean;
@@ -103,4 +106,5 @@ export interface AppState extends Snapshot {
   readonly routing: Routing;
   readonly limits: Limits;
   readonly tasks: readonly RouterTask[];
+  readonly history: History;
 }

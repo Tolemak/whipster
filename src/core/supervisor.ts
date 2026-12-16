@@ -1,3 +1,4 @@
+import type { Answer } from "./history.ts";
 import { asString } from "./json.ts";
 import { isInside, isSafeCall } from "./policy.ts";
 import type { Counter } from "./shift.ts";
@@ -32,6 +33,7 @@ interface Question {
   readonly toolName: string;
   readonly detail: string;
   readonly handover: boolean;
+  readonly remembers: boolean;
 }
 
 export function keyOf(event: Pick<AgentEvent, "source" | "sessionId">): string {
@@ -148,13 +150,13 @@ export class Supervisor {
     }
   }
 
-  async confirm(session: Session, toolName: string, detail: string, signal?: AbortSignal): Promise<boolean> {
-    const reply = await this.ask(session, { toolName, detail, handover: true }, signal);
+  async confirm(session: Session, question: Omit<Question, "handover">, waitMs: number, signal?: AbortSignal): Promise<Answer> {
+    const reply = await this.ask(session, { ...question, handover: true }, waitMs, signal);
     const current = this.sessions.get(session.id);
     if (current !== undefined) {
       this.save({ ...current, state: "working" });
     }
-    return reply.type === "allow";
+    return reply.type === "allow" || reply.type === "deny" ? reply.type : "expired";
   }
 
   whip(id: string): boolean {
@@ -245,10 +247,10 @@ export class Supervisor {
       this.save({ ...session, state: "working" });
       return { type: "allow" };
     }
-    return this.ask(session, { toolName: event.toolName, detail: detailOf(event), handover: false }, signal);
+    return this.ask(session, { toolName: event.toolName, detail: detailOf(event), handover: false, remembers: false }, this.options.waitMs, signal);
   }
 
-  private async ask(session: Session, question: Question, signal?: AbortSignal): Promise<Reply> {
+  private async ask(session: Session, question: Question, waitMs: number, signal?: AbortSignal): Promise<Reply> {
     this.sequence += 1;
     const id = String(this.sequence);
     const approval: Approval = {
@@ -260,7 +262,7 @@ export class Supervisor {
     };
     const { promise, resolve } = Promise.withResolvers<Reply>();
     const giveUp = () => resolve(NONE);
-    const timer = setTimeout(giveUp, this.options.waitMs);
+    const timer = setTimeout(giveUp, waitMs);
     signal?.addEventListener("abort", giveUp, { once: true });
     if (signal?.aborted === true) {
       giveUp();

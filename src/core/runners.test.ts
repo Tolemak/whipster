@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { briefOf, defaultCommand, ownCommand, parseRunners, retryOf, type Job } from "./runners.ts";
 
-const job: Job = { id: "1", client: "codex", cwd: "C:/shop", text: "Fix the cart", check: "npm test" };
+const job: Job = { id: "1", client: "codex", cwd: "C:/shop", text: "Fix the cart", check: "npm test", place: "", notes: "", judges: false };
 
 describe("runners", () => {
   it("lets an agent change files only when there is a check", () => {

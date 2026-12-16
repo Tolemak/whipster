@@ -89,7 +89,11 @@ beforeEach(async () => {
     sessions: () => supervisor.snapshot().sessions,
     inScope: () => true,
     realPath: (path) => path,
-    confirm: (session, title, detail, signal) => supervisor.confirm(session, title, detail, signal),
+    confirm: (session, { title, detail, remembers }, signal) => supervisor.confirm(session, { toolName: title, detail, remembers }, 5000, signal),
+    isKnownCheck: () => false,
+    rememberCheck: () => {},
+    settle: () => Promise.resolve(""),
+    now: Date.now,
     onChange: vi.fn<() => void>(),
     canLaunch: () => false,
     launch: () => () => {},
@@ -131,6 +135,12 @@ describe("hook bridge", () => {
     await runHook("claude", { hook_event_name: "Stop" });
     expect(onTurnEnd.mock.calls).toEqual([["claude", true], ["claude", false]]);
     expect(supervisor.snapshot().sessions[0]?.state).toBe("idle");
+  });
+
+  it("ends the task of an agent that ran out of its limit", async () => {
+    const limitHit = vi.spyOn(router, "limitHit");
+    await runHook("claude", { hook_event_name: "StopFailure", error: "rate_limit" });
+    expect(limitHit).toHaveBeenCalledWith("claude-desktop:s");
   });
 
   it("makes Grok continue with its plan", async () => {
@@ -261,6 +271,13 @@ describe("router over MCP", () => {
   it("stays away from agents that Whipster started itself", async () => {
     const env = { WHIPSTER_RUN: "1" };
     expect(JSON.stringify(await speak("claude", [call("list_agents")], env))).toContain("Do it yourself");
+  });
+
+  it("does not take a session from another folder for the caller", async () => {
+    await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: join(home, "shop") });
+    expect(JSON.stringify(await speak("claude", [call("list_agents")]))).toContain("You are claude-desktop");
+    await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: "/elsewhere" });
+    expect(JSON.stringify(await speak("claude", [call("list_agents")]))).toContain("cannot tell");
   });
 
   it("explains an unknown session and a closed app", async () => {

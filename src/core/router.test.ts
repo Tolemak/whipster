@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRouting, suggestFlow, type Routing } from "./flow.ts";
 import { currentLimits, typedReading, type Reading } from "./limits.ts";
-import { Router, type RouterOptions } from "./router.ts";
+import type { Answer } from "./history.ts";
+import { Router, type Request, type RouterOptions } from "./router.ts";
+import type { JobResult } from "./runners.ts";
 import type { Client, Session, Source } from "./types.ts";
 
 const FOLDER = "C:/work/shop";
@@ -11,11 +13,12 @@ const person = (source: Source, cwd = FOLDER, id = `${source}:1`): Session => ({
 const lead = person("claude-desktop");
 const codex = person("codex");
 const grok = person("grok");
-const pool = (extra: object = {}) => ({ id: "t", name: "tests", providers: ["codex", "grok"], ask: false, shared: true, ...extra });
+const pool = (extra: object = {}) => ({ id: "t", name: "tests", providers: ["codex", "grok"], ask: false, shared: true, decider: "user", ...extra });
 const using = (extra: object = {}, rest: object = {}) =>
   parseRouting({ flows: [{ id: "f", name: "Team", main: "claude-desktop", pools: [pool(extra)] }], active: "f", ...rest });
 const left = (remaining: number): Reading => typedReading(remaining, Date.now());
-const confirm = vi.fn<(session: Session, title: string, detail: string) => Promise<boolean>>();
+const confirm = vi.fn<(session: Session, request: Request) => Promise<Answer>>();
+const ended = (report: string, failure: JobResult["failure"] = null): JobResult => ({ failure, report, tokens: null, place: "" });
 const stop = vi.fn<() => void>();
 const launch = vi.fn<RouterOptions["launch"]>();
 let routing: Routing;
@@ -30,7 +33,7 @@ beforeEach(() => {
   routing = using();
   readings = {};
   sessions = [lead, codex, grok];
-  confirm.mockReset().mockResolvedValue(true);
+  confirm.mockReset().mockResolvedValue("allow");
   stop.mockReset();
   launch.mockReset().mockReturnValue(stop);
   router = new Router({
@@ -44,6 +47,10 @@ beforeEach(() => {
     canLaunch: (client) => client !== "opencode",
     launch,
     waitMs: () => 30,
+    isKnownCheck: () => false,
+    rememberCheck: vi.fn<RouterOptions["rememberCheck"]>(),
+    settle: vi.fn<RouterOptions["settle"]>(),
+    now: Date.now,
   });
 });
 
@@ -87,7 +94,7 @@ describe("subagents of the lead", () => {
     await send(lead, { kind: "nope" });
     await send(lead, { task: "" });
     expect(router.screen(lead)).not.toBeNull();
-    confirm.mockResolvedValue(false);
+    confirm.mockResolvedValue("deny");
     await send(lead);
     expect(router.screen(lead)).toBeNull();
     router.renew(lead.id);
@@ -98,7 +105,7 @@ describe("subagents of the lead", () => {
     routing = background();
     await send(lead);
     expect(router.screen(lead)).toContain("- tests: grok");
-    launch.mock.calls[0]?.[1](false, "broken");
+    launch.mock.calls[0]?.[1](ended("broken", "timeout"));
     expect(router.screen(lead)).toBeNull();
   });
 });
@@ -132,7 +139,7 @@ describe("parseRouting", () => {
         id: "a",
         name: "Flow",
         main: "claude-desktop",
-        pools: [{ id: "1", name: "big refactor", providers: ["grok", "codex"], pick: "limit", ask: true, background: false, shared: false }],
+        pools: [{ id: "1", name: "big refactor", providers: ["grok", "codex"], pick: "limit", decider: "lead", ask: true, background: false, shared: false }],
       },
     ]);
   });
@@ -219,13 +226,13 @@ describe("Router", () => {
 
   it("asks the user when the link says so", async () => {
     routing = using({ ask: true });
-    confirm.mockResolvedValueOnce(false);
+    confirm.mockResolvedValueOnce("deny");
     expect((await send(lead)).error).toBe(true);
     expect(router.snapshot()).toEqual([]);
     expect((await send(lead)).error).toBe(false);
     confirm.mockImplementationOnce(() => {
       sessions = [lead];
-      return Promise.resolve(true);
+      return Promise.resolve("allow");
     });
     expect((await send(lead)).text).toContain("closed");
   });
@@ -293,18 +300,18 @@ describe("background work", () => {
     expect((await router.call(lead, "list_agents", {})).text).toContain("starts in the background");
     expect((await send(lead)).text).toContain("Task 1 was started in the background by codex");
     expect(confirm).not.toHaveBeenCalled();
-    expect(launch.mock.calls[0]?.[0]).toEqual({ id: "1", client: "codex", cwd: FOLDER, text: "Test the cart", check: "" });
+    expect(launch.mock.calls[0]?.[0]).toMatchObject({ id: "1", client: "codex", cwd: FOLDER, text: "Test the cart", check: "" });
     const waiting = router.call(lead, "wait_for_result", { id: "1" });
-    launch.mock.calls[0]?.[1](true, "All good");
+    launch.mock.calls[0]?.[1](ended("All good"));
     expect((await waiting).text).toContain("All good");
     expect(router.snapshot()[0]).toMatchObject({ state: "done", background: true });
   });
 
-  it("always asks the user about a command that checks the work", async () => {
+  it("asks the user who decides about a command that checks the work", async () => {
     await send(lead, { check: "npm test" });
-    expect(confirm.mock.calls[0]?.[2]).toBe("Test the cart\n\n$ npm test");
+    expect(confirm.mock.calls[0]?.[1]).toEqual({ title: "→ codex / grok (tests)", detail: "Test the cart\n\n$ npm test", remembers: true });
     expect(launch.mock.calls[0]?.[0].check).toBe("npm test");
-    confirm.mockResolvedValue(false);
+    confirm.mockResolvedValue("deny");
     expect((await send(lead, { check: "npm test" })).error).toBe(true);
     expect((await send(lead, { check: "a\nb" })).error).toBe(true);
     expect(launch).toHaveBeenCalledTimes(1);
@@ -315,7 +322,7 @@ describe("background work", () => {
     const folder = `${FOLDER}/cart`;
     expect((await send(lead, { folder, check: "npm test" })).error).toBe(false);
     expect(launch.mock.calls[0]?.[0]).toMatchObject({ cwd: folder, text: "Test the cart" });
-    expect(confirm.mock.calls[0]?.[2]).toBe(`Test the cart\n\n${folder}\n\n$ npm test`);
+    expect(confirm.mock.calls[0]?.[1].detail).toBe(`Test the cart\n\n${folder}\n\n$ npm test`);
     expect((await send(lead, { folder: `${FOLDER}/menu` })).text).toContain("by codex");
     const refused = await Promise.all(["C:/work", "cart", `${FOLDER}/../other`, `${FOLDER}/link`, `${FOLDER}/gone`].map((wrong) => send(lead, { folder: wrong })));
     expect(refused.every(({ text }) => text.includes("inside C:/work/shop"))).toBe(true);
@@ -331,21 +338,27 @@ describe("background work", () => {
     expect((await send({ ...lead, cwd: `${FOLDER}/cart` }, { folder: `${FOLDER}/menu` })).error).toBe(true);
   });
 
-  it("gives one agent one task per folder and then picks the next", async () => {
+  it("gives one agent one task per folder, then picks the next and then makes the task wait", async () => {
     await send(lead);
     await send(lead);
     expect(launch.mock.calls.map(([job]) => job.client)).toEqual(["codex", "grok"]);
     expect((await router.call(lead, "list_agents", {})).text).toContain("busy in the background");
-    expect((await send(lead)).text).toContain("Busy or not connected");
+    expect((await send(lead)).text).toContain("is in the queue");
+    expect((await router.call(lead, "wait_for_result", { id: "3" })).text).toContain("waits in the queue, 0 min");
+    expect(launch).toHaveBeenCalledTimes(2);
+    launch.mock.calls[1]?.[1](ended("done"));
+    expect(launch.mock.calls[2]?.[0]).toMatchObject({ id: "3", client: "grok" });
   });
 
   it("does not start an agent twice when two approvals end together", async () => {
-    const approvals: ((value: boolean) => void)[] = [];
+    routing = using({ background: true, providers: ["codex"] });
+    const approvals: ((value: Answer) => void)[] = [];
     confirm.mockImplementation(() => new Promise((resolve) => approvals.push(resolve)));
     const both = [send(lead, { check: "npm test" }), send(lead, { check: "npm test" })];
-    approvals.forEach((resolve) => resolve(true));
+    approvals.forEach((resolve) => resolve("allow"));
     const results = await Promise.all(both);
-    expect(results.map(({ error }) => error)).toEqual([false, true]);
+    expect(results.map(({ error }) => error)).toEqual([false, false]);
+    expect(router.snapshot().map(({ state }) => state)).toEqual(["working", "queued"]);
     expect(launch).toHaveBeenCalledTimes(1);
   });
 
@@ -355,15 +368,18 @@ describe("background work", () => {
     expect((await send(lead)).error).toBe(true);
   });
 
-  it("stops a task and ignores its late report", async () => {
+  it("stops a task and keeps what it had done", async () => {
     await send(lead);
     router.cancel("1");
     router.cancel("1");
-    launch.mock.calls[0]?.[1](true, "late");
+    expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "user", result: "The user stopped this task." });
+    launch.mock.calls[0]?.[1]({ ...ended("half done", "agent"), place: "C:/runs/one" });
     expect(stop).toHaveBeenCalledTimes(1);
-    expect(router.snapshot()[0]).toMatchObject({ state: "failed", result: "The user stopped this task." });
+    const { text } = await router.call(lead, "wait_for_result", { id: "1" });
+    expect(text).toContain("half done");
+    expect(text).toContain("C:/runs/one");
     await send(lead);
-    launch.mock.calls[1]?.[1](false, "broken");
+    launch.mock.calls[1]?.[1](ended("broken", "check"));
     expect(router.snapshot()[1]).toMatchObject({ state: "failed", result: "broken" });
     await send(lead);
     router.stopAll();

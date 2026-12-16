@@ -1,15 +1,23 @@
 import { asArray, asObject, asString } from "./json.ts";
+import { oneOf } from "./history.ts";
 import { clientOf, percent, remainingOf, typedReading, type Limits, type Readings } from "./limits.ts";
 import { CLIENTS, SOURCES, type Client, type Source } from "./types.ts";
 
 export const PRESETS = ["code", "tests", "review", "research", "docs"] as const;
 export type Preset = (typeof PRESETS)[number];
 
+export const PICKS = ["smart", "limit", "order"] as const;
+export type Pick = (typeof PICKS)[number];
+
+export const DECIDERS = ["lead", "user", ...SOURCES] as const;
+export type Decider = (typeof DECIDERS)[number];
+
 export interface Pool {
   readonly id: string;
   readonly name: string;
   readonly providers: readonly Source[];
-  readonly pick: "order" | "limit";
+  readonly pick: Pick;
+  readonly decider: Decider;
   readonly ask: boolean;
   readonly background: boolean;
   readonly shared: boolean;
@@ -32,6 +40,7 @@ export interface Routing {
 
 const NAME_LIMIT = 40;
 const RESERVE = 10;
+const UNKNOWN_LEFT = 50;
 
 function pickKnown<T extends string>(all: readonly T[], value: unknown): readonly T[] {
   const seen = new Set(asArray(value));
@@ -82,7 +91,8 @@ function parseFlow(value: unknown, order: unknown): Flow | null {
         id: asString(pool.id) || cleanName(asString(pool.name)),
         name: cleanName(asString(pool.name)),
         providers: pickKnown(SOURCES, pool.providers),
-        pick: pool.pick === "limit" ? "limit" : "order",
+        pick: oneOf(PICKS, pool.pick) ?? "smart",
+        decider: oneOf(DECIDERS, pool.decider) ?? "lead",
         ask: pool.ask !== false,
         background: pool.background === true,
         shared: pool.shared === true,
@@ -114,11 +124,11 @@ export function parseRouting(value: unknown): Routing {
   };
 }
 
-const SUGGESTED: readonly { name: Preset; clients: readonly Client[]; ask: boolean; pick: Pool["pick"] }[] = [
-  { name: "code", clients: ["codex", "claude", "opencode", "grok"], ask: true, pick: "order" },
-  { name: "tests", clients: ["codex", "grok", "opencode", "claude"], ask: true, pick: "limit" },
-  { name: "review", clients: ["codex", "grok", "claude", "opencode"], ask: false, pick: "order" },
-  { name: "research", clients: ["grok", "codex", "opencode", "claude"], ask: false, pick: "limit" },
+const SUGGESTED: readonly { name: Preset; clients: readonly Client[]; ask: boolean }[] = [
+  { name: "code", clients: ["codex", "claude", "opencode", "grok"], ask: true },
+  { name: "tests", clients: ["codex", "grok", "opencode", "claude"], ask: true },
+  { name: "review", clients: ["codex", "grok", "claude", "opencode"], ask: false },
+  { name: "research", clients: ["grok", "codex", "opencode", "claude"], ask: false },
 ];
 
 export function suggestFlow(connected: Readonly<Record<Client, boolean>>, seen: readonly Source[], name: string): Flow | null {
@@ -131,13 +141,15 @@ export function suggestFlow(connected: Readonly<Record<Client, boolean>>, seen: 
     const source = client === "claude" ? "claude-cli" : client;
     return connected[client] && source !== main ? [source] : [];
   };
-  const pools = SUGGESTED.map(({ name: kind, clients, ask, pick }): Pool => {
+  const pools = SUGGESTED.map(({ name: kind, clients, ask }): Pool => {
     const helpers = clients.filter((client) => client !== lead).flatMap(worker);
     const providers = helpers.length > 0 ? helpers : worker(lead);
-    return { id: kind, name: kind, providers, pick, ask, background: true, shared: false };
+    return { id: kind, name: kind, providers, pick: "smart", ask, background: true, shared: false, decider: "lead" };
   }).filter(({ providers }) => providers.length > 0);
   return main === undefined || pools.length === 0 ? null : { id: "suggested", name, main, pools };
 }
+
+export type Trust = (source: Source) => number;
 
 export function activeFlow(routing: Routing): Flow | null {
   return routing.flows.find(({ id }) => id === routing.active) ?? null;
@@ -149,14 +161,16 @@ export function isUsable(source: Source, routing: Routing, limits: Limits): bool
   return !routing.paused.includes(client) && (left === null || left > routing.reserve);
 }
 
-export function ranked(pool: Pool, limits: Limits): readonly Source[] {
+export function ranked(pool: Pool, limits: Limits, trust: Trust): readonly Source[] {
   if (pool.pick === "order") {
     return pool.providers;
   }
-  const left = (source: Source) => remainingOf(limits, clientOf(source)) ?? -1;
-  return pool.providers.toSorted((a, b) => left(b) - left(a));
+  const left = (source: Source) => remainingOf(limits, clientOf(source));
+  const score = (source: Source) =>
+    pool.pick === "limit" ? (left(source) ?? -1) : (left(source) ?? UNKNOWN_LEFT) * trust(source);
+  return pool.providers.toSorted((a, b) => score(b) - score(a));
 }
 
-export function recipients(pool: Pool, from: Source, routing: Routing, limits: Limits): readonly Source[] {
-  return ranked(pool, limits).filter((source) => source !== from && isUsable(source, routing, limits));
+export function recipients(pool: Pool, from: Source, routing: Routing, limits: Limits, trust: Trust): readonly Source[] {
+  return ranked(pool, limits, trust).filter((source) => source !== from && isUsable(source, routing, limits));
 }

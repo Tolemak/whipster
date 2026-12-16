@@ -71,7 +71,7 @@ function Suggestion({ state, text, onUse }: ViewProps & { readonly onUse: () => 
         {flow.pools.map((pool) => (
           <li key={pool.id}>
             <strong>{labelOf(pool.name)}</strong>: {pool.providers.map((source) => SOURCE_NAMES[source]).join(" → ")}
-            <small> {pool.pick === "limit" ? text.byLimit : text.byOrder}, {pool.ask ? text.asks : text.free}</small>
+            <small> {text.bySmart}, {pool.ask ? text.asks : text.free}</small>
           </li>
         ))}
       </ul>
@@ -174,7 +174,7 @@ export function App() {
                 {text.configProblem} {state.configProblem}
               </p>
             )}
-            {tab === "router" && <RouterView state={state} text={text} onConnect={() => setTab("connections")} />}
+            {tab === "router" && <RouterView state={state} text={text} lang={lang} onConnect={() => setTab("connections")} />}
             {tab === "usage" && <UsageView state={state} text={text} lang={lang} />}
             {tab === "shift" && <ShiftReport shift={state.shift} text={text} />}
             {tab === "connections" && (

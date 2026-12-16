@@ -1,9 +1,12 @@
 import { useState } from "react";
 import { PRESETS, type Flow, type Routing } from "../core/flow.ts";
+import { isOpen, type RouterTask } from "../core/ledger.ts";
 import { clientOf } from "../core/limits.ts";
 import { SOURCES, type AppState } from "../core/types.ts";
-import { SOURCE_NAMES, type Messages } from "../i18n.ts";
+import { SOURCE_NAMES, type Lang, type Messages } from "../i18n.ts";
+import { duration } from "./duration.ts";
 import { Pools } from "./Pools.tsx";
+import { RouterStats } from "./RouterStats.tsx";
 import "./RouterView.css";
 
 interface Props {
@@ -12,6 +15,7 @@ interface Props {
 }
 
 interface ViewProps extends Props {
+  readonly lang: Lang;
   readonly onConnect: () => void;
 }
 
@@ -29,11 +33,19 @@ function newFlow(name: string, connected: AppState["connected"]): Flow {
     id: crypto.randomUUID(),
     name,
     main,
-    pools: [{ id: crypto.randomUUID(), name: "tests", providers, pick: "order", ask: true, background: true, shared: false }],
+    pools: [{ id: crypto.randomUUID(), name: "tests", providers, pick: "smart", ask: true, background: true, shared: false, decider: "lead" }],
   };
 }
 
-function Tasks({ state, text }: Props) {
+function detailsOf(task: RouterTask, text: Messages, lang: Lang): string {
+  const spent = task.endedAt === null ? [] : [duration(task.endedAt - task.sentAt)];
+  const tokens = task.tokens === null ? [] : [`${new Intl.NumberFormat(lang, { notation: "compact" }).format(task.tokens)} ${text.tokens}`];
+  const failure = task.failure === null ? [] : [text.failures[task.failure]];
+  const decision = task.decision === null ? [] : [text.decisions[task.decision]];
+  return ["", ...spent, ...tokens, ...failure, ...decision].join(" · ");
+}
+
+function Tasks({ state, text, lang }: Props & { readonly lang: Lang }) {
   return (
     <section className="card tasks">
       <h2>{text.routed}</h2>
@@ -50,8 +62,19 @@ function Tasks({ state, text }: Props) {
                 <span>
                   {SOURCE_NAMES[task.fromSource]} → {SOURCE_NAMES[task.toSource]} ·{" "}
                   {preset === undefined ? task.kind : text.presets[preset]}
+                  {detailsOf(task, text, lang)}
                 </span>
-                {task.background && task.state === "working" && (
+                {task.decision === "wait" && !isOpen(task) && (
+                  <span className="decide">
+                    <button type="button" onClick={() => void window.whipster.decideChange(task.id, "accept")}>
+                      {text.accept}
+                    </button>
+                    <button type="button" onClick={() => void window.whipster.decideChange(task.id, "reject")}>
+                      {text.reject}
+                    </button>
+                  </span>
+                )}
+                {task.background && isOpen(task) && (
                   <button type="button" onClick={() => void window.whipster.cancelTask(task.id)}>
                     {text.stop}
                   </button>
@@ -60,7 +83,7 @@ function Tasks({ state, text }: Props) {
                 {task.result !== "" && (
                   <details>
                     <summary>{text.report}</summary>
-                    <pre>{task.result}</pre>
+                    <pre>{[task.result, task.place, task.earlier].filter(Boolean).join("\n\n")}</pre>
                   </details>
                 )}
               </li>
@@ -71,7 +94,7 @@ function Tasks({ state, text }: Props) {
   );
 }
 
-export function RouterView({ state, text, onConnect }: ViewProps) {
+export function RouterView({ state, text, lang, onConnect }: ViewProps) {
   const { routing } = state;
   const [picked, setPicked] = useState<string | null>(routing.active);
   const flow = routing.flows.find(({ id }) => id === picked) ?? routing.flows[0];
@@ -118,7 +141,8 @@ export function RouterView({ state, text, onConnect }: ViewProps) {
           <Pools flow={flow} state={state} text={text} onChange={update} onConnect={onConnect} />
         </>
       )}
-      <Tasks state={state} text={text} />
+      <Tasks state={state} text={text} lang={lang} />
+      <RouterStats state={state} text={text} lang={lang} />
     </div>
   );
 }

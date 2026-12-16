@@ -1,6 +1,7 @@
 import type { Counter } from "./core/shift.ts";
 import type { Preset } from "./core/flow.ts";
-import type { TaskState } from "./core/router.ts";
+import type { Answer, Failure } from "./core/history.ts";
+import type { TaskState } from "./core/ledger.ts";
 import type { Client, SessionState, Source } from "./core/types.ts";
 
 export const LANGS = ["pl", "en"] as const;
@@ -36,6 +37,24 @@ const TASK_STATES_PL: Readonly<Record<TaskState, string>> = {
   working: "w toku",
   done: "gotowe",
   failed: "przerwane",
+};
+
+const FAILURES_PL: Readonly<Record<Failure, string>> = {
+  agent: "błąd agenta",
+  check: "nieudane sprawdzenie",
+  limit: "koniec limitu",
+  timeout: "za długo",
+  setup: "nie dało się zacząć",
+  user: "zatrzymane przez Ciebie",
+  closed: "zamknięta sesja",
+  restart: "zamknięty Whipster",
+  nobody: "nikt nie mógł wziąć",
+};
+
+const ANSWERS_PL: Readonly<Record<Answer, string>> = {
+  allow: "zgody",
+  deny: "odmowy",
+  expired: "bez odpowiedzi w porę",
 };
 
 const STATES_PL: Readonly<Record<SessionState, string>> = {
@@ -133,7 +152,30 @@ const pl = {
   byOrder: "moja kolejność",
   byLimit: "najwięcej limitu",
   background: "w tle",
-  backgroundHint: "Whipster sam uruchamia agenta. Komendę sprawdzającą zawsze zatwierdzasz.",
+  bySmart: "inteligentnie",
+  bySmartHint: "Pierwszy jest wolny agent, któremu zostało najwięcej limitu, z poprawką na to, jak radził sobie w tym zbiorniku przez ostatnie 30 dni.",
+  decider: "O zmianach decyduje",
+  deciders: { lead: "prowadzący", user: "ja" },
+  deciderHint: "Ta osoba lub agent przyjmuje, odsyła albo odrzuca gotową zmianę. Gdy nie decydujesz Ty, proste komendy sprawdzające ruszają bez pytania.",
+  accept: "Przyjmij",
+  reject: "Odrzuć",
+  decisions: { wait: "zmiana czeka na decyzję", accept: "zmiana przyjęta", redo: "odesłana do poprawy", reject: "zmiana odrzucona" },
+  results: "Wyniki",
+  noResults: "Jeszcze nie ma wyników z tego okresu.",
+  views: { source: "agent", pool: "zbiornik" },
+  finished: "ukończone",
+  acceptedChanges: "przyjęte zmiany",
+  medianTime: "typowy czas",
+  tokensPerTask: "tokeny na zadanie",
+  takenOver: "przejęte przez innego",
+  notFinished: "Nieukończone",
+  failures: FAILURES_PL,
+  yourAnswers: "Twoje odpowiedzi",
+  answers: ANSWERS_PL,
+  medianWait: "Typowe czekanie",
+  remembers: "Po zgodzie ta komenda w tym folderze nie będzie już wymagać pytania.",
+  checks: "Zapamiętane komendy sprawdzające (folder $ komenda), po jednej w wierszu",
+  backgroundHint: "Whipster sam uruchamia agenta.",
   openSession: "w otwartej sesji",
   openHint: "Zadanie trafia do sesji otwartej w tym samym folderze",
   stop: "Zatrzymaj",
@@ -259,7 +301,40 @@ const en: Messages = {
   byOrder: "my order",
   byLimit: "most limit left",
   background: "in background",
-  backgroundHint: "Whipster starts the agent itself. You always approve the check command.",
+  bySmart: "smart",
+  bySmartHint: "The first one is the free agent with the most limit left, corrected by how it did in this pool over the last 30 days.",
+  decider: "Decides about changes",
+  deciders: { lead: "the lead", user: "me" },
+  deciderHint: "This person or agent accepts, sends back or rejects a finished change. When it is not you, plain check commands start without asking.",
+  accept: "Accept",
+  reject: "Reject",
+  decisions: { wait: "change waits for a decision", accept: "change accepted", redo: "sent back", reject: "change rejected" },
+  results: "Results",
+  noResults: "No results from this period yet.",
+  views: { source: "agent", pool: "pool" },
+  finished: "finished",
+  acceptedChanges: "accepted changes",
+  medianTime: "typical time",
+  tokensPerTask: "tokens per task",
+  takenOver: "taken over by another",
+  notFinished: "Not finished",
+  failures: {
+    agent: "agent error",
+    check: "failed check",
+    limit: "out of limit",
+    timeout: "took too long",
+    setup: "could not start",
+    user: "stopped by you",
+    closed: "session closed",
+    restart: "Whipster closed",
+    nobody: "nobody could take it",
+  },
+  yourAnswers: "Your answers",
+  answers: { allow: "allowed", deny: "denied", expired: "not answered in time" },
+  medianWait: "Typical wait",
+  remembers: "Once allowed, this command will not need a question in this folder again.",
+  checks: "Remembered check commands (folder $ command), one per line",
+  backgroundHint: "Whipster starts the agent itself.",
   openSession: "in open session",
   openHint: "The task goes to a session open in the same folder",
   stop: "Stop",

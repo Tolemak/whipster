@@ -20,6 +20,7 @@ const approval = {
   toolName: "Bash",
   detail: "npm install x",
   handover: false,
+  remembers: false,
 } as const;
 
 const STATE: AppState = {
@@ -48,6 +49,7 @@ const STATE: AppState = {
   routing: parseRouting({}),
   limits: currentLimits({}, {}, 0),
   tasks: [],
+  history: { runs: [], decisions: [], answers: [] },
   configProblem: null,
 };
 
@@ -72,6 +74,7 @@ const api = {
   setConnected: vi.fn<WhipsterApi["setConnected"]>(() => Promise.resolve()),
   setRouterConnected: vi.fn<WhipsterApi["setRouterConnected"]>(() => Promise.resolve()),
   saveRouting: vi.fn<WhipsterApi["saveRouting"]>(() => Promise.resolve()),
+  decideChange: vi.fn<WhipsterApi["decideChange"]>(() => Promise.resolve()),
   cancelTask: vi.fn<WhipsterApi["cancelTask"]>(() => Promise.resolve()),
   openConfig: vi.fn<WhipsterApi["openConfig"]>(() => Promise.resolve()),
   refreshLimits: vi.fn<WhipsterApi["refreshLimits"]>(() => Promise.resolve()),
@@ -272,7 +275,9 @@ describe("App", () => {
 
     it("drops agents into a pool and reorders them", () => {
       click('.pool [aria-label="Usuń: OpenCode"]');
-      expect(pool()).toMatchObject({ name: "tests", providers: ["codex", "grok"], pick: "order", ask: true });
+      expect(pool()).toMatchObject({ name: "tests", providers: ["codex", "grok"], pick: "smart", ask: true });
+      press("inteligentnie");
+      press("najwięcej limitu");
       drag(".agents .opencode", "dragstart");
       drag(".pool", "dragover");
       expect(container.querySelector(".pool")?.className).toContain("over");
@@ -329,9 +334,12 @@ describe("App", () => {
     it("sets how a pool picks, asks and shares, and who hands out work", () => {
       press("pyta o zgodę");
       click(".pool .inline input");
-      press("moja kolejność");
-      expect(pool()).toMatchObject({ pick: "limit", ask: false, shared: true });
+      press("inteligentnie");
+      change(".pool .inline select", "user", "change");
+      apply();
+      expect(pool()).toMatchObject({ pick: "limit", ask: false, shared: true, decider: "user" });
       press("najwięcej limitu");
+      press("moja kolejność");
       change(".agents select", "codex", "change");
       apply();
       expect(flow()?.main).toBe("codex");
@@ -407,12 +415,41 @@ describe("App", () => {
       const task = {
         id: "1", from: "a", fromSource: "claude-desktop", to: "b", toSource: "codex", kind: "tests",
         text: "Test the cart", state: "working", result: "Half done", returned: true, hops: 1, background: true, cwd: "",
+        wanted: null, brief: "", check: "", notes: "", failure: null, earlier: "", failed: [], place: "", decision: null, rounds: 0,
+        tokens: null, sentAt: 1000, startedAt: 1000, endedAt: null,
       } as const;
       act(() => push({ ...STATE, tasks: [task] }));
       expect(container.querySelector(".tasks")?.textContent).toContain("Claude Desktop → Codex · testy");
       expect(container.querySelector(".tasks details")?.textContent).toContain("Half done");
       click(".tasks button");
       expect(api.cancelTask).toHaveBeenCalledWith("1");
+      act(() => push({ ...STATE, tasks: [{ ...task, state: "done", decision: "wait", place: "C:/copy", tokens: 26_386, endedAt: 60_000 }] }));
+      expect(container.querySelector(".tasks")?.textContent).toMatch(/testy · 59 s · 26.+tokeny · zmiana czeka na decyzję/u);
+      act(() => button("Przyjmij").click());
+      act(() => button("Odrzuć").click());
+      expect(api.decideChange.mock.calls).toEqual([["1", "accept"], ["1", "reject"]]);
+      act(() => push({ ...STATE, tasks: [{ ...task, state: "failed", failure: "limit", endedAt: 305_000 }] }));
+      expect(container.querySelector(".tasks")?.textContent).toContain("5 min 4 s · koniec limitu");
+    });
+
+    it("shows how agents and pools did", () => {
+      const at = Date.now();
+      const run = { at, source: "codex", pool: "tests", failure: null, moved: false, ms: 59_000, tokens: 20_000 } as const;
+      const history = {
+        runs: [run, { ...run, failure: "limit", moved: true, tokens: null }, { ...run, at: at - 10 * 86_400_000, source: "grok", pool: "Menu", ms: 7_500_000 }],
+        decisions: [{ at, source: "codex", pool: "tests", verdict: "accept" }],
+        answers: [{ at, answer: "expired", ms: 45_000 }],
+      } as const;
+      expect(container.querySelector(".stats")?.textContent).toContain("Jeszcze nie ma wyników");
+      act(() => push({ ...STATE, history }));
+      const stats = () => container.querySelector(".stats")?.textContent ?? "";
+      expect(stats()).toMatch(/Codex1\/21\/159 s20.+1Nieukończone: koniec limitu 1/u);
+      expect(stats()).toContain("bez odpowiedzi w porę 1. Typowe czekanie: 45 s");
+      act(() => button("30 dni").click());
+      expect(stats()).toContain("Grok1/1—2 h 5 min");
+      act(() => button("zbiornik").click());
+      expect(stats()).toContain("testy1/2");
+      expect(stats()).toContain("Menu1/1");
     });
 
     it("suggests a setup from the connected tools", () => {

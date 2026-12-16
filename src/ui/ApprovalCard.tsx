@@ -27,6 +27,7 @@ export function ApprovalCard({ approval, text }: Props) {
       </strong>
       <small>{approval.cwd}</small>
       <pre>{approval.detail}</pre>
+      {approval.remembers && <small>{text.remembers}</small>}
       <div className="choices">
         <button type="button" className="allow" disabled={!ready} onClick={() => choose("allow")}>
           {text.allow}

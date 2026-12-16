@@ -7,7 +7,8 @@ import { currentLimits, type Readings } from "../src/core/limits.ts";
 import { Router } from "../src/core/router.ts";
 import { addToShift, currentShift, type Counter } from "../src/core/shift.ts";
 import { Supervisor } from "../src/core/supervisor.ts";
-import { CLIENTS, type AppState, type Choice, type Client } from "../src/core/types.ts";
+import { checkLine, isKnownCheck } from "../src/core/settings.ts";
+import { CLIENTS, type AppState, type Choice, type Client, type Source } from "../src/core/types.ts";
 import {
   configPath,
   connect,
@@ -20,7 +21,7 @@ import {
   type Places,
 } from "./integrations.ts";
 import { ConfigFile } from "./config.ts";
-import { startJob } from "./jobs.ts";
+import { settleChange, startJob } from "./jobs.ts";
 import { PetWindow } from "./pet-window.ts";
 import { createBridgeServer, forgetClosed, listen, screenSpawn } from "./server.ts";
 import { readJson, writeJson } from "./store.ts";
@@ -47,6 +48,8 @@ const places: Places = {
 };
 const usageFile = join(places.data, "usage.json");
 const shiftFile = join(places.data, "shift.json");
+const tasksFile = join(places.data, "tasks.json");
+const runsFolder = join(places.data, "runs");
 
 const config = new ConfigFile(places.data, places.bridge);
 let shift = currentShift(readStored(shiftFile), Date.now());
@@ -76,21 +79,35 @@ const router: Router = new Router({
   sessions: () => supervisor.snapshot().sessions,
   inScope: (session) => supervisor.inScope(session),
   realPath,
-  confirm: (session, title, detail, signal) =>
-    supervisor.confirm(session, title, detail, AbortSignal.any([AbortSignal.timeout(ROUTER_WAIT_MS), ...(signal ? [signal] : [])])),
+  confirm: (session, { title, detail, remembers }, signal) =>
+    supervisor.confirm(session, { toolName: title, detail, remembers }, waitMs(session.source), signal),
+  isKnownCheck: (folder, check) => isKnownCheck(config.settings.checks, folder, check),
+  rememberCheck: (folder, check) =>
+    config.saveSettings({ ...config.settings, checks: [...config.settings.checks, checkLine(folder, check)] }),
   canLaunch: (client) => connected[client],
-  launch: (job, finish) =>
+  launch: (job, finish, onPlace) =>
     startJob(
       job,
-      { folder: join(places.data, "runs"), runners: config.commands, timeoutMs: JOB_LIMIT_MS },
-      (ok, report) => {
-        finish(ok, report);
+      { folder: runsFolder, runners: config.commands, timeoutMs: JOB_LIMIT_MS },
+      (result) => {
+        finish(result);
         void refreshLimits();
       },
+      onPlace,
     ),
-  onChange: broadcast,
-  waitMs: (source) => (source.startsWith("claude") ? LONG_WAIT_MS : ROUTER_WAIT_MS),
+  settle: (cwd, place, verdict) => settleChange(runsFolder, cwd, place, verdict),
+  onChange: () => {
+    writeJson(tasksFile, router.saved());
+    broadcast();
+  },
+  waitMs,
+  now: Date.now,
+  saved: readStored(tasksFile),
 });
+
+function waitMs(source: Source): number {
+  return source.startsWith("claude") ? LONG_WAIT_MS : ROUTER_WAIT_MS;
+}
 
 function readStored(path: string): unknown {
   try {
@@ -122,6 +139,7 @@ async function refreshLimits(): Promise<void> {
     wanted.map(async (client) => [client, await readers[client](places.data).catch(() => null)] as const),
   );
   readings = Object.fromEntries(found.filter(([, reading]) => reading !== null)) as Readings;
+  router.dispatch();
   broadcast();
 }
 
@@ -170,6 +188,7 @@ function state(): AppState {
     routing: config.routing,
     limits: limits(),
     tasks: router.snapshot(),
+    history: router.past(),
     shift: currentShift(shift, Date.now()),
   };
 }
@@ -273,6 +292,7 @@ function registerIpc(): void {
   });
   ipcMain.handle("open-config", () => shell.openPath(config.path));
   ipcMain.handle("cancel-task", (_event, id: string) => router.cancel(id));
+  ipcMain.handle("decide-change", (_event, id: string, verdict: unknown) => router.decideByUser(id, verdict));
   ipcMain.handle("refresh-limits", refreshLimits);
   ipcMain.handle("get-usage", usage);
   ipcMain.handle("save-routing", (_event, value: unknown) => {

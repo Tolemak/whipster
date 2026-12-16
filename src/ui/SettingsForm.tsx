@@ -117,6 +117,15 @@ export function SettingsForm({ settings, text }: Props) {
           onBlur={(event) => change({ ownAgents: splitLines(event.target.value) })}
         />
       </label>
+      <label>
+        {text.checks}
+        <textarea
+          key={settings.checks.join("\n")}
+          rows={3}
+          defaultValue={settings.checks.join("\n")}
+          onBlur={(event) => change({ checks: splitLines(event.target.value) })}
+        />
+      </label>
     </div>
   );
 }
