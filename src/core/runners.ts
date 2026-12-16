@@ -18,6 +18,7 @@ export interface JobResult {
   readonly report: string;
   readonly tokens: number | null;
   readonly place: string;
+  readonly seal?: string;
 }
 
 export interface Runner {
@@ -99,8 +100,8 @@ export function judgeBrief(job: Job, patch: string): string {
 }
 
 export function verdictIn(text: string): Verdict | null {
-  const last = Array.from(text.matchAll(/^\W*VERDICT:\W*(\w+)/gimu)).at(-1)?.[1];
-  return oneOf(VERDICTS, last?.toLowerCase());
+  const last = text.trim().split("\n").at(-1) ?? "";
+  return oneOf(VERDICTS, /^\W*VERDICT:\W*(\w+)/iu.exec(last)?.[1]?.toLowerCase());
 }
 
 export function retryOf(job: Job, output: string): string {

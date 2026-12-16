@@ -5,7 +5,7 @@ import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import type { Failure } from "../src/core/history.ts";
 import { asObject, asString, type JsonObject } from "../src/core/json.ts";
-import { isInside } from "../src/core/policy.ts";
+import { canonical, isInside } from "../src/core/policy.ts";
 import { briefOf, defaultCommand, judgeBrief, ownCommand, retryOf, type Job, type JobResult, type Runners } from "../src/core/runners.ts";
 
 const OUTPUT_LIMIT = 200_000;
@@ -152,10 +152,16 @@ async function git(cwd: string, args: readonly string[]): Promise<string> {
 const rootOf = (folder: string) => git(folder, ["rev-parse", "--show-toplevel"]);
 const headOf = (folder: string) => git(folder, ["rev-parse", "HEAD"]);
 
-async function writePatch(root: string, place: string, file: string): Promise<void> {
+const sharedOf = async (folder: string) => canonical(await git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+
+async function writePatch(root: string, place: string, file: string): Promise<string> {
+  if (canonical(await rootOf(place)) === canonical(root) || (await sharedOf(place)) !== (await sharedOf(root))) {
+    throw new Error(`${place} is not a separate worktree of this project`);
+  }
   const base = await git(root, ["merge-base", await headOf(root), await headOf(place)]);
   await git(place, ["add", "--all"]);
   await git(place, ["diff", "--cached", "--binary", "--no-color", "--no-ext-diff", `--output=${file}`, base]);
+  return git(place, ["write-tree"]);
 }
 
 async function removeCopy(folder: string, root: string, place: string): Promise<boolean> {
@@ -168,11 +174,21 @@ async function removeCopy(folder: string, root: string, place: string): Promise<
   );
 }
 
-export async function settleChange(folder: string, cwd: string, place: string, verdict: "accept" | "reject"): Promise<string> {
+export async function settleChange(
+  folder: string,
+  cwd: string,
+  place: string,
+  verdict: "accept" | "reject",
+  seal?: string,
+): Promise<string> {
   const root = await rootOf(cwd);
   const file = join(folder, `change-${randomBytes(4).toString("hex")}.patch`);
   mkdirSync(folder, { recursive: true });
-  await writePatch(root, place, file);
+  const found = await writePatch(root, place, file);
+  if (seal !== undefined && seal !== found) {
+    rmSync(file, { force: true });
+    throw new Error("the files changed after they were judged");
+  }
   if (verdict === "accept") {
     await git(root, ["apply", "--whitespace=nowarn", file]);
     rmSync(file, { force: true });
@@ -225,7 +241,7 @@ async function change({ job, options, name, brief, temp, signal, onPlace }: Run)
   const tracked = await git(copy, ["diff", "--name-status", base]);
   const added = await git(copy, ["ls-files", "--others", "--exclude-standard"]);
   if (head === base && tracked === "" && added === "") {
-    const isGone = await removeCopy(options.folder, root, copy);
+    const isGone = !(isAgain && failure !== null) && (await removeCopy(options.folder, root, copy));
     return { failure, tokens, report: `${report}\n\nNo files were changed.`, place: isGone ? "" : copy };
   }
   const commits = head === base ? [] : [`The agent committed its work in the worktree, up to ${head.slice(0, 12)}.`];
@@ -236,12 +252,12 @@ async function change({ job, options, name, brief, temp, signal, onPlace }: Run)
 async function judge({ job, options, name, brief, temp, signal }: Run): Promise<JobResult> {
   const file = join(options.folder, `${name}.patch`);
   try {
-    await writePatch(await rootOf(job.cwd), job.place, file);
+    const seal = await writePatch(await rootOf(job.cwd), job.place, file);
     const patch = readFileSync(file, "utf8");
     if (patch.length > PATCH_LIMIT) {
       return { failure: "setup", report: "The change is too long to be judged in one piece.", tokens: null, place: job.place };
     }
-    return await read({ job, options, name, brief, temp, signal, onPlace: () => {} }, judgeBrief(job, patch));
+    return { ...(await read({ job, options, name, brief, temp, signal, onPlace: () => {} }, judgeBrief(job, patch))), seal };
   } finally {
     rmSync(file, { force: true });
   }

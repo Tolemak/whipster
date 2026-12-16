@@ -20,6 +20,7 @@ export const DEFAULT_RULES: readonly string[] = [
 
 const SHELL_SYNTAX = /[;&|<>`$(){}\r\n%^!\\"'*?[\]#]/u;
 const UNSAFE_ARGUMENT = /^(?:--output|--ext-diff|--textconv|--no-index)|\.\.|^[/~]|^[a-z]:/iu;
+const HIDDEN_PATH = /(?:[=:,]|^-\w)[/~]|[=,][a-z]:/iu;
 const SENSITIVE =
   /(?:^|[\\/:=])(?:\.env[^\\/]*|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.git-credentials|auth\.json|credentials[^\\/]*|secrets?[^\\/]*|id_(?:rsa|ed25519|ecdsa)[^\\/]*|[^\\/]*\.(?:pem|key|pfx|p12|kdbx))(?:$|[\\/])/iu;
 const READ_TOOLS: Readonly<Record<string, string>> = { Read: "file_path", Glob: "path", Grep: "path" };
@@ -67,7 +68,8 @@ export function isSafeCommand(command: string, rules: readonly string[]): boolea
 export function isPlainCheck(check: string): boolean {
   return check.split(" && ").every((part) => {
     const words = part.trim().split(/\s+/u);
-    return part.trim() !== "" && !SHELL_SYNTAX.test(part) && !words.some((word) => UNSAFE_ARGUMENT.test(word) || SENSITIVE.test(word));
+    const isUnsafe = (word: string) => [UNSAFE_ARGUMENT, HIDDEN_PATH, SENSITIVE].some((pattern) => pattern.test(word));
+    return part.trim() !== "" && !SHELL_SYNTAX.test(part) && !words.some(isUnsafe);
   });
 }
 

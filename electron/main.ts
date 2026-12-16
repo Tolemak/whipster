@@ -24,7 +24,7 @@ import { ConfigFile } from "./config.ts";
 import { settleChange, startJob } from "./jobs.ts";
 import { PetWindow } from "./pet-window.ts";
 import { createBridgeServer, forgetClosed, listen, screenSpawn } from "./server.ts";
-import { readJson, writeJson } from "./store.ts";
+import { keeper, readJson, writeJson } from "./store.ts";
 import { mergeRows, parsePrices, parseRows, summarize, type Prices, type UsageReport } from "../src/core/usage.ts";
 import { readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs, type LoggedClient } from "./usage.ts";
 import { SessionWindows } from "./windows.ts";
@@ -73,6 +73,7 @@ const supervisor = new Supervisor({
   screen: (session) => screenSpawn(session, { windows, router }),
   handOver: (session, lastMessage, waitsForUser) => router.onStop(session, lastMessage, waitsForUser),
 });
+const saveTasks = keeper(tasksFile, () => router.saved());
 const router: Router = new Router({
   routing: () => config.routing,
   limits,
@@ -95,9 +96,9 @@ const router: Router = new Router({
       },
       onPlace,
     ),
-  settle: (cwd, place, verdict) => settleChange(runsFolder, cwd, place, verdict),
+  settle: (cwd, place, verdict, seal) => settleChange(runsFolder, cwd, place, verdict, seal),
   onChange: () => {
-    writeJson(tasksFile, router.saved());
+    saveTasks();
     broadcast();
   },
   waitMs,

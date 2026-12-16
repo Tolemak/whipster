@@ -166,6 +166,21 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
       expect(existsSync(join(place, "menu.txt"))).toBe(true);
     });
 
+    it("is refused when it changed after it was judged or is not a worktree of the project", async () => {
+      fakeCodex(work);
+      const { place } = await perform({ check });
+      fakeCodex('console.log("VERDICT: accept");');
+      const { seal } = await perform({ place, judges: true });
+      writeFileSync(join(place, "late.txt"), "late");
+      await expect(settleChange(join(home, "runs"), shop, place, "accept", seal)).rejects.toThrow("after they were judged");
+      expect(existsSync(join(shop, "menu.txt"))).toBe(false);
+      rmSync(join(place, "late.txt"));
+      writeFileSync(join(shop, "mine.txt"), "mine");
+      await expect(settle(shop, "reject")).rejects.toThrow("not a separate worktree");
+      expect(git("diff", "--cached", "--name-only")).toBe("");
+      expect(await settleChange(join(home, "runs"), shop, place, "accept", seal)).toContain("not committed");
+    });
+
     it("leaves a patch behind when it is rejected", async () => {
       fakeCodex(work);
       const { place } = await perform({ check });

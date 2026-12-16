@@ -16,7 +16,7 @@ W zakładce **Router** tworzysz zbiorniki na zadania, np. testy, przegląd albo 
 - Agent pracujący w folderze z wieloma projektami może skierować zadanie do jednego z nich.
 - **Podagenci**: gdy prowadzący chce uruchomić własnego podagenta, a któryś zbiornik może teraz wziąć pracę, Whipster go zatrzymuje i każe użyć `send_task`. Podagent rusza normalnie, gdy router jest wyłączony lub nie działa w tej sesji, nikt nie jest wolny albo od Twojego ostatniego polecenia jakieś zadanie się nie udało lub zostało odrzucone. Rodzaje wpisane w **Ustawieniach**, np. `browser`, ruszają zawsze. `Workflow` w Claude Code nie jest zatrzymywany.
 - W zakładce Router zatrzymasz zadanie w tle, przeczytasz raport i zdecydujesz o zmianie. **Wyniki** pokazują ukończone zadania, przyjęte zmiany, typowy czas i tokeny dla agentów i zbiorników oraz to, jak często Whipster Cię pytał.
-- Zadania i raporty są w `~/.whipster/tasks.json`, więc przetrwają restart. Zadanie, które trwało przy zamknięciu Whipstera, jest oznaczone jako nieukończone. Wyniki są trzymane 31 dni.
+- Zadania i raporty są w `~/.whipster/tasks.json`, więc przetrwają restart. Zadanie, które trwało przy zamknięciu Whipstera, jest oznaczone jako nieukończone. Zmiany czekające na decyzję zostają aż do decyzji, nieprzeczytane raporty 7 dni, a inne zadania, dopóki są wśród ostatnich 30. Wyniki obejmują ostatnie 31 dni.
 
 Agenci łączą się z routerem przez MCP i mają narzędzia `list_agents`, `send_task`, `wait_for_result`, `decide_change`, `wait_for_task` i `finish_task`. Wybierz **Podłącz router** przy narzędziu i zacznij w nim nową sesję.
 

@@ -16,7 +16,7 @@ In the **Router** tab you make pools of work, such as tests, reviews or your own
 - An agent working in a folder with many projects can point a task at one of them.
 - **Subagents**: when the lead tries to start its own subagent and a pool can take work now, Whipster stops it and tells it to use `send_task`. The subagent starts as usual when the router is off or not running in that session, nobody is free, or a task failed or was refused since your last prompt. Kinds listed in **Settings**, such as `browser`, always start. A `Workflow` in Claude Code is not stopped.
 - You can stop a background task, read its report and decide about its change in the Router tab. **Results** shows finished tasks, accepted changes, typical time and tokens per agent and pool, and how often you were asked.
-- Tasks and reports are kept in `~/.whipster/tasks.json`, so they outlive a restart. A task that was running when Whipster closed is marked as not finished. Results are kept for 31 days.
+- Tasks and reports are kept in `~/.whipster/tasks.json`, so they outlive a restart. A task that was running when Whipster closed is marked as not finished. Changes waiting for a decision stay until you decide, unread reports for 7 days, other tasks while they are among the last 30. Results count the last 31 days.
 
 Agents reach the router over MCP with `list_agents`, `send_task`, `wait_for_result`, `decide_change`, `wait_for_task` and `finish_task`. Press **Connect router** next to a tool and start a new session in it.
 

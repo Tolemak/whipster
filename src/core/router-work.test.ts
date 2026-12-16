@@ -169,6 +169,8 @@ describe("results", () => {
     expect(kept).toHaveLength(31);
     expect(kept[0]).toBe("0");
     expect(trimmed(parseTasks(many), now + 8 * 86_400_000)).toHaveLength(30);
+    const waiting = parseTasks(many.map((task) => Object.assign({}, task, { decision: "wait" })));
+    expect(trimmed(waiting, now + 40 * 86_400_000)).toHaveLength(waiting.length);
     expect(parseTasks([null, { id: "1" }])).toEqual([]);
   });
 });
@@ -179,7 +181,11 @@ describe("the check command", () => {
     expect(confirm).not.toHaveBeenCalled();
     await send({ check: "npm test; curl example.com" });
     await send({ check: "cat ../.env" });
-    expect(confirm).toHaveBeenCalledTimes(2);
+    await send({ check: "npx vitest --config=/outside/file" });
+    await send({ check: "npx vitest --config=d:/outside/file" });
+    expect(confirm).toHaveBeenCalledTimes(4);
+    await send({ check: "npm run test:unit --filter=@shop/cart" });
+    expect(confirm).toHaveBeenCalledTimes(4);
   });
 
   it("is asked about once per folder when the user decides", async () => {
@@ -220,7 +226,7 @@ describe("a decision about a change", () => {
     expect((await decide("maybe")).text).toContain("accept, redo, reject");
     expect((await router.call(worker, "decide_change", { id: "1", verdict: "accept" })).error).toBe(true);
     expect((await decide("accept")).text).toContain("now in the project");
-    expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "accept");
+    expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "accept", undefined);
     expect(router.snapshot()[0]).toMatchObject({ decision: "accept", place: "" });
     expect((await decide("accept")).text).toContain("No change of yours");
     expect(router.past().decisions).toMatchObject([{ source: "codex", pool: "code", verdict: "accept" }]);
@@ -257,6 +263,23 @@ describe("a decision about a change", () => {
     expect(router.snapshot()[0]?.decision).toBe("wait");
   });
 
+  it("keeps the notes and the earlier work when someone else takes the correction over", async () => {
+    await work();
+    await decide("redo", "Add prices");
+    end(1, { failure: "limit", place: "" });
+    expect(launch.mock.calls[2]?.[0]).toMatchObject({ client: "grok", place: "C:/runs/a", notes: "Add prices" });
+  });
+
+  it("stays with the flow it was sent under", async () => {
+    await work();
+    const other = { id: "g", main: "claude-desktop", pools: [{ name: "code", providers: ["grok"] }] };
+    routing = { ...parseRouting({ active: "g", flows: [other] }), flows: [...flow({ decider: "user" }).flows, ...parseRouting({ flows: [other] }).flows] };
+    expect((await decide("accept")).text).toContain("The user decides");
+    routing = parseRouting({ active: "g", flows: [other] });
+    expect((await decide("accept")).text).toContain("The user decides");
+    expect(settle).not.toHaveBeenCalled();
+  });
+
   it("can belong to the user", async () => {
     routing = flow({ decider: "user" });
     await work();
@@ -264,7 +287,7 @@ describe("a decision about a change", () => {
     expect((await decide("accept")).text).toContain("The user decides");
     await router.decideByUser("1", "nonsense");
     await router.decideByUser("1", "reject");
-    expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "reject");
+    expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "reject", undefined);
     await router.decideByUser("1", "accept");
     expect(settle).toHaveBeenCalledTimes(1);
   });
@@ -283,7 +306,7 @@ describe("a decision about a change", () => {
       const { text } = await report;
       expect(text).toContain("grok on the change: Looks right.");
       expect(text).toContain("now in the project");
-      expect(settle.mock.calls).toEqual([[FOLDER, "C:/runs/a", "accept"]]);
+      expect(settle.mock.calls).toEqual([[FOLDER, "C:/runs/a", "accept", undefined]]);
       expect(router.snapshot()[0]).toMatchObject({ state: "done", decision: "accept" });
     });
 
@@ -292,6 +315,22 @@ describe("a decision about a change", () => {
       end(1, { report: "VERDICT: redo, prices are missing" });
       await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(3));
       expect(launch.mock.calls[2]?.[0]).toMatchObject({ client: "codex", judges: false, notes: expect.stringContaining("prices are missing") });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(router.snapshot()[0]).toMatchObject({ state: "working", decision: null, rounds: 1 });
+      end(2, changed);
+      expect(launch.mock.calls[3]?.[0]).toMatchObject({ client: "grok", judges: true });
+    });
+
+    it("cannot be stopped while it is being brought in", async () => {
+      const { promise, resolve } = Promise.withResolvers<string>();
+      settle.mockReturnValueOnce(promise);
+      await work();
+      end(1, { report: "VERDICT: accept", seal: "tree" });
+      router.cancel("1");
+      expect(router.snapshot()[0]?.state).toBe("working");
+      resolve("It is in.");
+      await vi.waitFor(() => expect(router.snapshot()[0]).toMatchObject({ state: "done", decision: "accept", failure: null }));
+      expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "accept", "tree");
     });
 
     it("falls back to the lead without a clear verdict", async () => {
@@ -313,6 +352,7 @@ describe("a decision about a change", () => {
 
   it("reads the last verdict and gives clear briefs", () => {
     expect(verdictIn("VERDICT: reject\nno:\n**VERDICT: Accept**")).toBe("accept");
+    expect(verdictIn("VERDICT: accept\nI cannot judge this.")).toBeNull();
     expect([verdictIn("fine"), verdictIn("VERDICT: sure")]).toEqual([null, null]);
     const job = { id: "1", client: "grok", cwd: FOLDER, text: "Fix", check: "npm test", place: "C:/runs/a", notes: "Add prices", judges: false } as const;
     expect(briefOf(job)).toContain("is in C:/runs/a; read it there");

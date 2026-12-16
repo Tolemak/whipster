@@ -24,6 +24,19 @@ export function writeJson(path: string, value: object): void {
   renameSync(draft, path);
 }
 
+export function keeper(path: string, value: () => object, retryMs = 2000): () => void {
+  let timer: NodeJS.Timeout | undefined;
+  const save = () => {
+    clearTimeout(timer);
+    try {
+      writeJson(path, value());
+    } catch {
+      timer = setTimeout(save, retryMs);
+    }
+  };
+  return save;
+}
+
 export function backup(path: string): void {
   if (existsSync(path)) {
     copyFileSync(path, `${path}.whipster.bak`);

@@ -24,7 +24,7 @@ export interface RouterOptions {
   readonly rememberCheck: (folder: string, check: string) => void;
   readonly canLaunch: (client: Client) => boolean;
   readonly launch: (job: Job, finish: (result: JobResult) => void, onPlace: (place: string) => void) => () => void;
-  readonly settle: (cwd: string, place: string, verdict: "accept" | "reject") => Promise<string>;
+  readonly settle: (cwd: string, place: string, verdict: "accept" | "reject", seal?: string) => Promise<string>;
   readonly onChange: () => void;
   readonly waitMs: (source: Source) => number;
   readonly now: () => number;
@@ -149,7 +149,7 @@ export class Router {
 
   cancel(id: string): void {
     const task = this.find(id);
-    if (task !== undefined && isOpen(task)) {
+    if (task !== undefined && isOpen(task) && !this.settling.has(id)) {
       this.close(task, "user", "The user stopped this task.");
     }
   }
@@ -298,6 +298,7 @@ export class Router {
       to: target?.id ?? `background:${id}`,
       toSource: takers[0] ?? session.source,
       wanted: asString(args.to) === "" ? null : (takers[0] ?? null),
+      flow: flow.id,
       kind: pool.name,
       text: detail,
       brief: text,
@@ -384,11 +385,13 @@ export class Router {
     this.running.set(task.id, this.options.launch(job, (result) => this.finished(task.id, result), onPlace));
   }
 
-  private finished(id: string, { failure, report: text, tokens, place }: JobResult): void {
+  private finished(id: string, { failure, report: text, tokens, place: left }: JobResult): void {
     const found = this.find(id);
     if (found === undefined) {
       return;
     }
+    const isRedo = found.notes !== "";
+    const place = left === "" && isRedo && failure !== null ? found.place : left;
     const spent = tokens === null ? found.tokens : (found.tokens ?? 0) + tokens;
     const task = { ...found, place, tokens: spent };
     if (!isOpen(found)) {
@@ -402,7 +405,7 @@ export class Router {
       this.record(task, failure, tokens, true);
       const note = `${task.toSource} did not finish (${failure}): ${shorten(text, EARLIER_LIMIT)}`;
       const earlier = joined(task.earlier, note, place === "" ? "" : `Its changes are in ${place}`);
-      this.replace({ ...task, state: "queued", failed, startedAt: null, place: "", notes: "", earlier });
+      this.replace({ ...task, state: "queued", failed, startedAt: null, place: isRedo ? place : "", earlier });
       this.dispatch();
       return;
     }
@@ -426,7 +429,7 @@ export class Router {
   private judge(task: RouterTask, source: Source): void {
     this.replace(task);
     const job: Job = { id: task.id, client: clientOf(source), cwd: task.cwd, text: task.brief, check: "", place: task.place, notes: "", judges: true };
-    const onJudged = ({ failure, report: text }: JobResult) => {
+    const onJudged = ({ failure, report: text, seal }: JobResult) => {
       const current = this.find(task.id);
       if (current === undefined || !isOpen(current)) {
         return;
@@ -434,10 +437,10 @@ export class Router {
       this.running.delete(task.id);
       this.replace({ ...current, earlier: joined(current.earlier, `${source} on the change: ${shorten(text, EARLIER_LIMIT * 2)}`) });
       const verdict = failure === null ? verdictIn(text) : null;
-      const decided = verdict === null ? Promise.resolve("") : this.decide(task.id, verdict, shorten(text, TEXT_LIMIT));
+      const decided = verdict === null ? Promise.resolve("") : this.decide(task.id, verdict, shorten(text, TEXT_LIMIT), seal);
       void decided.then(() => {
         const latest = this.find(task.id);
-        if (latest?.state === "working") {
+        if (latest?.state === "working" && latest.rounds === task.rounds) {
           this.close(latest, null, latest.result);
         }
       });
@@ -451,7 +454,7 @@ export class Router {
     if (task === undefined || task.decision !== "wait" || isOpen(task)) {
       throw new RouterError("No change of yours waits for a decision under this id.");
     }
-    if (this.poolOf(task)?.decider === "user") {
+    if (this.isForUser(task)) {
       throw new RouterError("The user decides about this change in the Router tab of Whipster.");
     }
     if (verdict === null) {
@@ -460,7 +463,7 @@ export class Router {
     return this.decide(task.id, verdict, asString(args.notes).trim().slice(0, TEXT_LIMIT));
   }
 
-  private async decide(id: string, verdict: Verdict, notes: string): Promise<string> {
+  private async decide(id: string, verdict: Verdict, notes: string, seal?: string): Promise<string> {
     const task = this.find(id);
     if (task === undefined || this.settling.has(id)) {
       throw new RouterError("This change is being decided already.");
@@ -470,7 +473,7 @@ export class Router {
     }
     this.settling.add(id);
     try {
-      const text = await this.options.settle(task.cwd, task.place, verdict);
+      const text = await this.options.settle(task.cwd, task.place, verdict, seal);
       this.decided(task, verdict);
       const latest = this.find(id) ?? task;
       this.replace({ ...latest, decision: verdict, place: "", earlier: joined(latest.earlier, text) });
@@ -505,7 +508,13 @@ export class Router {
   }
 
   private poolOf(task: RouterTask): Pool | undefined {
-    return activeFlow(this.options.routing())?.pools.find((item) => isNamed(item, task.kind));
+    const routing = this.options.routing();
+    const flow = activeFlow(routing) === null ? undefined : routing.flows.find(({ id }) => id === task.flow);
+    return flow?.pools.find((item) => isNamed(item, task.kind));
+  }
+
+  private isForUser(task: RouterTask): boolean {
+    return (this.poolOf(task)?.decider ?? "user") === "user";
   }
 
   private heirs(task: RouterTask): readonly Source[] {
@@ -592,8 +601,7 @@ export class Router {
   private report(task: RouterTask): string {
     const verb = task.state === "failed" ? "did not finish" : "finished";
     const place = task.place === "" ? "" : `\nThe changes are in a separate worktree: ${task.place}`;
-    const byUser = this.poolOf(task)?.decider === "user";
-    const next = byUser
+    const next = this.isForUser(task)
       ? "The user decides about this change in the Router tab of Whipster."
       : `You decide about this change. Read it there (git status, git diff and the new files), then call decide_change with id ${task.id}: accept brings it into ${task.cwd} without a commit, redo sends it back with your notes, reject puts it aside.`;
     return joined(

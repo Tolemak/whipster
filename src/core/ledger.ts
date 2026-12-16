@@ -12,6 +12,7 @@ export interface RouterTask {
   readonly to: string;
   readonly toSource: Source;
   readonly wanted: Source | null;
+  readonly flow: string;
   readonly kind: string;
   readonly text: string;
   readonly brief: string;
@@ -55,7 +56,7 @@ export function shorten(text: string, limit = RESULT_LIMIT): string {
 
 export function trimmed(tasks: readonly RouterTask[], now: number): readonly RouterTask[] {
   const isWanted = ({ returned, decision, endedAt }: RouterTask) =>
-    (!returned || decision === "wait") && (endedAt ?? now) > now - UNREAD_FOR_MS;
+    decision === "wait" || (!returned && (endedAt ?? now) > now - UNREAD_FOR_MS);
   const latest = new Set(tasks.filter((task) => !isOpen(task) && !isWanted(task)).slice(-MAX_KEPT));
   return tasks.filter((task) => isOpen(task) || isWanted(task) || latest.has(task));
 }
@@ -74,6 +75,7 @@ function parseTask(value: unknown): RouterTask | null {
     to: asString(raw.to),
     toSource,
     wanted: oneOf(SOURCES, raw.wanted),
+    flow: asString(raw.flow),
     kind: asString(raw.kind),
     text: asString(raw.text),
     brief: asString(raw.brief),

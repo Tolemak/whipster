@@ -31,7 +31,7 @@ Bicz jest potwierdzony w prawdziwej sesji Claude Code w aplikacji desktopowej. R
 
 ![Zbiorniki na zadania z agentami w kolejności i ich limitami](docs/router.png)
 
-Zakładka **Router** rozdziela pracę między agentów: tworzysz zbiorniki, np. na testy albo przegląd, a zadanie bierze wolny agent z dużym zapasem limitu, w tle albo w swojej otwartej sesji. O przyjęciu gotowej zmiany decyduje prowadzący, inny agent albo Ty. Agenci łączą się z nią przez MCP. Zasady zbiorników, podagentów i plik ustawień: [router i ustawienia](docs/router.pl.md).
+Zakładka **Router** rozdziela pracę między agentów: tworzysz zbiorniki, np. na testy albo przegląd, a zadanie bierze wolny agent z dużym zapasem limitu, w tle albo w swojej otwartej sesji. Agenci łączą się z nią przez MCP. Zasady zbiorników, podagentów i plik ustawień: [router i ustawienia](docs/router.pl.md).
 
 ## Zużycie
 
