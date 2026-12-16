@@ -160,8 +160,9 @@ async function writePatch(root: string, place: string, file: string): Promise<st
   }
   const base = await git(root, ["merge-base", await headOf(root), await headOf(place)]);
   await git(place, ["add", "--all"]);
-  await git(place, ["diff", "--cached", "--binary", "--no-color", "--no-ext-diff", `--output=${file}`, base]);
-  return git(place, ["write-tree"]);
+  const tree = await git(place, ["write-tree"]);
+  await git(place, ["diff", "--binary", "--no-color", "--no-ext-diff", `--output=${file}`, base, tree]);
+  return tree;
 }
 
 async function removeCopy(folder: string, root: string, place: string): Promise<boolean> {

@@ -189,7 +189,8 @@ export class Router {
       throw new RouterError("The router is off. The user can turn on a flow in the Router tab of Whipster.");
     }
     const isMember = flow.main === session.source || flow.pools.some(({ providers }) => providers.includes(session.source));
-    if (!isMember || !this.options.inScope(session)) {
+    const isSender = this.tasks.some(({ from }) => from === session.id);
+    if (!(isMember || isSender) || !this.options.inScope(session)) {
       throw new RouterError("This session is not part of the active flow.");
     }
     switch (tool) {

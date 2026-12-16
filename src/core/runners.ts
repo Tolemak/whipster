@@ -101,7 +101,7 @@ export function judgeBrief(job: Job, patch: string): string {
 
 export function verdictIn(text: string): Verdict | null {
   const last = text.trim().split("\n").at(-1) ?? "";
-  return oneOf(VERDICTS, /^\W*VERDICT:\W*(\w+)/iu.exec(last)?.[1]?.toLowerCase());
+  return oneOf(VERDICTS, /^[\s*_#`]*VERDICT:[\s*_`]*(\w+)/iu.exec(last)?.[1]?.toLowerCase());
 }
 
 export function retryOf(job: Job, output: string): string {
