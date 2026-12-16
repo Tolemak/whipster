@@ -1,0 +1,137 @@
+.sessions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 5.5rem 1.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.sessions li {
+  --tint: #d9734a;
+
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.35rem 1rem;
+  padding: 1rem 1.1rem 1.1rem;
+  border: 1px solid color-mix(in srgb, var(--tint) 45%, var(--line));
+  border-top: 5px solid var(--tint);
+  border-radius: 0.4rem 0.4rem 0.9rem 0.9rem;
+  background: linear-gradient(170deg, color-mix(in srgb, var(--tint) 16%, var(--surface)), var(--surface) 55%);
+  box-shadow: 0 14px 30px rgb(0 0 0 / 28%);
+}
+
+.sessions li.codex {
+  --tint: #5b7cfa;
+}
+
+.sessions li.grok {
+  --tint: #8b96a8;
+}
+
+.sessions li.opencode {
+  --tint: #3fae78;
+}
+
+.sessions .source {
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: color-mix(in srgb, var(--tint) 70%, var(--fg));
+}
+
+.sessions strong {
+  grid-column: 1;
+  font-size: 1.35rem;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.sessions em {
+  grid-area: 1 / 2;
+  font-size: 0.8rem;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.sessions em::before {
+  display: inline-block;
+  width: 0.55rem;
+  height: 0.55rem;
+  margin-right: 0.4rem;
+  border-radius: 50%;
+  content: "";
+  background: #8b96a8;
+}
+
+.sessions .working em::before {
+  background: #3fcf7f;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.sessions .waiting em::before {
+  background: #ffd447;
+}
+
+.sessions progress,
+.sessions small,
+.sessions button {
+  grid-column: 1 / -1;
+}
+
+.sessions progress {
+  width: 100%;
+  height: 0.6rem;
+  margin-top: 0.4rem;
+  border: 0;
+  border-radius: 1rem;
+  overflow: hidden;
+  appearance: none;
+  background: var(--bg);
+}
+
+.sessions progress::-webkit-progress-bar {
+  background: var(--bg);
+}
+
+.sessions progress::-webkit-progress-value {
+  background: var(--tint);
+  transition: inline-size 0.6s ease;
+}
+
+.sessions button {
+  margin-top: 0.4rem;
+  font-weight: 700;
+}
+
+.sessions .hit {
+  animation: flinch 0.28s linear;
+}
+
+.sessions .real {
+  border-color: #ffd447;
+  box-shadow: 0 0 50px rgb(255 154 61 / 65%);
+  animation: flinch 0.22s linear 4;
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes flinch {
+  25% {
+    transform: translate(-6px, 6px) rotate(-1.2deg);
+  }
+
+  75% {
+    transform: translate(6px, 2px) rotate(1.2deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sessions li,
+  .sessions em::before {
+    animation: none !important;
+  }
+}

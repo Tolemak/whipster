@@ -1,0 +1,345 @@
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { request, type Server } from "node:http";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseRouting } from "../src/core/flow.ts";
+import { currentLimits } from "../src/core/limits.ts";
+import { Router } from "../src/core/router.ts";
+import { parseSettings } from "../src/core/settings.ts";
+import { Supervisor } from "../src/core/supervisor.ts";
+import { CLIENTS, type Client } from "../src/core/types.ts";
+import {
+  configPath,
+  connect,
+  connections,
+  disconnect,
+  routerCommand,
+  routerConnections,
+  runCommand,
+  type Places,
+} from "./integrations.ts";
+import { createBridgeServer, forgetClosed, listen, screenSpawn } from "./server.ts";
+import { readJson, writeJson } from "./store.ts";
+import { SessionWindows, type Run } from "./windows.ts";
+
+const TOKEN = "test-token";
+let home: string;
+let places: Places;
+let server: Server;
+let port: number;
+let supervisor: Supervisor;
+let router: Router;
+let windows: SessionWindows;
+const onTurnEnd = vi.fn<(client: Client, hitLimit: boolean) => void>();
+const FLOW = {
+  active: "f",
+  flows: [
+    {
+      id: "f",
+      main: "claude-desktop",
+      pools: [{ id: "p", name: "menu work", providers: ["grok"] }],
+    },
+  ],
+};
+const listProcesses = vi.fn<Run>(() => Promise.resolve(""));
+
+function runHook(client: string, payload: object, env: Record<string, string> = {}): Promise<string> {
+  return new Promise((done, fail) => {
+    const child = spawn(process.execPath, [resolve("bridge/whipster-hook.mjs"), client], {
+      env: { ...process.env, WHIPSTER_HOME: home, CLAUDE_CODE_ENTRYPOINT: "claude-desktop", GROK_SESSION_ID: "", ...env },
+    });
+    let output = "";
+    child.stdout.on("data", (data: Buffer) => {
+      output += data.toString();
+    });
+    child.on("error", fail);
+    child.on("close", (code) => done(code === 0 ? output : `exit ${code}`));
+    child.stdin.end(JSON.stringify({ session_id: "s", cwd: "/work", ...payload }));
+  });
+}
+
+function status(path: string, headers: Record<string, string>, method = "POST", body = "{}"): Promise<number> {
+  return new Promise((done, fail) => {
+    const req = request({ host: "127.0.0.1", port, path, method, headers }, (res) => {
+      res.resume();
+      done(res.statusCode ?? 0);
+    });
+    req.on("error", fail);
+    req.end(body);
+  });
+}
+
+beforeEach(async () => {
+  home = mkdtempSync(join(tmpdir(), "whipster-"));
+  places = { home, data: home, bridge: resolve("bridge") };
+  supervisor = new Supervisor({
+    settings: () => parseSettings({ sources: { codex: { approve: true, whip: true }, grok: { whip: true } } }),
+    onChange: vi.fn<() => void>(),
+    onCount: vi.fn<() => void>(),
+    now: Date.now,
+    waitMs: 5000,
+    screen: (session) => screenSpawn(session, { windows, router }),
+    handOver: (session, lastMessage, waits) => router.onStop(session, lastMessage, waits),
+  });
+  router = new Router({
+    routing: () => parseRouting(FLOW),
+    limits: () => currentLimits({}, {}, 0),
+    sessions: () => supervisor.snapshot().sessions,
+    inScope: () => true,
+    realPath: (path) => path,
+    confirm: (session, title, detail, signal) => supervisor.confirm(session, title, detail, signal),
+    onChange: vi.fn<() => void>(),
+    canLaunch: () => false,
+    launch: () => () => {},
+    waitMs: () => 5000,
+  });
+  windows = new SessionWindows("win32", listProcesses);
+  vi.spyOn(windows, "hosts").mockResolvedValue(true);
+  server = createBridgeServer({ supervisor, windows, router, token: TOKEN, onTurnEnd });
+  port = await listen(server);
+  writeJson(join(home, "bridge.json"), { port, token: TOKEN });
+});
+
+afterEach(() => {
+  server.closeAllConnections();
+  server.close();
+  rmSync(home, { recursive: true, force: true });
+});
+
+describe("hook bridge", () => {
+  const safe = { hook_event_name: "PermissionRequest", tool_name: "Bash", tool_input: { command: "npm test" } };
+
+  it.each(["claude", "codex"])("answers a safe request from %s", async (client) => {
+    expect(JSON.parse(await runHook(client, safe))).toEqual({
+      hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } },
+    });
+  });
+
+  it("looks up the process behind a new session once", async () => {
+    listProcesses.mockClear();
+    await runHook("codex", { hook_event_name: "SessionStart" });
+    await runHook("codex", { hook_event_name: "UserPromptSubmit" });
+    expect(listProcesses).toHaveBeenCalledTimes(1);
+  });
+
+  it("notices that Claude ran out of its limit", async () => {
+    onTurnEnd.mockClear();
+    await runHook("claude", { hook_event_name: "StopFailure", error: "server_error" });
+    await runHook("claude", { hook_event_name: "StopFailure", error: "rate_limit" });
+    await runHook("claude", { hook_event_name: "Stop" });
+    expect(onTurnEnd.mock.calls).toEqual([["claude", true], ["claude", false]]);
+    expect(supervisor.snapshot().sessions[0]?.state).toBe("idle");
+  });
+
+  it("makes Grok continue with its plan", async () => {
+    const todos = [{ content: "test it", status: "pending" }];
+    await runHook("grok", { hook_event_name: "PostToolUse", tool_name: "TodoWrite", tool_input: { todos } });
+    expect(JSON.parse(await runHook("grok", { hook_event_name: "Stop" }))).toMatchObject({ decision: "block" });
+  });
+
+  it("keeps the prompt text out and spots its own message", async () => {
+    const handle = vi.spyOn(supervisor, "handle");
+    await runHook("claude", { hook_event_name: "UserPromptSubmit", prompt: "Whipster: private words" });
+    expect(handle.mock.calls[0]?.[0].fromWhipster).toBe(true);
+    expect(JSON.stringify(handle.mock.calls)).not.toContain("private words");
+  });
+
+  it("skips Claude hooks that Grok loads", async () => {
+    expect(await runHook("claude", safe, { GROK_SESSION_ID: "g" })).toBe("");
+    expect(supervisor.snapshot().sessions).toEqual([]);
+  });
+
+  it("stays silent when the app is closed or never ran", async () => {
+    server.closeAllConnections();
+    await new Promise((done) => {
+      server.close(done);
+    });
+    expect(await runHook("claude", safe)).toBe("");
+    rmSync(join(home, "bridge.json"));
+    expect(await runHook("claude", safe)).toBe("");
+  });
+
+  it("rejects strangers, web pages and bad input", async () => {
+    const authorization = `Bearer ${TOKEN}`;
+    expect(await status("/hook/claude", {})).toBe(401);
+    expect(await status("/hook/claude", { authorization: "Bearer wrong-tokn" })).toBe(401);
+    expect(await status("/hook/claude", { authorization, origin: "https://example.com" })).toBe(401);
+    expect(await status("/hook/unknown", { authorization })).toBe(404);
+    expect(await status("/hook/claude", { authorization }, "PUT")).toBe(404);
+    expect(await status("/hook/claude", { authorization }, "POST", "{")).toBe(400);
+    expect(await status("/hook/claude", { authorization })).toBe(200);
+  });
+});
+
+describe("router over MCP", () => {
+  function speak(client: string, lines: readonly unknown[], env: Record<string, string> = {}): Promise<Record<string, unknown>[]> {
+    return new Promise((done, fail) => {
+      const child = spawn(process.execPath, [resolve("bridge/whipster-mcp.mjs"), client], {
+        cwd: home,
+        env: { ...process.env, WHIPSTER_HOME: home, HOME: home, USERPROFILE: home, GROK_SESSION_ID: "", ...env },
+      });
+      let output = "";
+      child.stdout.on("data", (data: Buffer) => {
+        output += data.toString();
+      });
+      child.on("error", fail);
+      child.on("close", () => done(output.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>)));
+      child.stdin.end(lines.map((line) => (typeof line === "string" ? line : JSON.stringify(line))).join("\n"));
+    });
+  }
+  const call = (name: string, args: object = {}) => ({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
+
+  it("speaks the protocol", async () => {
+    const replies = await speak("claude", [
+      { id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } },
+      { method: "notifications/initialized" },
+      { id: 2, method: "tools/list" },
+      { id: 3, method: "toString" },
+      "{",
+    ]);
+    expect(replies).toHaveLength(4);
+    expect(replies.find(({ id }) => id === 1)).toMatchObject({ result: { protocolVersion: "2025-03-26" } });
+    expect(JSON.stringify(replies.find(({ id }) => id === 1))).toContain("call list_agents before you start");
+    expect(JSON.stringify(replies)).toContain("send_task");
+    expect(replies.find(({ id }) => id === 3)).toMatchObject({ error: { code: -32601 } });
+    expect(replies.find(({ id }) => id === null)).toMatchObject({ error: { code: -32700 } });
+  });
+
+  it("passes an approved task from Claude to Grok", async () => {
+    await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
+    await runHook("grok", { hook_event_name: "UserPromptSubmit", cwd: home, session_id: "g" });
+    const sent = speak("claude", [call("send_task", { kind: "menu work", task: "Build the menu" })]);
+    await vi.waitFor(() => expect(supervisor.snapshot().approvals).toHaveLength(1), 4000);
+    const [approval] = supervisor.snapshot().approvals;
+    expect(approval).toMatchObject({ detail: "Build the menu", handover: true });
+    supervisor.decide(approval?.id ?? "", "allow");
+    expect(JSON.stringify(await sent)).toContain("Task 1 is waiting for grok");
+    const stop = await runHook("grok", { hook_event_name: "Stop", cwd: home, session_id: "g" });
+    expect(stop).toContain("Build the menu");
+    await runHook("grok", { hook_event_name: "SessionEnd", cwd: home, session_id: "g" });
+    expect(router.snapshot()[0]?.state).toBe("failed");
+  });
+
+  it("keeps Claude's subagent back until the router cannot help", async () => {
+    const start = { hook_event_name: "PreToolUse", cwd: home, tool_name: "Agent", tool_input: { prompt: "x", subagent_type: "Explore" } };
+    expect(await runHook("claude", start)).toBe("");
+    await runHook("grok", { hookEventName: "x", hook_event_name: "UserPromptSubmit", cwd: home, session_id: undefined, sessionId: "g" });
+    expect(JSON.parse(await runHook("claude", start))).toMatchObject({
+      hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("menu work: grok") },
+    });
+    expect(await runHook("claude", start, { WHIPSTER_RUN: "1" })).toBe("");
+    vi.mocked(windows.hosts).mockResolvedValueOnce(false);
+    expect(await runHook("claude", start)).toBe("");
+    const sent = speak("claude", [call("send_task", { kind: "menu work", task: "Build the menu" })]);
+    await vi.waitFor(() => expect(supervisor.snapshot().approvals).toHaveLength(1), 4000);
+    supervisor.decide(supervisor.snapshot().approvals[0]?.id ?? "", "deny");
+    expect(JSON.stringify(await sent)).toContain("did not approve");
+    expect(await runHook("claude", start)).toBe("");
+    await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
+    expect(await runHook("claude", start)).toContain("deny");
+    expect(await runHook("claude", { ...start, subagentType: "explore" })).toBe("");
+    await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home, session_id: "twin" });
+    expect(JSON.stringify(await speak("claude", [call("send_task", { kind: "menu work", task: "x" })]))).toContain("cannot tell");
+    expect(await runHook("claude", start)).toBe("");
+  });
+
+  it("drops a session whose program was closed without a word, and its tasks", async () => {
+    await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
+    await runHook("grok", { hook_event_name: "UserPromptSubmit", cwd: home, session_id: "g" });
+    const sent = speak("claude", [call("send_task", { kind: "menu work", task: "Build the menu" })]);
+    await vi.waitFor(() => expect(supervisor.snapshot().approvals).toHaveLength(1), 4000);
+    supervisor.decide(supervisor.snapshot().approvals[0]?.id ?? "", "allow");
+    await sent;
+    vi.spyOn(windows, "isClosed").mockImplementation((id) => id === "grok:g");
+    forgetClosed({ supervisor, windows, router });
+    expect(supervisor.snapshot().sessions.map(({ source }) => source)).toEqual(["claude-desktop"]);
+    expect(router.snapshot()[0]?.state).toBe("failed");
+  });
+
+  it("stays away from agents that Whipster started itself", async () => {
+    const env = { WHIPSTER_RUN: "1" };
+    expect(JSON.stringify(await speak("claude", [call("list_agents")], env))).toContain("Do it yourself");
+  });
+
+  it("explains an unknown session and a closed app", async () => {
+    expect(JSON.stringify(await speak("claude", [call("list_agents")], { GROK_SESSION_ID: "g" }))).toContain("cannot tell");
+    rmSync(join(home, "bridge.json"));
+    expect(JSON.stringify(await speak("claude", [call("list_agents")]))).toContain("not running");
+  });
+});
+
+describe("integrations", () => {
+  it("knows how to add the router to each tool", async () => {
+    expect(routerCommand("claude", true, places)).toMatch(/^claude mcp add --scope user whipster -- node ".+whipster-mcp\.mjs" claude$/u);
+    expect(routerCommand("codex", false, places)).toBe("codex mcp remove whipster");
+    writeJson(join(home, ".claude.json"), { mcpServers: { whipster: {} } });
+    mkdirSync(join(home, ".codex"));
+    writeFileSync(join(home, ".codex", "config.toml"), 'model = "x"\n[mcp_servers.whipster]\n');
+    expect(routerConnections(home)).toEqual({ claude: true, codex: true, grok: false, opencode: false });
+    await expect(runCommand("node --version", home)).resolves.toMatch(/^v\d/u);
+    await expect(runCommand("node --nope", home)).rejects.toThrow("bad option");
+  });
+
+  it("connects and disconnects every tool without losing settings", () => {
+    const claude = configPath("claude", home);
+    const original = { model: "opus", hooks: { Stop: [{ hooks: [{ type: "command", command: "mine" }] }] } };
+    writeJson(claude, original);
+    for (const client of CLIENTS) {
+      connect(client, places);
+    }
+    expect(Object.values(connections(home))).toEqual([true, true, true, true]);
+    expect(readJson(`${claude}.whipster.bak`)).toEqual(original);
+    expect(existsSync(join(home, "whipster-hook.mjs"))).toBe(true);
+    for (const client of CLIENTS) {
+      disconnect(client, places);
+    }
+    expect(Object.values(connections(home))).toEqual([false, false, false, false]);
+    expect(readJson(claude)).toEqual(original);
+  });
+
+  it("refuses to touch a config it cannot read", () => {
+    const path = configPath("codex", home);
+    mkdirSync(join(home, ".codex"));
+    writeFileSync(path, "{ // comment\n}");
+    expect(() => connect("codex", places)).toThrow("JSON");
+    expect(readFileSync(path, "utf8")).toBe("{ // comment\n}");
+    expect(connections(home).codex).toBe(false);
+    writeFileSync(path, "[]");
+    expect(() => readJson(path)).toThrow("not a JSON object");
+    writeFileSync(path, "﻿{}");
+    expect(readJson(path)).toEqual({});
+    writeFileSync(path, " ");
+    expect(readJson(path)).toEqual({});
+  });
+});
+
+describe("OpenCode plugin", () => {
+  it("answers permissions and continues an idle session", async () => {
+    vi.stubEnv("WHIPSTER_HOME", home);
+    const replies = [{ type: "allow" }, { type: "continue", reason: "Whipster: go" }];
+    const fetcher = vi.fn<(url: string, options: { body: string }) => Promise<{ ok: boolean; text: () => Promise<string> }>>(() =>
+      Promise.resolve({ ok: true, text: () => Promise.resolve(JSON.stringify(replies.shift() ?? null)) }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+    const path = "../bridge/whipster-opencode.js";
+    const { Whipster } = await import(path);
+    const respond = vi.fn<() => Promise<void>>(() => Promise.resolve());
+    const promptAsync = vi.fn<() => Promise<void>>(() => Promise.resolve());
+    const client = { postSessionIdPermissionsPermissionId: respond, session: { promptAsync } };
+    const hooks = await Whipster({ client, directory: "/work" });
+    const asked = { id: "p", sessionID: "s", permission: "bash", patterns: ["npm test"], metadata: {} };
+    await hooks.event({ event: { type: "permission.asked", properties: asked } });
+    await vi.waitFor(() => expect(respond).toHaveBeenCalled());
+    expect(respond).toHaveBeenCalledWith({ path: { id: "s", permissionID: "p" }, body: { response: "once" } });
+    await hooks.event({ event: { type: "session.idle", properties: { sessionID: "s" } } });
+    await vi.waitFor(() => expect(promptAsync).toHaveBeenCalled());
+    await hooks.event({ event: { type: "unrelated", properties: {} } });
+    await hooks["chat.message"]({ sessionID: "s" }, { parts: [{ type: "text", text: "Whipster: go" }] });
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
+    expect(JSON.parse(fetcher.mock.calls[2]?.[1].body ?? "")).toMatchObject({ from_whipster: true });
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  });
+});

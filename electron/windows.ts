@@ -1,0 +1,167 @@
+import { execFile } from "node:child_process";
+
+export type Run = (file: string, args: readonly string[]) => Promise<string>;
+
+const TIMEOUT_MS = 8000;
+const MAX_DEPTH = 24;
+
+const FOCUS = `
+Add-Type -Namespace Whipster -Name Native -MemberDefinition '
+[DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr window, int command);
+[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+'
+foreach ($id in $ids) {
+  $window = (Get-Process -Id $id -ErrorAction SilentlyContinue).MainWindowHandle
+  if ($window -and $window -ne [IntPtr]::Zero) {
+    if ([Whipster.Native]::IsIconic($window)) { [void][Whipster.Native]::ShowWindow($window, 9) }
+    [Whipster.Native]::SetForegroundWindow($window)
+    break
+  }
+}`;
+
+const LIST = `Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name |
+  ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name)" }`;
+
+const LIST_COMMANDS = `Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine |
+  ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name) $($_.CommandLine -replace '\\s+', ' ')" }`;
+
+type Chain = readonly [number, string][];
+
+interface Process {
+  readonly parent: number;
+  readonly name: string;
+}
+
+export const run: Run = (file, args) =>
+  new Promise((resolve, reject) => {
+    execFile(
+      file,
+      args,
+      { windowsHide: true, timeout: TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 },
+      (error, stdout) => (error === null ? resolve(stdout) : reject(error)),
+    );
+  });
+
+function isRunning(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function agentOf(id: string, chain: Chain): number | undefined {
+  const client = id.split(/[-:]/u)[0] ?? "";
+  return chain.find(([, name]) => name.split(/[\\/]/u).at(-1)?.toLowerCase().startsWith(client))?.[0];
+}
+
+function parse(output: string): Map<number, Process> {
+  const rows = output.matchAll(/^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/gmu);
+  return new Map(Array.from(rows, ([, pid, parent, name]) => [Number(pid), { parent: Number(parent), name: name ?? "" }]));
+}
+
+function ancestors(processes: ReadonlyMap<number, Process>, pid: number): Chain {
+  const chain: [number, string][] = [];
+  let current = pid;
+  while (chain.length < MAX_DEPTH) {
+    const found = processes.get(current);
+    if (found === undefined || found.name.toLowerCase() === "explorer.exe") {
+      break;
+    }
+    chain.push([current, found.name]);
+    current = found.parent;
+  }
+  return chain;
+}
+
+const powershell = (runner: Run, script: string) =>
+  runner("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]);
+
+export class SessionWindows {
+  private readonly owners = new Map<string, Chain>();
+  private readonly lookups = new Map<string, Promise<void>>();
+  private readonly platform: NodeJS.Platform;
+  private readonly runner: Run;
+  private readonly alive: (pid: number) => boolean;
+
+  constructor(platform: NodeJS.Platform, runner: Run = run, alive: (pid: number) => boolean = isRunning) {
+    this.platform = platform;
+    this.runner = runner;
+    this.alive = alive;
+  }
+
+  isClosed(id: string): boolean {
+    const agent = agentOf(id, this.owners.get(id) ?? []);
+    return agent !== undefined && !this.alive(agent);
+  }
+
+  async hosts(id: string, program: RegExp): Promise<boolean> {
+    const agent = agentOf(id, this.owners.get(id) ?? []);
+    if (agent === undefined) {
+      return false;
+    }
+    try {
+      const processes = parse(await this.list(LIST_COMMANDS, "pid=,ppid=,command="));
+      return Array.from(processes).some(
+        ([pid, { name }]) => program.test(name) && ancestors(processes, pid).some(([owner]) => owner === agent),
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private list(script: string, columns: string): Promise<string> {
+    return this.platform === "win32" ? powershell(this.runner, script) : this.runner("ps", ["-axo", columns]);
+  }
+
+  async remember(id: string, pid: number, restarted = false): Promise<void> {
+    const moved = restarted && this.owners.get(id)?.[0]?.[0] !== pid;
+    if ((this.owners.has(id) && !moved && !this.isClosed(id)) || !Number.isSafeInteger(pid) || pid <= 0) {
+      return;
+    }
+    const lookup = this.lookups.get(id) ?? this.look(id, pid);
+    this.lookups.set(id, lookup);
+    await lookup;
+    this.lookups.delete(id);
+  }
+
+  async match(pid: number, ids: readonly string[]): Promise<readonly string[]> {
+    const key = `pid:${pid}`;
+    await this.remember(key, pid);
+    const groups = (this.owners.get(key) ?? []).map(([ancestor]) =>
+      ids.filter((id) => this.owners.get(id)?.some(([owner]) => owner === ancestor)),
+    );
+    return groups.find((group) => group.length > 0) ?? [];
+  }
+
+  private async look(id: string, pid: number): Promise<void> {
+    try {
+      const output = await this.list(LIST, "pid=,ppid=,comm=");
+      this.owners.set(id, ancestors(parse(output), pid));
+    } catch {
+      this.owners.delete(id);
+    }
+  }
+
+  async show(id: string): Promise<boolean> {
+    const owners = this.owners.get(id) ?? [];
+    if (owners.length === 0) {
+      return false;
+    }
+    try {
+      if (this.platform === "win32") {
+        const ids = owners.map(([pid]) => pid).join(",");
+        return (await powershell(this.runner, `$ids = ${ids}${FOCUS}`)).trim() === "True";
+      }
+      const bundle = owners.map(([, name]) => /^.*?\.app(?=\/)/u.exec(name)?.[0]).find(Boolean);
+      if (this.platform !== "darwin" || bundle === undefined) {
+        return false;
+      }
+      await this.runner("open", [bundle]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}

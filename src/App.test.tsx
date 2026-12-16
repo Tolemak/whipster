@@ -1,0 +1,516 @@
+import { act, type ReactNode } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "./App.tsx";
+import { parseRouting } from "./core/flow.ts";
+import { currentLimits } from "./core/limits.ts";
+import { parseSettings } from "./core/settings.ts";
+import { currentShift } from "./core/shift.ts";
+import { dayOf } from "./core/usage.ts";
+import type { AppState } from "./core/types.ts";
+import { LANG_KEY, THEME_KEY } from "./keys.ts";
+import type { PetPose, WhipsterApi } from "./ui/api.ts";
+import { Pet } from "./ui/Pet.tsx";
+
+const approval = {
+  id: "1",
+  sessionId: "claude-desktop:a",
+  source: "claude-desktop",
+  cwd: "C:/work/shop",
+  toolName: "Bash",
+  detail: "npm install x",
+  handover: false,
+} as const;
+
+const STATE: AppState = {
+  sessions: [
+    {
+      id: "claude-desktop:a",
+      source: "claude-desktop",
+      cwd: "C:\\work\\shop",
+      state: "waiting",
+      tasks: [{ id: "1", text: "t", status: "open" }],
+      whips: 2,
+      armed: false,
+      lastSeen: 2,
+      transcript: "",
+      quietMinutes: 14,
+    },
+    { id: "codex:b", source: "codex", cwd: "", state: "working", tasks: [], whips: 0, armed: true, lastSeen: 1, transcript: "", quietMinutes: 0 },
+  ],
+  approvals: [approval, { ...approval, id: "2" }],
+  cracks: 1,
+  whipped: null,
+  settings: parseSettings({ folders: ["C:/work"] }),
+  shift: { ...currentShift({}, Date.now()), whips: 42 },
+  connected: { claude: true, codex: false, grok: false, opencode: false },
+  routerConnected: { claude: false, codex: true, grok: false, opencode: false },
+  routing: parseRouting({}),
+  limits: currentLimits({}, {}, 0),
+  tasks: [],
+  configProblem: null,
+};
+
+let container: HTMLDivElement;
+let root: Root;
+let push: (state: AppState) => void;
+let pose: (pose: PetPose) => void;
+const api = {
+  getState: vi.fn<WhipsterApi["getState"]>(() => Promise.resolve(STATE)),
+  onState: vi.fn<WhipsterApi["onState"]>((listener) => {
+    push = listener;
+    return () => {};
+  }),
+  onPose: vi.fn<WhipsterApi["onPose"]>((listener) => {
+    pose = listener;
+    return () => {};
+  }),
+  decide: vi.fn<WhipsterApi["decide"]>(() => Promise.resolve()),
+  whip: vi.fn<WhipsterApi["whip"]>(() => Promise.resolve(true)),
+  showSession: vi.fn<WhipsterApi["showSession"]>(() => Promise.resolve(true)),
+  saveSettings: vi.fn<WhipsterApi["saveSettings"]>(() => Promise.resolve()),
+  setConnected: vi.fn<WhipsterApi["setConnected"]>(() => Promise.resolve()),
+  setRouterConnected: vi.fn<WhipsterApi["setRouterConnected"]>(() => Promise.resolve()),
+  saveRouting: vi.fn<WhipsterApi["saveRouting"]>(() => Promise.resolve()),
+  cancelTask: vi.fn<WhipsterApi["cancelTask"]>(() => Promise.resolve()),
+  openConfig: vi.fn<WhipsterApi["openConfig"]>(() => Promise.resolve()),
+  refreshLimits: vi.fn<WhipsterApi["refreshLimits"]>(() => Promise.resolve()),
+  getUsage: vi.fn<WhipsterApi["getUsage"]>(() => Promise.resolve({ rows: [], at: 0 })),
+  openPanel: vi.fn<WhipsterApi["openPanel"]>(() => Promise.resolve()),
+} satisfies WhipsterApi;
+
+async function mount(node: ReactNode): Promise<void> {
+  await act(async () => {
+    root.render(node);
+    await Promise.resolve();
+  });
+}
+
+function button(label: string): HTMLButtonElement {
+  const found = [...container.querySelectorAll("button")].find((element) => element.textContent === label);
+  if (found === undefined) {
+    throw new Error(`no button "${label}"`);
+  }
+  return found;
+}
+
+const openTab = (label: string) => act(() => button(label).click());
+
+function change(selector: string, value: string, type: string): void {
+  const field = container.querySelector<HTMLSelectElement | HTMLTextAreaElement>(selector);
+  if (field === null) {
+    throw new Error(`no ${selector}`);
+  }
+  act(() => {
+    field.value = value;
+    field.dispatchEvent(new Event(type, { bubbles: true }));
+  });
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.clearAllMocks();
+  vi.stubGlobal("whipster", api);
+  localStorage.setItem(THEME_KEY, "dark");
+  localStorage.setItem(LANG_KEY, "pl");
+  container = document.createElement("div");
+  document.body.append(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  localStorage.clear();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+describe("App", () => {
+  beforeEach(() => mount(<App />));
+
+  it("switches theme and language from the page and the bar", () => {
+    act(() => button("Jasny motyw").click());
+    expect(localStorage.getItem(THEME_KEY)).toBe("light");
+    act(() => button("English").click());
+    expect(document.documentElement.lang).toBe("en");
+    const bar = container.querySelector("tolemak-bar");
+    const send = (type: string, detail: object) =>
+      act(() => {
+        bar?.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, cancelable: true }));
+      });
+    send("tolemak-theme", { theme: "dark" });
+    send("tolemak-lang", { lang: "pl" });
+    send("tolemak-lang", { lang: "xx" });
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(document.documentElement.lang).toBe("pl");
+  });
+
+  it("lists sessions and whips only where allowed", () => {
+    const [first, , second] = container.querySelectorAll<HTMLButtonElement>(".sessions button");
+    expect(container.querySelector(".sessions")?.textContent).toContain("shop");
+    expect(second?.disabled).toBe(true);
+    act(() => first?.click());
+    expect(api.whip).toHaveBeenCalledWith("claude-desktop:a");
+  });
+
+  it("connects and disconnects tools", () => {
+    openTab("Połączenia");
+    act(() => button("Odłącz").click());
+    expect(api.setConnected).toHaveBeenCalledWith("claude", false);
+    act(() => button("Podłącz").click());
+    expect(api.setConnected).toHaveBeenCalledWith("codex", true);
+  });
+
+  it("saves settings", () => {
+    openTab("Ustawienia");
+    const boxes = container.querySelectorAll<HTMLInputElement>(".settings input");
+    act(() => boxes.forEach((box) => box.click()));
+    expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ walking: false }));
+    change("select", "manual", "change");
+    expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ whipMode: "manual" }));
+    change("label:nth-of-type(2) select", "5", "change");
+    expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ maxWhips: 5 }));
+    expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ sound: false }));
+    change("label:nth-of-type(5) textarea", "C:/a\n\n C:/b ", "focusout");
+    expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ folders: ["C:/a", "C:/b"] }));
+    change("label:nth-of-type(6) textarea", "npm test", "focusout");
+    expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ rules: ["npm test"] }));
+    change("label:nth-of-type(7) textarea", "browser\nops", "focusout");
+    expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ ownAgents: ["browser", "ops"] }));
+  });
+
+  it("shows the shift report and a silent agent", () => {
+    expect(container.querySelector(".sessions")?.textContent).toContain("cisza od minut: 14");
+    openTab("Zmiana");
+    expect(container.querySelector(".shift")?.textContent).toContain("42strzały z bicza");
+    expect(container.querySelector(".sessions")).toBeNull();
+  });
+
+  it("walks the page, strikes working sessions and can be thrown", () => {
+    const rect = { left: 0, right: 600, top: 400 };
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(rect as DOMRect);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const struck = new Set<string>();
+    for (let frame = 0; frame < 400; frame += 1) {
+      act(() => vi.advanceTimersByTime(16));
+      container.querySelectorAll<HTMLElement>(".hit").forEach((card) => struck.add(card.dataset.session ?? ""));
+    }
+    expect([...struck]).toEqual(["codex:b"]);
+    act(() => push({ ...STATE, cracks: 2, whipped: "claude-desktop:a" }));
+    for (let frame = 0; frame < 200 && container.querySelector(".real") === null; frame += 1) {
+      act(() => vi.advanceTimersByTime(16));
+    }
+    expect(container.querySelector<HTMLElement>(".real")?.dataset.session).toBe("claude-desktop:a");
+    const point = (type: string, x: number, y: number) =>
+      act(() => {
+        document.body.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, bubbles: true }));
+      });
+    for (let x = 0; x < 600; x += 40) {
+      point("pointerdown", x, 360);
+    }
+    point("pointermove", 300, 200);
+    point("pointerup", 300, 200);
+    act(() => vi.advanceTimersByTime(100));
+    vi.restoreAllMocks();
+  });
+
+  it("shows the window of a session and says when there is none", async () => {
+    const show = container.querySelector<HTMLButtonElement>('[title^="Wysuwa"]');
+    await act(async () => show?.click());
+    expect(api.showSession).toHaveBeenCalledWith("claude-desktop:a");
+    expect(show?.textContent).toBe("Pokaż okno");
+    api.showSession.mockResolvedValueOnce(false);
+    await act(async () => show?.click());
+    expect(show?.textContent).toBe("Nie widzę jej okna");
+  });
+
+  it("connects the router", () => {
+    openTab("Połączenia");
+    act(() => button("Podłącz router").click());
+    expect(api.setRouterConnected).toHaveBeenCalledWith("claude", true);
+    act(() => button("Odłącz router").click());
+    expect(api.setRouterConnected).toHaveBeenLastCalledWith("codex", false);
+  });
+
+  describe("flow builder", () => {
+    const saved = () => api.saveRouting.mock.lastCall?.[0] ?? parseRouting({});
+    const apply = () => act(() => push({ ...LINKED, routing: saved() }));
+    const press = (label: string) => {
+      act(() => button(label).click());
+      apply();
+    };
+    const flow = () => saved().flows[0];
+    const LINKED: AppState = { ...STATE, connected: { claude: true, codex: true, grok: true, opencode: true } };
+    const pool = (index = 0) => flow()?.pools[index];
+    const click = (selector: string) => {
+      act(() => container.querySelector<HTMLElement>(selector)?.click());
+      apply();
+    };
+    const blur = (selector: string, value: string) => {
+      act(() => {
+        const input = container.querySelector<HTMLInputElement>(selector);
+        if (input !== null) {
+          input.value = value;
+          input.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+        }
+      });
+      apply();
+    };
+    const drag = (selector: string, type: string) =>
+      act(() => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "dataTransfer", { value: { setData: () => {} } });
+        container.querySelector(selector)?.dispatchEvent(event);
+      });
+
+    beforeEach(() => {
+      act(() => push(LINKED));
+      openTab("Router");
+      press("+ Nowy przebieg");
+    });
+
+    it("drops agents into a pool and reorders them", () => {
+      click('.pool [aria-label="Usuń: OpenCode"]');
+      expect(pool()).toMatchObject({ name: "tests", providers: ["codex", "grok"], pick: "order", ask: true });
+      drag(".agents .opencode", "dragstart");
+      drag(".pool", "dragover");
+      expect(container.querySelector(".pool")?.className).toContain("over");
+      drag(".pool", "drop");
+      apply();
+      expect(pool()?.providers).toEqual(["codex", "grok", "opencode"]);
+      drag(".pool .opencode", "dragstart");
+      drag(".pool .codex", "dragover");
+      drag(".pool .codex", "drop");
+      apply();
+      expect(pool()?.providers).toEqual(["opencode", "codex", "grok"]);
+      drag(".pool .codex", "dragstart");
+      drag(".pool .codex", "drop");
+      drag(".pool .codex", "dragstart");
+      drag(".pool .codex", "dragend");
+      drag(".pool", "drop");
+      drag(".pool", "dragleave");
+      apply();
+      expect(pool()?.providers).toEqual(["opencode", "codex", "grok"]);
+      click('[aria-label="Wcześniej: Grok"]');
+      expect(pool()?.providers).toEqual(["opencode", "grok", "codex"]);
+      click('.pool [aria-label="Usuń: OpenCode"]');
+      expect(pool()?.providers).toEqual(["grok", "codex"]);
+      change('[aria-label="Dodaj agenta…"]', "claude-cli", "change");
+      apply();
+      expect(pool()?.providers.at(-1)).toBe("claude-cli");
+    });
+
+    it("offers only connected tools", () => {
+      act(() => push({ ...STATE, routing: saved() }));
+      expect([...container.querySelectorAll(".agents .provider")].map(({ textContent }) => textContent)).toEqual([
+        "Claude CLI",
+        "Claude (IDE, SDK)",
+      ]);
+      expect(container.querySelector(".pool .codex")?.textContent).toContain("niepodłączony");
+      expect(container.querySelector('[aria-label="Dodaj agenta…"]')?.textContent).not.toContain("Grok");
+      act(() => button("+ Podłącz kolejne").click());
+      expect(container.querySelector('[aria-selected="true"]')?.id).toBe("tab-connections");
+    });
+
+    it("adds, names and removes pools of any kind", () => {
+      press("+ Własny zbiornik");
+      press("+ Własny zbiornik");
+      expect(flow()?.pools.map(({ name }) => name)).toEqual(["tests", "Własny zbiornik", "Własny zbiornik 2"]);
+      blur(".pool:nth-of-type(2) header input", "Duże refaktory");
+      blur(".pool:nth-of-type(3) header input", "testy");
+      expect(flow()?.pools.map(({ name }) => name)).toEqual(["tests", "Duże refaktory", "Własny zbiornik 2"]);
+      click('[aria-label="Usuń: Duże refaktory"]');
+      press("+ opisy");
+      expect(flow()?.pools.map(({ name }) => name)).toEqual(["tests", "Własny zbiornik 2", "docs"]);
+      expect(container.textContent).toContain("Wrzuć tu agenta");
+    });
+
+    it("sets how a pool picks, asks and shares, and who hands out work", () => {
+      press("pyta o zgodę");
+      click(".pool .inline input");
+      press("moja kolejność");
+      expect(pool()).toMatchObject({ pick: "limit", ask: false, shared: true });
+      press("najwięcej limitu");
+      change(".agents select", "codex", "change");
+      apply();
+      expect(flow()?.main).toBe("codex");
+      press("Włącz");
+      expect(saved().active).toBe(flow()?.id);
+      press("Włączony");
+      expect(saved().active).toBeNull();
+      blur('[aria-label="Nazwa przebiegu"]', "Sklep");
+      expect(flow()?.name).toBe("Sklep");
+      press("Usuń przebieg");
+      expect(saved().flows).toEqual([]);
+    });
+
+    it("takes typed limits, a reserve and pauses", async () => {
+      openTab("Zużycie");
+      blur('[aria-label="Ile % zostało: Grok"]', "30");
+      expect(saved().typed.grok?.remaining).toBe(30);
+      const codex = {
+        remaining: 4,
+        at: 1,
+        windows: [
+          { label: "session", remaining: 100, resetsAt: null },
+          { label: "week", remaining: 4, resetsAt: Date.now() + 26 * 3_600_000 },
+          { label: "Fable", remaining: 50, resetsAt: Date.now() + 90 * 60_000 },
+        ],
+      };
+      act(() => push({ ...LINKED, routing: saved(), limits: currentLimits({ codex }, saved().typed, Date.now()) }));
+      expect(container.querySelector(".limits")?.textContent).toContain("tydzieńzostało 4%↻ 1 d 2 h");
+      expect(container.querySelectorAll(".window.low")).toHaveLength(1);
+      openTab("Router");
+      expect(container.querySelector(".pool .codex")?.className).toContain("off");
+      openTab("Zużycie");
+      blur('[aria-label="Ile % zostało: Grok"]', "");
+      expect(saved().typed).toEqual({});
+      blur(".limits > .inline input", "20");
+      blur(".limits > .inline input", "200");
+      expect(saved().reserve).toBe(20);
+      press("Wstrzymaj");
+      expect(saved().paused).toEqual(["claude"]);
+      press("Wstrzymany");
+      expect(saved().paused).toEqual([]);
+      await act(async () => button("Odśwież").click());
+      expect(api.refreshLimits).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows usage by day, tool and model", async () => {
+      const row = { input: 100, output: 100, cacheRead: 800, cacheWrite: 0, cacheLong: 0, requests: 3 };
+      const day = dayOf(Date.now());
+      api.getUsage.mockResolvedValueOnce({
+        at: 1,
+        rows: [
+          { ...row, day, client: "claude", model: "claude-x", cost: 2 },
+          { ...row, day, client: "codex", model: "gpt-y", cost: null },
+          { ...row, day: dayOf(Date.now() - 10 * 86_400_000), client: "claude", model: "claude-old", cost: 40 },
+        ],
+      });
+      await act(async () => button("Zużycie").click());
+      const spent = () => container.querySelector(".spent")?.textContent ?? "";
+      expect(spent()).toContain("claude-x");
+      expect(spent()).not.toContain("claude-old");
+      expect(container.querySelectorAll(".chart li")).toHaveLength(7);
+      act(() => button("30 dni").click());
+      expect(spent()).toContain("claude-old");
+      act(() => container.querySelectorAll<HTMLButtonElement>(".spent dl button")[1]?.click());
+      expect(container.querySelector(".chart li:last-child")?.getAttribute("aria-label")).toMatch(/2\s?(tys|000)/u);
+      act(() => container.querySelectorAll<HTMLButtonElement>(".spent dl button")[0]?.click());
+      act(() => [...container.querySelectorAll<HTMLButtonElement>(".spent header button")].at(-1)?.click());
+      expect(spent()).not.toContain("claude-x");
+      expect(spent()).toContain("—");
+    });
+
+    it("lists passed tasks", () => {
+      const task = {
+        id: "1", from: "a", fromSource: "claude-desktop", to: "b", toSource: "codex", kind: "tests",
+        text: "Test the cart", state: "working", result: "Half done", returned: true, hops: 1, background: true, cwd: "",
+      } as const;
+      act(() => push({ ...STATE, tasks: [task] }));
+      expect(container.querySelector(".tasks")?.textContent).toContain("Claude Desktop → Codex · testy");
+      expect(container.querySelector(".tasks details")?.textContent).toContain("Half done");
+      click(".tasks button");
+      expect(api.cancelTask).toHaveBeenCalledWith("1");
+    });
+
+    it("suggests a setup from the connected tools", () => {
+      openTab("Połączenia");
+      expect(container.querySelector(".suggestion")?.textContent).toContain("testy: ");
+      click(".suggestion button");
+      expect(saved().flows.at(-1)?.pools).toHaveLength(4);
+      expect(saved().active).toBe(saved().flows.at(-1)?.id);
+      expect(container.querySelector('[aria-selected="true"]')?.id).toBe("tab-router");
+      openTab("Połączenia");
+      act(() => push({ ...STATE, connected: { claude: false, codex: false, grok: false, opencode: false } }));
+      expect(container.querySelector(".suggestion")).toBeNull();
+    });
+
+    it("opens the config file and shows what is wrong with it", () => {
+      expect(container.querySelector(".problem")).toBeNull();
+      act(() => push({ ...STATE, configProblem: "line 3" }));
+      expect(container.querySelector(".problem")?.textContent).toContain("line 3");
+      openTab("Ustawienia");
+      click(".settings > button");
+      expect(api.openConfig).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("moves between tabs with the arrow keys and shows waiting approvals", () => {
+    expect(container.querySelector("#tab-sessions b")?.textContent).toBe("2");
+    const press = (key: string) =>
+      act(() => {
+        container.querySelector(".tabs")?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+      });
+    press("ArrowLeft");
+    expect(document.activeElement?.id).toBe("tab-settings");
+    press("ArrowRight");
+    press("Enter");
+    expect(container.querySelector('[aria-selected="true"]')?.id).toBe("tab-sessions");
+  });
+
+  it("explains an empty list", () => {
+    act(() => push({ ...STATE, sessions: [], approvals: [] }));
+    expect(container.textContent).toContain("Brak sesji");
+  });
+});
+
+describe("whip sound", () => {
+  it.each([
+    [true, 1],
+    [false, 0],
+  ])("follows the setting %s", async (sound, times) => {
+    const start = vi.fn<(when: number) => void>();
+    const close = vi.fn<() => Promise<void>>(() => Promise.resolve());
+    class FakeNode extends EventTarget {
+      start = start;
+      connect(next: unknown): unknown {
+        return next;
+      }
+    }
+    class FakeContext {
+      sampleRate = 100;
+      currentTime = 0;
+      destination = {};
+      close = close;
+      createBuffer(): object {
+        return { copyToChannel: () => {} };
+      }
+    }
+    vi.stubGlobal("AudioContext", FakeContext);
+    for (const name of ["AudioBufferSourceNode", "BiquadFilterNode", "GainNode"]) {
+      vi.stubGlobal(name, FakeNode);
+    }
+    await mount(<Pet />);
+    start.mockClear();
+    act(() => push({ ...STATE, cracks: 2, settings: { ...STATE.settings, sound } }));
+    expect(start).toHaveBeenCalledTimes(times);
+  });
+});
+
+describe("Pet", () => {
+  beforeEach(() => mount(<Pet />));
+
+  it.each([
+    ["Zgoda", "allow"],
+    ["Odmowa", "deny"],
+    ["Odpowiem w narzędziu", "pass"],
+  ])("blocks an accidental click, then sends %s", (label, choice) => {
+    expect(button(label).disabled).toBe(true);
+    act(() => vi.advanceTimersByTime(600));
+    act(() => button(label).click());
+    expect(api.decide).toHaveBeenCalledWith("1", choice);
+    expect(container.textContent).toContain("Kolejne w kolejce: 1");
+  });
+
+  it("walks, turns, cracks the whip and opens the panel", () => {
+    act(() => pose({ moving: true, facing: "left" }));
+    expect(container.querySelector(".whipster.walking.left.alert")).not.toBeNull();
+    expect(container.querySelector(".crack")).not.toBeNull();
+    act(() => push({ ...STATE, sessions: [], approvals: [], cracks: 0 }));
+    expect(container.querySelector(".approval, .alert, .crack")).toBeNull();
+    act(() => container.querySelector<HTMLButtonElement>(".figure")?.click());
+    expect(api.openPanel).toHaveBeenCalled();
+  });
+});

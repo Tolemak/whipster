@@ -1,0 +1,318 @@
+import { asString } from "./json.ts";
+import { isInside, isSafeCall } from "./policy.ts";
+import type { Counter } from "./shift.ts";
+import { applyTasks, openTasks } from "./tasks.ts";
+import type { AgentEvent, Approval, Choice, Reply, Session, Settings, Snapshot, Task } from "./types.ts";
+
+export const WHIP_PREFIX = "Whipster:";
+const OWN_TOOLS = /^mcp__whipster__[a-z_]+$/u;
+const NONE: Reply = { type: "none" };
+const NATIVE_ONLY: ReadonlySet<string> = new Set(["AskUserQuestion", "ExitPlanMode"]);
+const FORGET_AFTER_MS = 12 * 60 * 60 * 1000;
+const DETAIL_LIMIT = 2000;
+const MINUTE_MS = 60_000;
+const QUIET_AFTER_MINUTES = 10;
+
+interface Pending {
+  readonly approval: Approval;
+  readonly resolve: (reply: Reply) => void;
+}
+
+export interface SupervisorOptions {
+  readonly settings: () => Settings;
+  readonly onChange: () => void;
+  readonly onCount: (counter: Counter, amount: number) => void;
+  readonly now: () => number;
+  readonly waitMs: number;
+  readonly screen?: (session: Session) => Promise<string | null>;
+  readonly handOver?: (session: Session, lastMessage: string, waitsForUser: boolean) => string | null;
+}
+
+interface Question {
+  readonly toolName: string;
+  readonly detail: string;
+  readonly handover: boolean;
+}
+
+export function keyOf(event: Pick<AgentEvent, "source" | "sessionId">): string {
+  return `${event.source}:${event.sessionId}`;
+}
+
+function detailOf(event: AgentEvent): string {
+  const command = asString(event.toolInput.command);
+  const text = command === "" ? JSON.stringify(event.toolInput, null, 1) : command;
+  return text.length > DETAIL_LIMIT ? `${text.slice(0, DETAIL_LIMIT)}\n[+${text.length - DETAIL_LIMIT}]` : text;
+}
+
+function waitsForUser(event: AgentEvent): boolean {
+  return event.lastMessage.trimEnd().endsWith("?") || event.permissionMode === "plan";
+}
+
+function doneCount(tasks: readonly Task[]): number {
+  return tasks.filter((task) => task.status === "done").length;
+}
+
+function whipReason(session: Session): string {
+  const open = openTasks(session.tasks);
+  const list = open.slice(0, 5).map((task) => `- ${task.text}`);
+  const opening = open.length === 0 ? "the user wants you to keep going." : `${open.length} planned step(s) still open:`;
+  return [
+    `${WHIP_PREFIX} ${opening}`,
+    ...list,
+    "Continue within the user's original request. If you are blocked or need a decision, say so and stop.",
+  ].join("\n");
+}
+
+export class Supervisor {
+  private readonly sessions = new Map<string, Session>();
+  private readonly pending = new Map<string, Pending>();
+  private readonly options: SupervisorOptions;
+  private sequence = 0;
+  private cracks = 0;
+  private whipped: string | null = null;
+
+  constructor(options: SupervisorOptions) {
+    this.options = options;
+  }
+
+  snapshot(): Snapshot {
+    return {
+      sessions: [...this.sessions.values()].toSorted((a, b) => b.lastSeen - a.lastSeen),
+      approvals: [...this.pending.values()].map((item) => item.approval),
+      cracks: this.cracks,
+      whipped: this.whipped,
+    };
+  }
+
+  inScope(session: Pick<Session, "cwd">): boolean {
+    const { folders } = this.options.settings();
+    return folders.length === 0 || folders.some((folder) => isInside(session.cwd, folder));
+  }
+
+  async handle(event: AgentEvent, signal?: AbortSignal): Promise<Reply> {
+    this.forgetOld();
+    const key = keyOf(event);
+    if (event.kind === "end") {
+      this.forget(key);
+      return NONE;
+    }
+    const session = this.touch(key, event);
+    switch (event.kind) {
+      case "prompt":
+        this.save({ ...session, state: "working", whips: event.fromWhipster ? session.whips : 0 });
+        return NONE;
+      case "tasks":
+        if (!event.fromSubagent) {
+          const tasks = applyTasks(session.tasks, event.toolName, event.toolInput, event.toolResponse);
+          const delivered = doneCount(tasks) - doneCount(session.tasks);
+          if (session.whips > 0 && delivered > 0) {
+            this.options.onCount("delivered", delivered);
+          }
+          this.save({ ...session, state: "working", tasks });
+        }
+        return NONE;
+      case "notification":
+        this.save({ ...session, state: "waiting" });
+        return NONE;
+      case "limit":
+        this.save({ ...session, state: "idle", armed: false });
+        return NONE;
+      case "permission":
+        return this.permission(session, event, signal);
+      case "spawn":
+        return this.spawn(session, event);
+      case "stop":
+        return this.stop(session, event);
+      default:
+        this.save(session);
+        return NONE;
+    }
+  }
+
+  forget(id: string): void {
+    if (this.sessions.delete(id)) {
+      this.options.onChange();
+    }
+  }
+
+  decide(id: string, choice: Choice): void {
+    const item = this.pending.get(id);
+    if (item === undefined) {
+      return;
+    }
+    if (choice === "pass") {
+      item.resolve(NONE);
+    } else {
+      this.options.onCount(choice === "allow" ? "allowed" : "denied", 1);
+      item.resolve(choice === "allow" ? { type: "allow" } : { type: "deny", message: "Denied by the user in Whipster." });
+    }
+  }
+
+  async confirm(session: Session, toolName: string, detail: string, signal?: AbortSignal): Promise<boolean> {
+    const reply = await this.ask(session, { toolName, detail, handover: true }, signal);
+    const current = this.sessions.get(session.id);
+    if (current !== undefined) {
+      this.save({ ...current, state: "working" });
+    }
+    return reply.type === "allow";
+  }
+
+  whip(id: string): boolean {
+    const session = this.sessions.get(id);
+    if (session === undefined || !this.canWhip(session)) {
+      return false;
+    }
+    if (!session.armed) {
+      this.crack(id);
+    }
+    this.save({ ...session, armed: !session.armed });
+    return true;
+  }
+
+  refresh(activityAt: (path: string) => number): void {
+    let changed = false;
+    for (const session of this.sessions.values()) {
+      const watched = session.state === "working" && session.transcript !== "";
+      const last = watched ? Math.max(session.lastSeen, activityAt(session.transcript)) : this.options.now();
+      const minutes = Math.floor((this.options.now() - last) / MINUTE_MS);
+      const quietMinutes = minutes >= QUIET_AFTER_MINUTES ? minutes : 0;
+      if (quietMinutes !== session.quietMinutes) {
+        this.sessions.set(session.id, { ...session, quietMinutes });
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.options.onChange();
+    }
+  }
+
+  private crack(id: string): void {
+    this.cracks += 1;
+    this.whipped = id;
+  }
+
+  private canWhip(session: Session): boolean {
+    return this.options.settings().sources[session.source].whip && this.inScope(session);
+  }
+
+  private touch(key: string, event: AgentEvent): Session {
+    const known = this.sessions.get(key);
+    const base: Session = known ?? {
+      id: key,
+      source: event.source,
+      cwd: event.cwd,
+      state: "idle",
+      tasks: [],
+      whips: 0,
+      armed: false,
+      lastSeen: 0,
+      transcript: "",
+      quietMinutes: 0,
+    };
+    return {
+      ...base,
+      cwd: event.cwd || base.cwd,
+      transcript: event.transcript || base.transcript,
+      lastSeen: this.options.now(),
+      quietMinutes: 0,
+    };
+  }
+
+  private save(session: Session): void {
+    this.sessions.set(session.id, session);
+    this.options.onChange();
+  }
+
+  private forgetOld(): void {
+    const limit = this.options.now() - FORGET_AFTER_MS;
+    for (const session of this.sessions.values()) {
+      if (session.lastSeen < limit) {
+        this.sessions.delete(session.id);
+      }
+    }
+  }
+
+  private async permission(session: Session, event: AgentEvent, signal?: AbortSignal): Promise<Reply> {
+    const settings = this.options.settings();
+    const enabled = settings.sources[event.source].approve && this.inScope(session);
+    if (!enabled || NATIVE_ONLY.has(event.toolName)) {
+      this.save({ ...session, state: "waiting" });
+      return NONE;
+    }
+    const own = OWN_TOOLS.test(event.toolName);
+    if (own || isSafeCall(event.toolName, event.toolInput, session.cwd, settings.rules)) {
+      this.options.onCount("auto", 1);
+      this.save({ ...session, state: "working" });
+      return { type: "allow" };
+    }
+    return this.ask(session, { toolName: event.toolName, detail: detailOf(event), handover: false }, signal);
+  }
+
+  private async ask(session: Session, question: Question, signal?: AbortSignal): Promise<Reply> {
+    this.sequence += 1;
+    const id = String(this.sequence);
+    const approval: Approval = {
+      id,
+      sessionId: session.id,
+      source: session.source,
+      cwd: session.cwd,
+      ...question,
+    };
+    const { promise, resolve } = Promise.withResolvers<Reply>();
+    const giveUp = () => resolve(NONE);
+    const timer = setTimeout(giveUp, this.options.waitMs);
+    signal?.addEventListener("abort", giveUp, { once: true });
+    if (signal?.aborted === true) {
+      giveUp();
+    }
+    this.pending.set(id, { approval, resolve });
+    this.save({ ...session, state: "waiting" });
+    const reply = await promise;
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", giveUp);
+    this.pending.delete(id);
+    const current = this.sessions.get(session.id);
+    if (current !== undefined && reply.type !== "none") {
+      this.sessions.set(current.id, { ...current, state: "working" });
+    }
+    this.options.onChange();
+    return reply;
+  }
+
+  private async spawn(session: Session, event: AgentEvent): Promise<Reply> {
+    this.save({ ...session, state: "working" });
+    const kind = asString(event.toolInput.subagent_type) || asString(event.toolInput.agent_type);
+    const isOwn = event.fromSubagent || this.options.settings().ownAgents.includes(kind);
+    const reason = isOwn ? null : ((await this.options.screen?.(session)) ?? null);
+    return reason === null ? NONE : { type: "block", reason: `${WHIP_PREFIX} ${reason}` };
+  }
+
+  private stop(session: Session, event: AgentEvent): Reply {
+    if (event.fromSubagent) {
+      this.save(session);
+      return NONE;
+    }
+    if (!this.shouldWhip(session, event)) {
+      const next = this.options.handOver?.(session, event.lastMessage, waitsForUser(event)) ?? null;
+      this.save({ ...session, state: next === null ? "idle" : "working", armed: false });
+      return next === null ? NONE : { type: "continue", reason: next };
+    }
+    if (!session.armed) {
+      this.crack(session.id);
+    }
+    this.options.onCount("whips", 1);
+    this.save({ ...session, state: "working", armed: false, whips: session.whips + 1 });
+    return { type: "continue", reason: whipReason(session) };
+  }
+
+  private shouldWhip(session: Session, event: AgentEvent): boolean {
+    const { whipMode, maxWhips } = this.options.settings();
+    if (!this.canWhip(session) || session.whips >= maxWhips) {
+      return false;
+    }
+    if (session.armed) {
+      return true;
+    }
+    return whipMode === "auto" && !waitsForUser(event) && event.backgroundTasks === 0 && openTasks(session.tasks).length > 0;
+  }
+}

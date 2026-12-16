@@ -1,0 +1,221 @@
+body:has(.app) {
+  min-height: 100vh;
+  background:
+    radial-gradient(circle at 88% 3rem, var(--glow) 0, transparent 20rem),
+    linear-gradient(var(--sky), var(--bg) 32rem) var(--bg) no-repeat;
+}
+
+.app {
+  max-width: 60rem;
+  margin: 0 auto;
+  padding: 1.5rem 2rem calc(31px + 7rem + env(safe-area-inset-bottom, 0px));
+}
+
+.app > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.75rem;
+}
+
+.app h1 {
+  margin: 0;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: clamp(2.4rem, 8vw, 4rem);
+  font-weight: 900;
+  line-height: 1;
+  letter-spacing: -0.06em;
+  text-shadow: 4px 4px 0 var(--pink);
+}
+
+.app > header p {
+  margin: 0.75rem 0 0;
+}
+
+.app h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+.actions,
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.tabs {
+  border-bottom: 4px solid var(--pink);
+}
+
+.tabs button {
+  padding: 0.6rem 1.1rem;
+  border: 0;
+  border-radius: 0.5rem 0.5rem 0 0;
+  font-weight: 700;
+  background: transparent;
+}
+
+.tabs button:hover {
+  background: var(--surface);
+}
+
+.tabs button[aria-selected="true"] {
+  color: #2a1a2c;
+  background: var(--pink);
+}
+
+.tabs b {
+  margin-left: 0.5rem;
+  padding: 0 0.45rem;
+  border-radius: 1rem;
+  color: #1d1b22;
+  background: #ffd447;
+}
+
+.panel {
+  padding-top: 6.5rem;
+}
+
+.app .approvals {
+  position: relative;
+  z-index: 6;
+  display: grid;
+  gap: 0.75rem;
+  margin: -5rem 0 6rem;
+}
+
+.empty,
+.connections li,
+.shift,
+.settings {
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  background: var(--surface);
+}
+
+.empty {
+  margin: 0;
+  padding: 1.5rem;
+}
+
+.connections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 5.5rem 1.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.connections li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  padding: 1.1rem 1.25rem;
+  font-size: 1.1rem;
+}
+
+.connections strong {
+  flex: 1;
+}
+
+.shift {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  margin: 0;
+}
+
+.shift div {
+  padding: 1.25rem;
+}
+
+.shift dd {
+  margin: 0;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 3rem;
+  font-weight: 900;
+  line-height: 1.1;
+}
+
+.shift dt {
+  font-size: 0.85rem;
+}
+
+.settings {
+  display: grid;
+  gap: 1rem;
+  padding: 1.25rem;
+}
+
+.settings th {
+  padding: 0.25rem 1.5rem 0.25rem 0;
+  text-align: left;
+}
+
+.settings input {
+  accent-color: var(--pink);
+}
+
+.settings label {
+  display: grid;
+  gap: 0.3rem;
+}
+
+.settings label.inline {
+  display: flex;
+}
+
+.settings select,
+.settings textarea {
+  background: var(--bg);
+}
+
+.settings textarea {
+  font-family: ui-monospace, monospace;
+  font-size: 0.85rem;
+}
+
+.card {
+  display: grid;
+  align-content: start;
+  gap: 0.6rem;
+  padding: 1rem 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 0.6rem;
+  background: var(--surface);
+}
+
+.card p,
+.card ul {
+  margin: 0;
+}
+
+.card ul {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.hint {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.problem {
+  padding: 0.75rem 1rem;
+  border: 1px solid #e0525c;
+  border-radius: 0.5rem;
+}
+
+.suggestion {
+  margin-top: 5.5rem;
+}
+
+.suggestion button {
+  justify-self: start;
+}

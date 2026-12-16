@@ -1,0 +1,40 @@
+.approval {
+  display: grid;
+  gap: 0.4rem;
+  padding: 0.75rem;
+  border: 2px solid #ffd447;
+  border-radius: 0.5rem;
+  font-size: 0.85rem;
+  color: var(--fg);
+  background: var(--surface);
+}
+
+.approval small,
+.approval pre {
+  overflow-wrap: anywhere;
+}
+
+.approval pre {
+  max-height: 7rem;
+  margin: 0;
+  padding: 0.5rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  background: var(--bg);
+}
+
+.approval .choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.approval .allow {
+  color: #ffffff;
+  background: #1c7a4a;
+}
+
+.approval .deny {
+  color: #ffffff;
+  background: #a8322c;
+}

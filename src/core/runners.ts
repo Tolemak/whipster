@@ -1,0 +1,79 @@
+import { asArray, asObject, asString } from "./json.ts";
+import { CLIENTS, type Client } from "./types.ts";
+
+export interface Job {
+  readonly id: string;
+  readonly client: Client;
+  readonly cwd: string;
+  readonly text: string;
+  readonly check: string;
+}
+
+export interface Runner {
+  readonly read: readonly string[];
+  readonly edit: readonly string[];
+  readonly report: readonly string[];
+}
+
+export type Runners = Readonly<Partial<Record<Client, Runner>>>;
+
+const DEFAULTS: Readonly<Record<Client, Readonly<Record<"read" | "edit", string>>>> = {
+  claude: {
+    read: "claude -p --tools Read,Glob,Grep",
+    edit: "claude -p --permission-mode acceptEdits",
+  },
+  codex: {
+    read: "codex exec --skip-git-repo-check -c approval_policy=never --sandbox read-only -",
+    edit: "codex exec --skip-git-repo-check -c approval_policy=never --sandbox workspace-write -",
+  },
+  grok: {
+    read: "grok --sandbox read-only --permission-mode dontAsk --allow Read --allow Grep --prompt-file",
+    edit: "grok --sandbox workspace --permission-mode acceptEdits --prompt-file",
+  },
+  opencode: {
+    read: "opencode run --agent plan",
+    edit: "opencode run --agent build",
+  },
+};
+
+function words(value: unknown): readonly string[] {
+  return asArray(value).map(asString).filter((word) => word !== "");
+}
+
+export function parseRunners(value: unknown): Runners {
+  const raw = asObject(value);
+  return Object.fromEntries(
+    CLIENTS.flatMap((client) => {
+      const { read, edit, report } = asObject(raw[client]);
+      const runner = { read: words(read), edit: words(edit), report: words(report) };
+      return runner.read.length > 0 && runner.edit.length > 0 ? [[client, runner]] : [];
+    }),
+  );
+}
+
+export function defaultCommand(job: Job, brief: string): string {
+  const command = DEFAULTS[job.client][job.check === "" ? "read" : "edit"];
+  return job.client === "grok" ? `${command} "${brief}"` : command;
+}
+
+export function ownCommand(runner: Runner, job: Job, brief: string, run: string): readonly string[] {
+  const values = new Map([
+    ["{folder}", job.cwd],
+    ["{run}", run],
+    ["{brief}", brief],
+    ["{check}", job.check],
+  ]);
+  return (job.check === "" ? runner.read : runner.edit).map((word) => values.get(word) ?? word);
+}
+
+export function briefOf(job: Job): string {
+  const rule =
+    job.check === ""
+      ? "Only read and analyse. Do not change any files."
+      : `Change files only in the current folder. Do not commit. Your work is then checked with: ${job.check}`;
+  return `${job.text}\n\n${rule}\nEnd with a short report: what you did, what you could not check and what is left.\n`;
+}
+
+export function retryOf(job: Job, output: string): string {
+  return `${briefOf(job)}\nAn earlier attempt is already in this folder, but the check failed. Fix the cause, not the tests, unless a test is wrong. The end of the output:\n\n${output}\n`;
+}

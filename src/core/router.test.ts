@@ -1,0 +1,397 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { parseRouting, suggestFlow, type Routing } from "./flow.ts";
+import { currentLimits, typedReading, type Reading } from "./limits.ts";
+import { Router, type RouterOptions } from "./router.ts";
+import type { Client, Session, Source } from "./types.ts";
+
+const FOLDER = "C:/work/shop";
+const person = (source: Source, cwd = FOLDER, id = `${source}:1`): Session => ({
+  id, source, cwd, state: "working", tasks: [], whips: 0, armed: false, lastSeen: 1, transcript: "", quietMinutes: 0,
+});
+const lead = person("claude-desktop");
+const codex = person("codex");
+const grok = person("grok");
+const pool = (extra: object = {}) => ({ id: "t", name: "tests", providers: ["codex", "grok"], ask: false, shared: true, ...extra });
+const using = (extra: object = {}, rest: object = {}) =>
+  parseRouting({ flows: [{ id: "f", name: "Team", main: "claude-desktop", pools: [pool(extra)] }], active: "f", ...rest });
+const left = (remaining: number): Reading => typedReading(remaining, Date.now());
+const confirm = vi.fn<(session: Session, title: string, detail: string) => Promise<boolean>>();
+const stop = vi.fn<() => void>();
+const launch = vi.fn<RouterOptions["launch"]>();
+let routing: Routing;
+let readings: Partial<Record<Client, Reading>>;
+let sessions: Session[];
+let router: Router;
+
+const send = (from: Session, extra: object = {}) =>
+  router.call(from, "send_task", { kind: "Tests", task: "Test the cart", ...extra });
+
+beforeEach(() => {
+  routing = using();
+  readings = {};
+  sessions = [lead, codex, grok];
+  confirm.mockReset().mockResolvedValue(true);
+  stop.mockReset();
+  launch.mockReset().mockReturnValue(stop);
+  router = new Router({
+    routing: () => routing,
+    limits: () => currentLimits(readings, routing.typed, Date.now()),
+    sessions: () => sessions,
+    inScope: ({ cwd }) => cwd !== "C:/secret",
+    realPath: (path) => (path.endsWith("/link") ? "C:/private" : path.endsWith("/gone") ? null : path),
+    confirm,
+    onChange: vi.fn<() => void>(),
+    canLaunch: (client) => client !== "opencode",
+    launch,
+    waitMs: () => 30,
+  });
+});
+
+describe("subagents of the lead", () => {
+  const background = () => using({ background: true });
+
+  it("sends the work to a pool that can take it now", () => {
+    routing = background();
+    expect(router.screen(lead)).toContain("- tests: codex, grok");
+    readings = { codex: left(5) };
+    expect(router.screen(lead)).toContain("- tests: grok");
+    routing = using();
+    expect(router.screen(lead)).toContain("- tests: grok");
+  });
+
+  it("lets them start when the router is off, or the session is outside the flow", () => {
+    routing = using({ background: true }, { active: null });
+    expect(router.screen(lead)).toBeNull();
+    routing = background();
+    expect(router.screen(codex)).toBeNull();
+    expect(router.screen(person("claude-desktop", "C:/secret"))).toBeNull();
+  });
+
+  it("lets them start when nobody can take the work", async () => {
+    routing = using({ background: true, providers: ["opencode"] });
+    expect(router.screen(lead)).toBeNull();
+    routing = using({ background: true, providers: ["codex"] });
+    await send(lead);
+    expect(router.screen(lead)).toBeNull();
+    routing = using({ providers: ["codex"] });
+    sessions = [lead, { ...codex, state: "idle" }];
+    expect(router.screen(lead)).toBeNull();
+    sessions = [lead, { ...codex, cwd: `${FOLDER}/cart` }];
+    expect(router.screen(lead)).toContain("codex");
+    await send(lead);
+    expect(router.screen(lead)).toBeNull();
+  });
+
+  it("lets them start after a refusal until the next prompt, but not after a careless call", async () => {
+    routing = using({ background: true, ask: true });
+    await send(lead, { kind: "nope" });
+    await send(lead, { task: "" });
+    expect(router.screen(lead)).not.toBeNull();
+    confirm.mockResolvedValue(false);
+    await send(lead);
+    expect(router.screen(lead)).toBeNull();
+    router.renew(lead.id);
+    expect(router.screen(lead)).not.toBeNull();
+  });
+
+  it("lets them start after a task that failed", async () => {
+    routing = background();
+    await send(lead);
+    expect(router.screen(lead)).toContain("- tests: grok");
+    launch.mock.calls[0]?.[1](false, "broken");
+    expect(router.screen(lead)).toBeNull();
+  });
+});
+
+describe("parseRouting", () => {
+  it("survives junk and removes broken parts", () => {
+    expect(parseRouting("x")).toEqual({ flows: [], active: null, paused: [], reserve: 10, typed: {} });
+    const parsed = parseRouting({
+      active: "gone",
+      paused: ["codex", "nope"],
+      reserve: 25,
+      typed: { grok: { remaining: 40, at: 5 }, codex: { remaining: 400, at: 5 } },
+      flows: [
+        null,
+        {
+          id: "a",
+          name: " ",
+          main: "nope",
+          pools: [
+            { id: "1", name: " big \n refactor ", providers: ["grok", "nope", "grok", "codex"], pick: "limit" },
+            { id: "2", name: "BIG refactor" },
+            { id: "3", name: "" },
+          ],
+        },
+        { id: "a" },
+      ],
+    });
+    expect(parsed).toMatchObject({ active: null, paused: ["codex"], reserve: 25, typed: { grok: { remaining: 40 } } });
+    expect(parsed.flows).toEqual([
+      {
+        id: "a",
+        name: "Flow",
+        main: "claude-desktop",
+        pools: [{ id: "1", name: "big refactor", providers: ["grok", "codex"], pick: "limit", ask: true, background: false, shared: false }],
+      },
+    ]);
+  });
+
+  it("turns a flow made of linked blocks into pools", () => {
+    const old = {
+      id: "a",
+      main: "claude-desktop",
+      blocks: [
+        { source: "claude-desktop", abilities: ["docs"] },
+        { source: "grok", abilities: ["tests"] },
+        { source: "codex", abilities: ["code", "tests"] },
+      ],
+      links: [{ from: "claude-desktop", to: "codex", ask: false }],
+    };
+    expect(parseRouting({ flows: [old], order: ["codex", "grok"] }).flows[0]?.pools).toMatchObject([
+      { name: "code", providers: ["codex"], ask: false },
+      { name: "tests", providers: ["codex", "grok"], ask: true },
+    ]);
+  });
+});
+
+describe("Router", () => {
+  it("follows the order, then skips paused and nearly empty subscriptions", async () => {
+    await send(lead);
+    routing = { ...routing, paused: ["codex"] };
+    await send(lead);
+    routing = using();
+    readings = { codex: left(10) };
+    await send(lead);
+    expect(router.snapshot().map(({ toSource }) => toSource)).toEqual(["codex", "grok", "grok"]);
+    readings = { codex: left(0), grok: left(3) };
+    expect((await send(lead)).text).toContain("Nobody can take this now");
+    expect((await router.call(lead, "list_agents", {})).text).toContain("codex (0% of the limit left, has a session in this folder, skipped now)");
+  });
+
+  it("can start with whoever has most of the limit left", async () => {
+    routing = using({ pick: "limit", providers: ["opencode", "codex", "grok"] }, { typed: { grok: left(80) } });
+    readings = { codex: left(60) };
+    await send(lead);
+    expect(router.snapshot()[0]?.toSource).toBe("grok");
+  });
+
+  it("carries a task there and the report back through turn ends", async () => {
+    expect((await send(lead)).text).toContain("Task 1");
+    expect(router.onStop(codex, "Shall I go on?", true)).toBeNull();
+    expect(router.onStop(codex, "", false)).toContain("Test the cart");
+    expect(router.snapshot()[0]?.state).toBe("working");
+    expect(router.onStop(lead, "", false)).toBeNull();
+    expect(router.onStop(codex, "All 12 tests pass.", false)).toBeNull();
+    expect(router.onStop(lead, "", false)).toContain("All 12 tests pass.");
+    expect(router.onStop(lead, "", false)).toBeNull();
+  });
+
+  it("lets agents wait for tasks and reports", async () => {
+    const task = router.call(codex, "wait_for_task", {});
+    await send(lead);
+    expect((await task).text).toContain("Test the cart");
+    const result = router.call(lead, "wait_for_result", { id: "1" });
+    expect((await router.call(codex, "finish_task", { report: "done it" })).error).toBe(false);
+    expect((await result).text).toContain("done it");
+    expect((await router.call(lead, "wait_for_result", { id: "1" })).text).toContain("done it");
+    expect((await router.call(codex, "wait_for_task", {})).text).toContain("No task yet");
+    expect((await router.call(codex, "wait_for_result", { id: "1" })).error).toBe(true);
+    expect((await router.call(codex, "finish_task", {})).error).toBe(true);
+  });
+
+  it("keeps waiting for a report while the task is only picked up", async () => {
+    await send(lead);
+    const result = router.call(lead, "wait_for_result", { id: "1" });
+    router.onStop(codex, "", false);
+    router.onStop(codex, "finally done", false);
+    expect((await result).text).toContain("finally done");
+  });
+
+  it("keeps a task for later when the waiting agent has gone", async () => {
+    const gone = new AbortController();
+    const task = router.call(codex, "wait_for_task", {}, gone.signal);
+    gone.abort();
+    expect((await task).text).toContain("No task yet");
+    await send(lead);
+    expect(router.snapshot()[0]?.state).toBe("queued");
+  });
+
+  it("asks the user when the link says so", async () => {
+    routing = using({ ask: true });
+    confirm.mockResolvedValueOnce(false);
+    expect((await send(lead)).error).toBe(true);
+    expect(router.snapshot()).toEqual([]);
+    expect((await send(lead)).error).toBe(false);
+    confirm.mockImplementationOnce(() => {
+      sessions = [lead];
+      return Promise.resolve(true);
+    });
+    expect((await send(lead)).text).toContain("closed");
+  });
+
+  it("lets only the lead start work and stops endless passing", async () => {
+    expect((await send(codex)).text).toContain("Only the lead");
+    await send(lead);
+    router.onStop(codex, "", false);
+    routing = using({ shared: false });
+    expect((await send(codex)).text).toContain("Only the lead");
+    expect((await router.call(codex, "list_agents", {})).text).not.toContain("tests");
+    routing = using();
+    await send(codex);
+    router.onStop(grok, "", false);
+    expect(router.onStop(codex, "waiting for Grok", false)).toBeNull();
+    expect(router.snapshot()[0]?.state).toBe("working");
+    await send(grok);
+    expect(router.snapshot().at(-1)?.hops).toBe(3);
+    router.onStop(grok, "early", false);
+    router.drop(codex.id);
+    expect(router.onStop(grok, "", false)).toContain("did not finish");
+  });
+
+  it("limits how deep and how many tasks may be open", async () => {
+    await Promise.all(Array.from({ length: 5 }, () => send(lead)));
+    expect((await send(lead)).text).toContain("Too many");
+  });
+
+  it("stays inside the folder, the flow and the allowed folders", async () => {
+    sessions = [lead, person("codex", "C:/work/other"), person("grok", `${FOLDER}/web`)];
+    await send(lead);
+    expect(router.snapshot()[0]?.toSource).toBe("grok");
+    sessions = [lead];
+    expect((await send(lead)).text).toContain("No open session");
+    expect((await send(lead, { to: "opencode" })).text).toContain("Nobody");
+    expect((await send(person("opencode"))).text).toContain("not part");
+    expect((await send(person("claude-desktop", "C:/secret"))).text).toContain("not part");
+  });
+
+  it("refuses bad calls and works only with a flow turned on", async () => {
+    expect((await send(lead, { task: " " })).error).toBe(true);
+    expect((await send(lead, { kind: "magic" })).error).toBe(true);
+    expect((await router.call(lead, "explode", {})).error).toBe(true);
+    expect((await router.call(lead, "list_agents", {})).text).toContain("- tests: codex (limit unknown, has a session in this folder)");
+    sessions = [lead];
+    expect((await router.call(codex, "list_agents", {})).text).toContain("no session");
+    routing = { ...routing, active: null };
+    expect((await send(lead)).text).toContain("router is off");
+  });
+
+  it("passes unexpected failures on", async () => {
+    routing = using({ ask: true });
+    confirm.mockRejectedValueOnce(new Error("boom"));
+    await expect(send(lead)).rejects.toThrow("boom");
+  });
+});
+
+describe("background work", () => {
+  beforeEach(() => {
+    routing = using({ background: true });
+    sessions = [lead];
+  });
+
+  it("starts the first agent without an open session and brings its report back", async () => {
+    expect((await router.call(lead, "list_agents", {})).text).toContain("starts in the background");
+    expect((await send(lead)).text).toContain("Task 1 was started in the background by codex");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(launch.mock.calls[0]?.[0]).toEqual({ id: "1", client: "codex", cwd: FOLDER, text: "Test the cart", check: "" });
+    const waiting = router.call(lead, "wait_for_result", { id: "1" });
+    launch.mock.calls[0]?.[1](true, "All good");
+    expect((await waiting).text).toContain("All good");
+    expect(router.snapshot()[0]).toMatchObject({ state: "done", background: true });
+  });
+
+  it("always asks the user about a command that checks the work", async () => {
+    await send(lead, { check: "npm test" });
+    expect(confirm.mock.calls[0]?.[2]).toBe("Test the cart\n\n$ npm test");
+    expect(launch.mock.calls[0]?.[0].check).toBe("npm test");
+    confirm.mockResolvedValue(false);
+    expect((await send(lead, { check: "npm test" })).error).toBe(true);
+    expect((await send(lead, { check: "a\nb" })).error).toBe(true);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("works in one project of a folder with many", async () => {
+    routing = using({ background: true });
+    const folder = `${FOLDER}/cart`;
+    expect((await send(lead, { folder, check: "npm test" })).error).toBe(false);
+    expect(launch.mock.calls[0]?.[0]).toMatchObject({ cwd: folder, text: "Test the cart" });
+    expect(confirm.mock.calls[0]?.[2]).toBe(`Test the cart\n\n${folder}\n\n$ npm test`);
+    expect((await send(lead, { folder: `${FOLDER}/menu` })).text).toContain("by codex");
+    const refused = await Promise.all(["C:/work", "cart", `${FOLDER}/../other`, `${FOLDER}/link`, `${FOLDER}/gone`].map((wrong) => send(lead, { folder: wrong })));
+    expect(refused.every(({ text }) => text.includes("inside C:/work/shop"))).toBe(true);
+  });
+
+  it("reaches every project of the folder the session was opened in after it moved to one of them", async () => {
+    const moved = { ...lead, cwd: `${FOLDER}/cart`, root: FOLDER };
+    sessions = [moved];
+    expect((await send(moved, { folder: `${FOLDER}/menu` })).error).toBe(false);
+    expect(launch.mock.calls[0]?.[0]).toMatchObject({ cwd: `${FOLDER}/menu` });
+    const refused = await send(moved, { folder: "C:/work" });
+    expect(refused.text).toContain("inside C:/work/shop.");
+    expect((await send({ ...lead, cwd: `${FOLDER}/cart` }, { folder: `${FOLDER}/menu` })).error).toBe(true);
+  });
+
+  it("gives one agent one task per folder and then picks the next", async () => {
+    await send(lead);
+    await send(lead);
+    expect(launch.mock.calls.map(([job]) => job.client)).toEqual(["codex", "grok"]);
+    expect((await router.call(lead, "list_agents", {})).text).toContain("busy in the background");
+    expect((await send(lead)).text).toContain("Busy or not connected");
+  });
+
+  it("does not start an agent twice when two approvals end together", async () => {
+    const approvals: ((value: boolean) => void)[] = [];
+    confirm.mockImplementation(() => new Promise((resolve) => approvals.push(resolve)));
+    const both = [send(lead, { check: "npm test" }), send(lead, { check: "npm test" })];
+    approvals.forEach((resolve) => resolve(true));
+    const results = await Promise.all(both);
+    expect(results.map(({ error }) => error)).toEqual([false, true]);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips tools that are not connected", async () => {
+    routing = using({ background: true, providers: ["opencode"] });
+    expect((await router.call(lead, "list_agents", {})).text).toContain("not connected");
+    expect((await send(lead)).error).toBe(true);
+  });
+
+  it("stops a task and ignores its late report", async () => {
+    await send(lead);
+    router.cancel("1");
+    router.cancel("1");
+    launch.mock.calls[0]?.[1](true, "late");
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(router.snapshot()[0]).toMatchObject({ state: "failed", result: "The user stopped this task." });
+    await send(lead);
+    launch.mock.calls[1]?.[1](false, "broken");
+    expect(router.snapshot()[1]).toMatchObject({ state: "failed", result: "broken" });
+    await send(lead);
+    router.stopAll();
+    expect(stop).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("suggestFlow", () => {
+  const connected = { claude: false, codex: false, grok: false, opencode: false };
+
+  it("gives the work to the other tools", () => {
+    const flow = suggestFlow({ ...connected, claude: true, codex: true, grok: true }, ["claude-other"], "S");
+    expect(flow?.main).toBe("claude-other");
+    expect(flow?.pools.map(({ name, providers }) => [name, ...providers])).toEqual([
+      ["code", "codex", "grok"],
+      ["tests", "codex", "grok"],
+      ["review", "codex", "grok"],
+      ["research", "grok", "codex"],
+    ]);
+    expect(parseRouting({ flows: [flow] }).flows[0]).toEqual(flow);
+  });
+
+  it("copes with one tool and with none", () => {
+    expect(suggestFlow({ ...connected, claude: true }, [], "S")).toMatchObject({
+      main: "claude-desktop",
+      pools: [{ providers: ["claude-cli"] }, {}, {}, {}],
+    });
+    expect(suggestFlow({ ...connected, codex: true }, [], "S")).toBeNull();
+    expect(suggestFlow(connected, [], "S")).toBeNull();
+  });
+});

@@ -1,0 +1,142 @@
+import { timingSafeEqual } from "node:crypto";
+import { createServer, type IncomingMessage, type Server } from "node:http";
+import { normalize } from "../src/core/normalize.ts";
+import { asObject, asString } from "../src/core/json.ts";
+import { isInside } from "../src/core/policy.ts";
+import { formatReply } from "../src/core/replies.ts";
+import type { Router } from "../src/core/router.ts";
+import { keyOf, type Supervisor } from "../src/core/supervisor.ts";
+import { clientOf } from "../src/core/limits.ts";
+import { CLIENTS, type Client, type Session } from "../src/core/types.ts";
+import type { SessionWindows } from "./windows.ts";
+
+const BODY_LIMIT = 4 * 1024 * 1024;
+export const ROUTER_PROGRAM = /whipster-mcp\.mjs"? [a-z]+$/u;
+
+function authorized(request: IncomingMessage, token: string): boolean {
+  const given = Buffer.from(request.headers.authorization ?? "");
+  const expected = Buffer.from(`Bearer ${token}`);
+  return request.headers.origin === undefined && given.length === expected.length && timingSafeEqual(given, expected);
+}
+
+async function readBody(request: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const bytes = chunk as Buffer;
+    size += bytes.length;
+    if (size > BODY_LIMIT) {
+      throw new Error("body too large");
+    }
+    chunks.push(bytes);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+export interface Bridge {
+  readonly supervisor: Supervisor;
+  readonly windows: SessionWindows;
+  readonly router: Router;
+  readonly token: string;
+  readonly onTurnEnd: (client: Client, hitLimit: boolean) => void;
+}
+
+export function forgetClosed({ supervisor, windows, router }: Pick<Bridge, "supervisor" | "windows" | "router">): void {
+  for (const { id } of supervisor.snapshot().sessions) {
+    if (windows.isClosed(id)) {
+      router.drop(id);
+      supervisor.forget(id);
+    }
+  }
+}
+
+export async function screenSpawn(session: Session, { windows, router }: Pick<Bridge, "windows" | "router">): Promise<string | null> {
+  const reason = router.screen(session);
+  return reason !== null && (await windows.hosts(session.id, ROUTER_PROGRAM)) ? reason : null;
+}
+
+async function sessionsOf(client: Client, pid: number, cwd: string, { supervisor, windows }: Bridge): Promise<readonly Session[]> {
+  const sessions = supervisor.snapshot().sessions.filter(({ source }) => clientOf(source) === client);
+  const ids = await windows.match(
+    pid,
+    sessions.map(({ id }) => id),
+  );
+  const near = ids.length === 0 ? sessions : sessions.filter(({ id }) => ids.includes(id));
+  const here = near.filter((session) => isInside(session.cwd, cwd) && isInside(cwd, session.cwd));
+  const found = ids.length === 1 ? near : here;
+  return found.length === 1 ? found : near;
+}
+
+async function route(client: Client, payload: unknown, bridge: Bridge, signal: AbortSignal): Promise<object> {
+  const raw = asObject(payload);
+  forgetClosed(bridge);
+  const found = await sessionsOf(client, Number(raw.pid), asString(raw.cwd), bridge);
+  const [session] = found;
+  if (session === undefined || found.length > 1) {
+    if (raw.tool === "send_task") {
+      found.forEach(({ id }) => bridge.router.release(id));
+    }
+    return { text: "Whipster cannot tell which session this is. Connect the tool in Whipster and start a new session.", error: true };
+  }
+  const opened = asString(raw.cwd);
+  const caller = isInside(session.cwd, opened) ? { ...session, root: opened } : session;
+  return bridge.router.call(caller, asString(raw.tool), asObject(raw.args), signal);
+}
+
+async function answer(
+  request: IncomingMessage,
+  bridge: Bridge,
+  signal: AbortSignal,
+): Promise<{ status: number; body: string }> {
+  const { supervisor, windows, router, token } = bridge;
+  const client = CLIENTS.find((name) => request.url === `/hook/${name}` || request.url === `/router/${name}`);
+  if (!authorized(request, token)) {
+    return { status: 401, body: "" };
+  }
+  if (client === undefined || request.method !== "POST") {
+    return { status: 404, body: "" };
+  }
+  const payload: unknown = JSON.parse(await readBody(request));
+  if (request.url === `/router/${client}`) {
+    return { status: 200, body: JSON.stringify(await route(client, payload, bridge, signal)) };
+  }
+  const event = normalize(client, String(request.headers["x-entrypoint"] ?? ""), payload);
+  if (event !== null) {
+    await windows.remember(keyOf(event), event.pid, event.kind === "start");
+    if (event.kind === "stop" || event.kind === "limit") {
+      bridge.onTurnEnd(client, event.kind === "limit");
+    }
+    if (event.kind === "prompt" && !event.fromWhipster) {
+      router.renew(keyOf(event));
+    }
+    if (event.kind === "spawn") {
+      forgetClosed(bridge);
+    }
+    if (event.kind === "end") {
+      router.drop(keyOf(event));
+    }
+  }
+  const reply = event === null ? null : formatReply(client, await supervisor.handle(event, signal));
+  return { status: 200, body: reply === null ? "" : JSON.stringify(reply) };
+}
+
+export function createBridgeServer(bridge: Bridge): Server {
+  return createServer((request, response) => {
+    const gone = new AbortController();
+    response.on("close", () => gone.abort());
+    answer(request, bridge, gone.signal).then(
+      ({ status, body }) => response.writeHead(status, { "content-type": "application/json" }).end(body),
+      () => response.writeHead(400).end(),
+    );
+  });
+}
+
+export function listen(server: Server): Promise<number> {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      resolve(typeof address === "object" && address !== null ? address.port : 0);
+    });
+  });
+}

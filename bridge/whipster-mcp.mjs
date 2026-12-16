@@ -1,0 +1,138 @@
+import { readFileSync } from "node:fs";
+import { request } from "node:http";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
+import { text } from "node:stream/consumers";
+import { fileURLToPath } from "node:url";
+
+const PROTOCOL = "2025-06-18";
+const asked = process.argv[2] ?? "";
+const client = asked === "claude" && process.env.GROK_SESSION_ID ? "grok" : asked;
+
+const INSTRUCTIONS = [
+  "Whipster passes work to the other AI agents that the user connected.",
+  "When a request has a part that another agent can do alone, such as code, tests, a review or research, call list_agents before you start and pass the parts that fit a pool with send_task.",
+  "Check the reports yourself before you rely on them.",
+  "If the router is off or nobody can take the work, do it yourself and say so in one line. The user's own rules come first.",
+].join(" ");
+
+const tool = (name, description, properties = {}, required = []) => ({
+  name,
+  description,
+  inputSchema: { type: "object", properties, required, additionalProperties: false },
+});
+
+const TOOLS = [
+  tool("list_agents", "Shows the pools of work the user set up in Whipster and the AI agents that take tasks from each. Call it before send_task."),
+  tool(
+    "send_task",
+    "Passes a self-contained task to another AI agent: one with an open session in this folder, or one started in the background. The user may have to approve it. Whipster picks the first suitable agent in the user's order unless you name one.",
+    {
+      kind: { type: "string", description: "The name of the pool from list_agents that fits the work." },
+      task: { type: "string", maxLength: 2000, description: "Goal, files and what done looks like." },
+      check: {
+        type: "string",
+        maxLength: 200,
+        description: "Command that proves the change works, such as npm test. Required when a background agent should change files; without it that agent only reads and reports. It runs in a fresh worktree made from the last commit, so install dependencies first, for example npm ci && npm test.",
+      },
+      folder: {
+        type: "string",
+        description: "Full path of the project folder when it is not your current folder, such as one project in a folder of many. It must be inside your session's folder. Work that changes files needs a Git project.",
+      },
+      to: { type: "string", description: "Optional agent name from list_agents." },
+    },
+    ["kind", "task"],
+  ),
+  tool(
+    "wait_for_result",
+    "Waits for the report of a task you sent. Call it again if the task is not finished yet.",
+    { id: { type: "string", description: "The task id returned by send_task." } },
+    ["id"],
+  ),
+  tool("wait_for_task", "Waits for a task from another agent. Use it only when the user asks you to take tasks."),
+  tool(
+    "finish_task",
+    "Ends the task you received and sends a report to the agent that passed it to you.",
+    { report: { type: "string", description: "What you did, what you checked and what is left." } },
+    ["report"],
+  ),
+];
+
+function bridge() {
+  const here = dirname(fileURLToPath(import.meta.url));
+  const places = [process.env.WHIPSTER_HOME, here, join(homedir(), ".whipster")].filter(Boolean);
+  for (const place of places) {
+    try {
+      return JSON.parse(readFileSync(join(place, "bridge.json"), "utf8"));
+    } catch {
+      continue;
+    }
+  }
+  throw new Error("Whipster is not running.");
+}
+
+function ask(body) {
+  return new Promise((resolve, reject) => {
+    const { port, token } = bridge();
+    const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
+    const req = request({ host: "127.0.0.1", port, path: `/router/${client}`, method: "POST", headers }, (res) => {
+      text(res).then((value) => {
+        if (res.statusCode === 200) {
+          resolve(JSON.parse(value));
+        } else {
+          reject(new Error(`Whipster answered ${res.statusCode}.`));
+        }
+      }, reject);
+    });
+    req.on("error", () => reject(new Error("Whipster is not running.")));
+    req.end(JSON.stringify(body));
+  });
+}
+
+async function call({ name, arguments: args = {} }) {
+  try {
+    if (process.env.WHIPSTER_RUN) {
+      throw new Error("This task was started by Whipster. Do it yourself.");
+    }
+    const reply = await ask({ tool: name, args, pid: process.ppid, cwd: process.cwd() });
+    return { content: [{ type: "text", text: reply.text }], isError: reply.error };
+  } catch (error) {
+    return { content: [{ type: "text", text: error.message }], isError: true };
+  }
+}
+
+const METHODS = {
+  initialize: ({ protocolVersion }) => ({
+    protocolVersion: protocolVersion ?? PROTOCOL,
+    capabilities: { tools: {} },
+    serverInfo: { name: "whipster", version: "0.1.0" },
+    instructions: INSTRUCTIONS,
+  }),
+  ping: () => ({}),
+  "tools/list": () => ({ tools: TOOLS }),
+  "tools/call": call,
+};
+
+function send(message) {
+  process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+}
+
+createInterface({ input: process.stdin }).on("line", async (line) => {
+  let message;
+  try {
+    message = JSON.parse(line);
+  } catch {
+    send({ id: null, error: { code: -32700, message: "Parse error" } });
+    return;
+  }
+  if (message.id === undefined) {
+    return;
+  }
+  const method = Object.hasOwn(METHODS, message.method) ? METHODS[message.method] : undefined;
+  if (method === undefined) {
+    send({ id: message.id, error: { code: -32601, message: "Method not found" } });
+  } else {
+    send({ id: message.id, result: await method(message.params ?? {}) });
+  }
+});

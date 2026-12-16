@@ -1,0 +1,332 @@
+import { randomBytes } from "node:crypto";
+import { realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from "electron";
+import { currentLimits, type Readings } from "../src/core/limits.ts";
+import { Router } from "../src/core/router.ts";
+import { addToShift, currentShift, type Counter } from "../src/core/shift.ts";
+import { Supervisor } from "../src/core/supervisor.ts";
+import { CLIENTS, type AppState, type Choice, type Client } from "../src/core/types.ts";
+import {
+  configPath,
+  connect,
+  connections,
+  disconnect,
+  refreshHook,
+  routerCommand,
+  routerConnections,
+  runCommand,
+  type Places,
+} from "./integrations.ts";
+import { ConfigFile } from "./config.ts";
+import { startJob } from "./jobs.ts";
+import { PetWindow } from "./pet-window.ts";
+import { createBridgeServer, forgetClosed, listen, screenSpawn } from "./server.ts";
+import { readJson, writeJson } from "./store.ts";
+import { mergeRows, parsePrices, parseRows, summarize, type Prices, type UsageReport } from "../src/core/usage.ts";
+import { readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs, type LoggedClient } from "./usage.ts";
+import { SessionWindows } from "./windows.ts";
+
+const APPROVAL_WAIT_MS = 60_000;
+const ROUTER_WAIT_MS = 45_000;
+const LONG_WAIT_MS = 4 * 60_000;
+const JOB_LIMIT_MS = 90 * 60_000;
+const USAGE_EVERY_MS = 60 * 60_000;
+const LIMITS_EVERY_MS = 5 * 60_000;
+const USAGE_FOR_MS = 31 * 24 * 60 * 60_000;
+const PRICES_FOR_MS = 24 * 60 * 60_000;
+const PRICES_URL = "https://models.dev/api.json";
+const REFRESH_MS = 30_000;
+const root = app.getAppPath();
+const preload = join(root, "dist-electron", "preload.cjs");
+const places: Places = {
+  home: process.env.WHIPSTER_PERSON ?? homedir(),
+  data: process.env.WHIPSTER_HOME ?? join(homedir(), ".whipster"),
+  bridge: join(root, "bridge"),
+};
+const usageFile = join(places.data, "usage.json");
+const shiftFile = join(places.data, "shift.json");
+
+const config = new ConfigFile(places.data, places.bridge);
+let shift = currentShift(readStored(shiftFile), Date.now());
+let connected = connections(places.home);
+let readings: Readings = {};
+let prices: Prices = {};
+let pricesAt = 0;
+let routerConnected = routerConnections(places.home);
+let pet: PetWindow | null = null;
+let panel: BrowserWindow | null = null;
+let tray: Tray | null = null;
+
+const windows = new SessionWindows(process.platform);
+const usageLogs = new UsageLogs(places.home);
+const supervisor = new Supervisor({
+  settings: () => config.settings,
+  onChange: broadcast,
+  onCount: count,
+  now: Date.now,
+  waitMs: APPROVAL_WAIT_MS,
+  screen: (session) => screenSpawn(session, { windows, router }),
+  handOver: (session, lastMessage, waitsForUser) => router.onStop(session, lastMessage, waitsForUser),
+});
+const router: Router = new Router({
+  routing: () => config.routing,
+  limits,
+  sessions: () => supervisor.snapshot().sessions,
+  inScope: (session) => supervisor.inScope(session),
+  realPath,
+  confirm: (session, title, detail, signal) =>
+    supervisor.confirm(session, title, detail, AbortSignal.any([AbortSignal.timeout(ROUTER_WAIT_MS), ...(signal ? [signal] : [])])),
+  canLaunch: (client) => connected[client],
+  launch: (job, finish) =>
+    startJob(
+      job,
+      { folder: join(places.data, "runs"), runners: config.commands, timeoutMs: JOB_LIMIT_MS },
+      (ok, report) => {
+        finish(ok, report);
+        void refreshLimits();
+      },
+    ),
+  onChange: broadcast,
+  waitMs: (source) => (source.startsWith("claude") ? LONG_WAIT_MS : ROUTER_WAIT_MS),
+});
+
+function readStored(path: string): unknown {
+  try {
+    return readJson(path);
+  } catch {
+    return {};
+  }
+}
+
+function count(counter: Counter, amount: number): void {
+  shift = addToShift(shift, counter, amount, Date.now());
+  writeJson(shiftFile, shift);
+}
+
+function limits(): AppState["limits"] {
+  return currentLimits(readings, config.routing.typed, Date.now());
+}
+
+function onTurnEnd(_client: Client, outOfLimit: boolean): void {
+  if (outOfLimit) {
+    void refreshLimits();
+  }
+}
+
+async function refreshLimits(): Promise<void> {
+  const readers = { claude: readClaudeLimit, codex: readCodexLimit, grok: readGrokLimit };
+  const wanted = (["claude", "codex", "grok"] as const).filter((client) => connected[client]);
+  const found = await Promise.all(
+    wanted.map(async (client) => [client, await readers[client](places.data).catch(() => null)] as const),
+  );
+  readings = Object.fromEntries(found.filter(([, reading]) => reading !== null)) as Readings;
+  broadcast();
+}
+
+async function loadPrices(): Promise<void> {
+  if (Date.now() - pricesAt < PRICES_FOR_MS) {
+    return;
+  }
+  try {
+    const response = await fetch(PRICES_URL, { signal: AbortSignal.timeout(15_000) });
+    prices = parsePrices(await response.json());
+    pricesAt = Date.now();
+  } catch {
+    pricesAt = 0;
+  }
+}
+
+async function usage(): Promise<UsageReport> {
+  const since = Date.now() - USAGE_FOR_MS;
+  const clients = (["claude", "codex"] as const satisfies readonly LoggedClient[]).filter((client) => connected[client]);
+  const [entries] = await Promise.all([usageLogs.read(clients, since), loadPrices()]);
+  const { rows: saved } = readStored(usageFile) as { rows?: unknown };
+  const rows = mergeRows(parseRows(saved), summarize(entries, prices, since));
+  writeJson(usageFile, { rows });
+  return { rows, at: Date.now() };
+}
+
+function realPath(path: string): string | null {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return null;
+  }
+}
+
+function activityAt(path: string): number {
+  return statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0;
+}
+
+function state(): AppState {
+  return {
+    ...supervisor.snapshot(),
+    settings: config.settings,
+    configProblem: config.problem,
+    connected,
+    routerConnected,
+    routing: config.routing,
+    limits: limits(),
+    tasks: router.snapshot(),
+    shift: currentShift(shift, Date.now()),
+  };
+}
+
+function broadcast(): void {
+  const current = state();
+  for (const window of BrowserWindow.getAllWindows()) {
+    window.webContents.send("state", current);
+  }
+  const working = current.sessions.some((session) => session.state === "working");
+  pet?.update(config.settings.walking && working, current.approvals.length > 0);
+}
+
+function openPanel(): void {
+  if (panel !== null) {
+    panel.show();
+    panel.focus();
+    return;
+  }
+  panel = new BrowserWindow({
+    width: 980,
+    height: 820,
+    title: "Whipster",
+    icon: join(root, "dist", "icon.png"),
+    autoHideMenuBar: true,
+    webPreferences: { preload },
+  });
+  panel.on("closed", () => {
+    panel = null;
+  });
+  void panel.loadFile(join(root, "dist", "index.html"));
+}
+
+async function setConnected(client: Client, wanted: boolean): Promise<void> {
+  const { response } = await dialog.showMessageBox({
+    type: "question",
+    buttons: ["OK", "Cancel"],
+    defaultId: 1,
+    cancelId: 1,
+    message: wanted ? `Connect Whipster to ${client}?` : `Disconnect Whipster from ${client}?`,
+    detail: `This changes ${configPath(client, places.home)}`,
+  });
+  if (response !== 0) {
+    return;
+  }
+  try {
+    (wanted ? connect : disconnect)(client, places);
+  } catch (error) {
+    dialog.showErrorBox("Whipster", String(error));
+  }
+  connected = connections(places.home);
+  routerConnected = routerConnections(places.home);
+  broadcast();
+}
+
+async function setRouterConnected(client: Client, wanted: boolean): Promise<void> {
+  if (client === "opencode") {
+    await setConnected(client, wanted);
+    return;
+  }
+  const command = routerCommand(client, wanted, places);
+  const { response } = await dialog.showMessageBox({
+    type: "question",
+    buttons: ["OK", "Cancel"],
+    defaultId: 1,
+    cancelId: 1,
+    message: wanted ? `Let ${client} use the Whipster router?` : `Remove the Whipster router from ${client}?`,
+    detail: `This runs:\n${command}`,
+  });
+  if (response !== 0) {
+    return;
+  }
+  try {
+    await runCommand(command, places.data);
+  } catch (error) {
+    dialog.showErrorBox("Whipster", String(error));
+  }
+  routerConnected = routerConnections(places.home);
+  broadcast();
+}
+
+function registerIpc(): void {
+  ipcMain.handle("get-state", state);
+  ipcMain.handle("decide", (_event, id: string, choice: Choice) => supervisor.decide(id, choice));
+  ipcMain.handle("whip", (_event, id: string) => supervisor.whip(id));
+  ipcMain.handle("show-session", (_event, id: string) => windows.show(id));
+  ipcMain.handle("open-panel", openPanel);
+  ipcMain.handle("save-settings", (_event, value: unknown) => {
+    config.saveSettings(value);
+    broadcast();
+  });
+  ipcMain.handle("set-connected", async (_event, client: Client, wanted: boolean) => {
+    if (CLIENTS.includes(client)) {
+      await setConnected(client, wanted);
+    }
+  });
+  ipcMain.handle("set-router-connected", async (_event, client: Client, wanted: boolean) => {
+    if (CLIENTS.includes(client)) {
+      await setRouterConnected(client, wanted);
+    }
+  });
+  ipcMain.handle("open-config", () => shell.openPath(config.path));
+  ipcMain.handle("cancel-task", (_event, id: string) => router.cancel(id));
+  ipcMain.handle("refresh-limits", refreshLimits);
+  ipcMain.handle("get-usage", usage);
+  ipcMain.handle("save-routing", (_event, value: unknown) => {
+    config.saveRouting(value);
+    broadcast();
+  });
+}
+
+function createTray(): void {
+  tray = new Tray(nativeImage.createFromPath(join(root, "dist", "icon.png")).resize({ width: 16, height: 16 }));
+  tray.setToolTip("Whipster");
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: "Panel", click: openPanel },
+      { label: "Quit", click: () => app.quit() },
+    ]),
+  );
+  tray.on("click", openPanel);
+}
+
+async function start(): Promise<void> {
+  await app.whenReady();
+  refreshHook(places);
+  const token = randomBytes(32).toString("hex");
+  const port = await listen(createBridgeServer({ supervisor, windows, router, token, onTurnEnd }));
+  writeJson(join(places.data, "bridge.json"), { port, token });
+  registerIpc();
+  createTray();
+  pet = new PetWindow(preload, join(root, "dist", "pet.html"));
+  broadcast();
+  config.watch(broadcast);
+  setInterval(() => {
+    forgetClosed({ supervisor, windows, router });
+    supervisor.refresh(activityAt);
+  }, REFRESH_MS);
+  setInterval(() => void refreshLimits(), LIMITS_EVERY_MS);
+  setInterval(() => void usage().catch(() => {}), USAGE_EVERY_MS);
+  void refreshLimits();
+  openPanel();
+}
+
+app.on("web-contents-created", (_event, contents) => {
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  contents.on("will-navigate", (event) => event.preventDefault());
+});
+app.on("second-instance", openPanel);
+app.on("before-quit", () => router.stopAll());
+app.on("window-all-closed", () => {});
+
+if (app.requestSingleInstanceLock()) {
+  start().catch((error: unknown) => {
+    dialog.showErrorBox("Whipster", String(error));
+    app.quit();
+  });
+} else {
+  app.quit();
+}

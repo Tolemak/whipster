@@ -1,0 +1,17 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: Tolemak/.github/.github/workflows/node-ci.yml@v1
+    with:
+      node-version: "24"
+      coverage-file: "coverage/cobertura-coverage.xml"
+      coverage-min: 80
