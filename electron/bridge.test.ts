@@ -72,6 +72,7 @@ function status(path: string, headers: Record<string, string>, method = "POST", 
 }
 
 beforeEach(async () => {
+  listProcesses.mockImplementation(() => Promise.resolve(""));
   home = mkdtempSync(join(tmpdir(), "whipster-"));
   places = { home, data: home, bridge: resolve("bridge") };
   supervisor = new Supervisor({
@@ -278,6 +279,19 @@ describe("router over MCP", () => {
     expect(JSON.stringify(await speak("claude", [call("list_agents")]))).toContain("You are claude-desktop");
     await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: "/elsewhere" });
     expect(JSON.stringify(await speak("claude", [call("list_agents")]))).toContain("cannot tell");
+  });
+
+  it("keeps each Claude Desktop session to its own process when the app hosts several", async () => {
+    const tree = `${process.pid} 400 claude.exe\r\n${process.ppid} 400 claude.exe\r\n400 300 Claude.exe\r\n300 1 Claude.exe\r\n`;
+    listProcesses.mockImplementation(() => Promise.resolve(tree));
+    const calls = vi.spyOn(router, "call");
+    const away = { CLAUDE_PID: String(process.ppid) };
+    await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: join(home, "away"), session_id: "away" }, away);
+    expect(JSON.stringify(await speak("claude", [call("list_agents")]))).toContain("cannot tell");
+    expect(calls).not.toHaveBeenCalled();
+    await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home, session_id: "release" }, { CLAUDE_PID: "700" });
+    expect(JSON.stringify(await speak("claude", [call("list_agents")]))).toContain("You are claude-desktop");
+    expect(calls.mock.calls.map(([session]) => session.id)).toEqual(["claude-desktop:release"]);
   });
 
   it("explains an unknown session and a closed app", async () => {

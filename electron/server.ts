@@ -61,7 +61,9 @@ async function sessionsOf(client: Client, pid: number, cwd: string, { supervisor
     pid,
     sessions.map(({ id }) => id),
   );
-  const near = sessions.filter((session) => (ids.length === 0 ? isInside(session.cwd, cwd) : ids.includes(session.id)));
+  const near = sessions.filter((session) =>
+    ids.length === 0 ? isInside(session.cwd, cwd) && !windows.isTracked(session.id) : ids.includes(session.id),
+  );
   const here = near.filter((session) => isInside(session.cwd, cwd) && isInside(cwd, session.cwd));
   const found = ids.length === 1 ? near : here;
   return found.length === 1 ? found : near;
