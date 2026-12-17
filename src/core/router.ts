@@ -136,15 +136,16 @@ export class Router {
 
   onStop(session: Session, lastMessage: string, waitsForUser: boolean): string | null {
     const current = this.current(session.id);
-    if (current !== undefined && !this.hasOpenChildren(session.id)) {
+    if (current !== undefined && !waitsForUser && !this.hasOpenChildren(session.id)) {
       this.close(current, null, lastMessage);
     }
     return waitsForUser ? null : (this.takeReport(session.id) ?? this.takeTask(session.id));
   }
 
   drop(sessionId: string): void {
-    this.renew(sessionId);
     this.failAll(sessionId, "closed", "The session was closed.");
+    this.abandon(sessionId);
+    this.renew(sessionId);
   }
 
   limitHit(sessionId: string): void {
@@ -254,7 +255,11 @@ export class Router {
       const idle = this.isBusy(client, session.cwd) ? "busy in the background, new tasks wait" : "starts in the background";
       return this.options.canLaunch(client) ? idle : "not connected";
     }
-    return this.sessionFor(session, source) === null ? "no session in this folder" : "has a session in this folder";
+    const found = this.sessionsFor(session, source);
+    if (found.some(({ cwd }) => !sameFolder(cwd, found[0]?.cwd ?? ""))) {
+      return `has sessions in several folders, set folder to one of them: ${found.map(({ cwd }) => cwd).join(", ")}`;
+    }
+    return found.length === 0 ? "no session in this folder" : "has a session in this folder";
   }
 
   private isReady(session: Session, source: Source, pool: Pool): boolean {
@@ -578,9 +583,14 @@ export class Router {
   }
 
   private openSession(place: Session, able: readonly Source[]): Session {
-    const target = able.map((source) => this.sessionFor(place, source)).find((found) => found !== null);
+    const found = able.map((source) => this.sessionsFor(place, source)).find((sessions) => sessions.length > 0) ?? [];
+    const [target] = found;
     if (target === undefined) {
       throw new RouterError(`No open session in this folder for: ${able.join(", ")}. Ask the user to start one here.`);
+    }
+    if (found.some(({ cwd }) => !sameFolder(cwd, target.cwd))) {
+      const folders = found.map(({ cwd }) => cwd).join(", ");
+      throw new BadCall(`Sessions of ${target.source} are open in several folders: ${folders}. Send the task again with folder set to one of them.`);
     }
     return target;
   }
@@ -590,12 +600,19 @@ export class Router {
   }
 
   private sessionFor(sender: Session, source: Source): Session | null {
+    return this.sessionsFor(sender, source)[0] ?? null;
+  }
+
+  private sessionsFor(sender: Session, source: Source): readonly Session[] {
     const rank = (item: Session) => (this.isFree(item) ? 0 : 2) + (sameFolder(item.cwd, sender.cwd) ? 0 : 1);
     const fitting = this.options
       .sessions()
       .filter((item) => item.source === source && item.id !== sender.id)
       .filter((item) => related(item.cwd, sender.cwd) && this.options.inScope(item));
-    return fitting.toSorted((a, b) => rank(a) - rank(b))[0] ?? null;
+    const best = Math.min(...fitting.map(rank));
+    const equal = fitting.filter((item) => rank(item) === best);
+    const around = equal.filter(({ cwd }) => isInside(sender.cwd, cwd)).toSorted((a, b) => b.cwd.length - a.cwd.length);
+    return around.length > 0 ? around.slice(0, 1) : equal;
   }
 
   private waitForResult(session: Session, id: string, signal?: AbortSignal): Promise<string> {
@@ -608,7 +625,10 @@ export class Router {
   private progress(id: string): string {
     const task = this.find(id);
     const minutes = Math.floor((this.options.now() - (task?.startedAt ?? task?.sentAt ?? 0)) / MINUTE_MS);
-    const where = task?.state === "queued" ? "waits in the queue" : `is in progress at ${task?.toSource}`;
+    const worker = this.options.sessions().find((session) => session.id === task?.to);
+    const isAsking = worker !== undefined && worker.state !== "working";
+    const place = isAsking ? `waits for the user in the ${worker.source} session` : `is in progress at ${task?.toSource}`;
+    const where = task?.state === "queued" ? "waits in the queue" : place;
     return `Task ${id} is not finished yet: it ${where}, ${minutes} min so far. Call wait_for_result again, or carry on with other work.`;
   }
 
@@ -651,6 +671,15 @@ export class Router {
   private failAll(sessionId: string, failure: Failure, text: string): void {
     for (const task of this.tasks.filter((item) => item.to === sessionId && isOpen(item))) {
       this.close(task, failure, text);
+    }
+  }
+
+  private abandon(sessionId: string): void {
+    const sent = this.tasks.filter((task) => task.from === sessionId && !this.settling.has(task.id));
+    const queued = sent.filter(({ state }) => state === "queued");
+    const started = sent.filter(({ background, state }) => background && state === "working");
+    for (const task of [...queued, ...started]) {
+      this.close(task, "closed", "The session that sent this task was closed.");
     }
   }
 

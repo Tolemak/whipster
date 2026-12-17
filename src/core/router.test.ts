@@ -194,6 +194,19 @@ describe("Router", () => {
     expect(router.onStop(lead, "", false)).toBeNull();
   });
 
+  it("keeps a task open while its agent asks the user, and says so to the sender", async () => {
+    await send(lead);
+    router.onStop(codex, "", false);
+    expect(router.onStop(codex, "Which cart do you mean?", true)).toBeNull();
+    expect(router.snapshot()[0]).toMatchObject({ state: "working", result: "" });
+    sessions = [lead, { ...codex, state: "idle" }];
+    expect((await router.call(lead, "wait_for_result", { id: "1" })).text).toContain("waits for the user in the codex session");
+    sessions = [lead, codex];
+    expect((await router.call(lead, "wait_for_result", { id: "1" })).text).toContain("is in progress at codex");
+    router.onStop(codex, "Tested the small cart.", false);
+    expect(router.snapshot()[0]).toMatchObject({ state: "done", result: "Tested the small cart." });
+  });
+
   it("lets agents wait for tasks and reports", async () => {
     const task = router.call(codex, "wait_for_task", {});
     await send(lead);
@@ -270,6 +283,28 @@ describe("Router", () => {
     expect((await send(lead, { to: "opencode" })).text).toContain("Nobody");
     expect((await send(person("opencode"))).text).toContain("not part");
     expect((await send(person("claude-desktop", "C:/secret"))).text).toContain("not part");
+  });
+
+  it("does not guess between sessions in sibling folders", async () => {
+    const [cart, menu] = [person("codex", `${FOLDER}/cart`, "codex:cart"), person("codex", `${FOLDER}/menu`, "codex:menu")];
+    sessions = [lead, cart, menu];
+    expect((await router.call(lead, "list_agents", {})).text).toContain("several folders, set folder to one of them: C:/work/shop/cart, C:/work/shop/menu");
+    const { text, error } = await send(lead);
+    expect(error).toBe(true);
+    expect(text).toContain("C:/work/shop/cart, C:/work/shop/menu");
+    expect(router.snapshot()).toEqual([]);
+    expect(router.screen(lead)).not.toBeNull();
+    await send(lead, { folder: menu.cwd });
+    expect(router.snapshot()[0]?.to).toBe(menu.id);
+    await send(lead);
+    expect(router.snapshot()[1]?.to).toBe(cart.id);
+  });
+
+  it("takes the session in the nearest folder around the sender", async () => {
+    const inner = person("claude-desktop", `${FOLDER}/cart/src`);
+    sessions = [inner, person("codex", "C:/work", "codex:far"), person("codex", `${FOLDER}/cart`, "codex:near"), person("codex", `${inner.cwd}/ui`, "codex:below")];
+    await send(inner);
+    expect(router.snapshot()[0]?.to).toBe("codex:near");
   });
 
   it("refuses bad calls and works only with a flow turned on", async () => {
@@ -366,6 +401,32 @@ describe("background work", () => {
     routing = using({ background: true, providers: ["opencode"] });
     expect((await router.call(lead, "list_agents", {})).text).toContain("not connected");
     expect((await send(lead)).error).toBe(true);
+  });
+
+  it("ends when the session that sent it closes, the waiting tasks first", async () => {
+    routing = using({ background: true, providers: ["codex"] });
+    await send(lead);
+    await send(lead);
+    const other = person("claude-desktop", FOLDER, "claude-desktop:2");
+    await send(other);
+    router.drop(lead.id);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(router.snapshot()).toMatchObject([
+      { state: "failed", failure: "closed", result: "The session that sent this task was closed." },
+      { state: "failed", failure: "closed" },
+      { state: "working", from: other.id },
+    ]);
+    expect(launch.mock.calls.map(([job]) => job.id)).toEqual(["1", "3"]);
+  });
+
+  it("lets an open session finish what it started when the sender closes, but takes back what waits", async () => {
+    routing = using({ providers: ["codex"] });
+    sessions = [lead, codex];
+    await send(lead);
+    await send(lead);
+    router.onStop(codex, "", false);
+    router.drop(lead.id);
+    expect(router.snapshot().map(({ state }) => state)).toEqual(["working", "failed"]);
   });
 
   it("stops a task and keeps what it had done", async () => {
