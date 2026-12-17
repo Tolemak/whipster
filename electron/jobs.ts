@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as schedule } from "node:timers";
 import type { Failure } from "../src/core/history.ts";
 import { asObject, asString, type JsonObject } from "../src/core/json.ts";
 import { canonical, isInside } from "../src/core/policy.ts";
@@ -14,6 +15,8 @@ const TAIL = 3000;
 const LISTED = 40;
 const ROUNDS = 2;
 const GIT_LIMIT_MS = 60_000;
+const KILL_GRACE_MS = 1000;
+const applying = new Map<string, Promise<string>>();
 const IS_WINDOWS = process.platform === "win32";
 const LIMIT_WORDS = /rate[ _-]?limit|usage limit|hit your limit|quota exceeded|too many requests/iu;
 const TOKENS = /tokens used:?\s+(\d[\d\s.,]*)/giu;
@@ -41,18 +44,27 @@ interface Run {
 }
 
 function killTree(child: ChildProcess): void {
-  if (child.pid === undefined || child.exitCode !== null) {
+  if (child.pid === undefined || (IS_WINDOWS && child.exitCode !== null)) {
     return;
   }
   if (IS_WINDOWS) {
     spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
     return;
   }
+  const group = -child.pid;
   try {
-    process.kill(-child.pid, "SIGTERM");
+    process.kill(group, "SIGTERM");
   } catch {
     child.kill();
+    return;
   }
+  schedule(() => {
+    try {
+      process.kill(group, "SIGKILL");
+    } catch {
+      return;
+    }
+  }, KILL_GRACE_MS).unref();
 }
 
 function environment(temp?: string): NodeJS.ProcessEnv {
@@ -160,23 +172,30 @@ async function baseOf(root: string, copy: string): Promise<string> {
   return first || git(root, ["merge-base", await headOf(root), await headOf(copy)]);
 }
 
-async function writePatch(root: string, place: string, file: string): Promise<string> {
+async function snapshot(place: string, file: string, base?: string, inside = ""): Promise<string> {
+  const index = await git(place, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+  const draft = { GIT_INDEX_FILE: `${file}.index` };
+  if (inside === "" && existsSync(index)) {
+    copyFileSync(index, draft.GIT_INDEX_FILE);
+  }
+  try {
+    if (inside !== "" && base !== undefined) {
+      await git(place, ["read-tree", base], draft);
+    }
+    await git(place, ["--literal-pathspecs", "add", "--all", "--", inside || "."], draft);
+    return await git(place, ["write-tree"], draft);
+  } finally {
+    rmSync(draft.GIT_INDEX_FILE, { force: true });
+  }
+}
+
+async function writePatch(root: string, cwd: string, place: string, file: string): Promise<string> {
   if (canonical(await rootOf(place)) === canonical(root) || (await sharedOf(place)) !== (await sharedOf(root))) {
     throw new Error(`${place} is not a separate worktree of this project`);
   }
   const base = await baseOf(root, place);
-  const index = await git(place, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
-  const draft = { GIT_INDEX_FILE: `${file}.index` };
-  if (existsSync(index)) {
-    copyFileSync(index, draft.GIT_INDEX_FILE);
-  }
-  let tree = "";
-  try {
-    await git(place, ["add", "--all"], draft);
-    tree = await git(place, ["write-tree"], draft);
-  } finally {
-    rmSync(draft.GIT_INDEX_FILE, { force: true });
-  }
+  const inside = await git(cwd, ["rev-parse", "--show-prefix"]);
+  const tree = await snapshot(place, file, base, inside);
   await git(place, ["diff", "--binary", "--no-color", "--no-ext-diff", `--output=${file}`, base, tree]);
   return tree;
 }
@@ -185,10 +204,46 @@ async function removeCopy(folder: string, root: string, place: string): Promise<
   if (!isInside(place, folder)) {
     return false;
   }
-  return git(root, ["worktree", "remove", "--force", place]).then(
+  return git(root, ["worktree", "remove", place]).then(
     () => true,
     () => false,
   );
+}
+
+async function retireCopy(folder: string, root: string, place: string, file: string, tree: string): Promise<string> {
+  const kept = (path: string) => ` The worktree stays in ${path}`;
+  if (!isInside(place, folder)) {
+    return kept(place);
+  }
+  const moved = `${file}.worktree`;
+  try {
+    await git(root, ["worktree", "move", place, moved]);
+  } catch {
+    return kept(place);
+  }
+  const current = await snapshot(moved, file).catch(() => null);
+  if (current === tree) {
+    return git(root, ["worktree", "remove", "--force", moved]).then(() => "", () => kept(moved));
+  }
+  const warning = current === null ? " Could not verify the files." : " Files changed after the patch was taken or outside the task folder.";
+  const path = await git(root, ["worktree", "move", moved, place]).then(() => place, () => moved);
+  return warning + kept(path);
+}
+
+async function applyPatch(root: string, file: string): Promise<void> {
+  const key = canonical(root);
+  const previous = applying.get(key) ?? Promise.resolve("");
+  const next = previous.catch(() => "").then(() => git(root, ["apply", "--whitespace=nowarn", file]));
+  applying.set(key, next);
+  try {
+    await next;
+  } catch (error) {
+    throw new Error(`The patch could not be applied to the current files. ${String(error)}`);
+  } finally {
+    if (applying.get(key) === next) {
+      applying.delete(key);
+    }
+  }
 }
 
 export async function settleChange(
@@ -201,17 +256,19 @@ export async function settleChange(
   const root = await rootOf(cwd);
   const file = join(folder, `change-${randomBytes(4).toString("hex")}.patch`);
   mkdirSync(folder, { recursive: true });
-  const found = await writePatch(root, place, file);
+  const found = await writePatch(root, cwd, place, file);
   if (seal !== undefined && seal !== found) {
     rmSync(file, { force: true });
     throw new Error("the files changed after they were judged");
   }
   if (verdict === "accept") {
-    await git(root, ["apply", "--whitespace=nowarn", file]);
-    rmSync(file, { force: true });
+    try {
+      await applyPatch(root, file);
+    } finally {
+      rmSync(file, { force: true });
+    }
   }
-  const isGone = await removeCopy(folder, root, place);
-  const left = isGone ? "" : ` The worktree stays in ${place}`;
+  const left = await retireCopy(folder, root, place, file, found);
   return verdict === "accept"
     ? `The change is now in ${root}, not committed.${left}`
     : `The change was put aside. You can bring it back with: git apply "${file}"${left}`;
@@ -269,7 +326,7 @@ async function change({ job, options, name, brief, temp, signal, onPlace }: Run)
 async function judge({ job, options, name, brief, temp, signal }: Run): Promise<JobResult> {
   const file = join(options.folder, `${name}.patch`);
   try {
-    const seal = await writePatch(await rootOf(job.cwd), job.place, file);
+    const seal = await writePatch(await rootOf(job.cwd), job.cwd, job.place, file);
     const patch = readFileSync(file, "utf8");
     if (patch.length > PATCH_LIMIT) {
       return { failure: "setup", report: "The change is too long to be judged in one piece.", tokens: null, place: job.place };

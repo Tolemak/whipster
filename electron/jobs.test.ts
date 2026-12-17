@@ -119,6 +119,21 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     expect(existsSync(mark)).toBe(false);
   });
 
+  it.skipIf(process.platform === "win32")("kills a group that ignores termination before it can finish its work", async () => {
+    fakeCodex(`
+      import { writeFileSync } from "node:fs";
+      process.on("SIGTERM", () => {});
+      writeFileSync("ready", "waiting");
+      setTimeout(() => writeFileSync("cart.txt", "survived"), 4000);
+    `);
+    const finished = Promise.withResolvers<JobResult>();
+    const stop = startJob({ ...JOB, cwd: shop }, { folder: join(home, "runs"), runners: {}, timeoutMs: 20_000 }, finished.resolve);
+    await vi.waitFor(() => expect(readFileSync(join(shop, "ready"), "utf8")).toBe("waiting"), 5000);
+    stop();
+    expect((await finished.promise).failure).toBe("agent");
+    expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("old");
+  });
+
   it("does not start the agent when it is stopped while the worktree is made", async () => {
     const mark = join(home, "started");
     fakeCodex(`import { writeFileSync } from "node:fs";writeFileSync(${JSON.stringify(mark)}, "");`);
@@ -142,6 +157,79 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
       console.log("done");
     `;
     const settle = (place: string, verdict: "accept" | "reject") => settleChange(join(home, "runs"), shop, place, verdict);
+
+    function filter(direction: "clean" | "smudge", code: string): void {
+      const script = join(home, "filter.mjs");
+      writeFileSync(script, `
+        import { readFileSync, writeFileSync } from "node:fs";
+        const content = readFileSync(0);
+        ${code}
+        process.stdout.write(content);
+      `);
+      writeFileSync(join(shop, ".git", "info", "attributes"), "cart.txt filter=cart\n");
+      git("config", `filter.cart.${direction === "clean" ? "smudge" : "clean"}`, "cat");
+      git("config", `filter.cart.${direction}`, `node "${script.replaceAll("\\", "/")}"`);
+      git("config", "filter.cart.required", "true");
+    }
+
+    it("judges and accepts only changes under the requested subfolder even when the agent commits outside it", async () => {
+      const cwd = join(shop, "app[1]");
+      mkdirSync(cwd);
+      writeFileSync(join(cwd, "cart.txt"), "inside");
+      git("add", "-A");
+      git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "app");
+      fakeCodex(`
+        import { writeFileSync } from "node:fs";
+        import { execFileSync } from "node:child_process";
+        writeFileSync("../cart.txt", "outside");
+        writeFileSync("cart.txt", "inside and new");
+        execFileSync("git", ["add", "-A", ".."]);
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "work"]);
+        writeFileSync("../extra.txt", "outside");
+        writeFileSync("menu.txt", "menu");
+      `);
+      const { place } = await perform({ check, cwd });
+      fakeCodex('process.stdin.pipe(process.stdout);');
+      const { report, seal } = await perform({ cwd, place, judges: true });
+      expect(report).toContain("+inside and new");
+      expect(report).not.toContain("+outside");
+      await settleChange(join(home, "runs"), cwd, place, "accept", seal);
+      expect(readFileSync(join(cwd, "menu.txt"), "utf8")).toBe("menu");
+      expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("old");
+      expect(existsSync(join(shop, "extra.txt"))).toBe(false);
+    });
+
+    it("keeps and reports a late write in the worktree while the accepted patch is applied", async () => {
+      fakeCodex(work);
+      const { place } = await perform({ check });
+      const late = join(place, "late.txt");
+      filter("smudge", `writeFileSync(${JSON.stringify(late)}, "late work");`);
+      const message = await settle(place, "accept");
+      expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("old and new");
+      expect(message).toContain(place);
+      expect(message).toContain("changed");
+      expect(readFileSync(late, "utf8")).toBe("late work");
+    });
+
+    it("accepts one of two competing cart edits and leaves the conflicting patch entirely unapplied", async () => {
+      const runs = join(home, "runs");
+      const copies = ["first", "second"].map((name) => {
+        const place = join(runs, name);
+        git("worktree", "add", "-q", "--detach", place, "HEAD");
+        writeFileSync(join(place, "cart.txt"), name);
+        writeFileSync(join(place, name), name);
+        return place;
+      });
+      filter("clean", 'if (String(content) === "old") await new Promise((resolve) => setTimeout(resolve, 2000));');
+      const results = await Promise.allSettled(copies.map((place) => settle(place, "accept")));
+      const winner = readFileSync(join(shop, "cart.txt"), "utf8");
+      const loser = winner === "first" ? "second" : "first";
+      expect(results.map(({ status }) => status).sort()).toEqual(["fulfilled", "rejected"]);
+      expect(String(results.find((result) => result.status === "rejected")?.reason)).toContain("cart.txt");
+      expect(readFileSync(join(shop, winner), "utf8")).toBe(winner);
+      expect(existsSync(join(shop, loser))).toBe(false);
+      expect(readFileSync(join(runs, loser, "cart.txt"), "utf8")).toBe(loser);
+    });
 
     it("keeps work that the agent committed and brings it in without a commit", async () => {
       fakeCodex(work);
