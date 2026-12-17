@@ -440,7 +440,7 @@ async function runHere(run: Run): Promise<JobResult> {
     () => true,
     () => false,
   );
-  if (isGit && !(await isIgnored(job.cwd, job.output ?? ""))) {
+  if (isGit && !(await isIgnored(job.cwd, `${(job.output ?? "").replace(/[\\/]+$/u, "")}/`))) {
     throw new Error(`output: ${job.output} must be a folder that Git ignores, so results never mix with the project's files`);
   }
   mkdirSync(output, { recursive: true });
@@ -472,7 +472,11 @@ async function perform(run: Run): Promise<JobResult> {
     if (modeOf(job) === "run") {
       return await runHere(run);
     }
-    return job.check !== "" && options.runners[job.client] === undefined ? await change(run) : await read(run, briefOf(job));
+    const isOwn = options.runners[job.client] !== undefined;
+    if (isOwn && (job.share ?? []).length > 0) {
+      throw new Error(`share: ${job.client} has its own command in the config file, which makes the worktree itself, so Whipster cannot link folders into it`);
+    }
+    return job.check !== "" && !isOwn ? await change(run) : await read(run, briefOf(job));
   } finally {
     rmSync(brief, { force: true });
     await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});

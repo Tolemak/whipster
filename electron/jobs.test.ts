@@ -112,7 +112,7 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
   });
 
   it("runs commands in the real folder and writes results only where it may", async () => {
-    writeFileSync(join(shop, ".gitignore"), "var/\n");
+    writeFileSync(join(shop, ".gitignore"), "var/\nresults/\n");
     git("add", "-A");
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "ignore");
     fakeCodex(`
@@ -127,6 +127,8 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     expect(report).toMatch(/^with network\n\nResults are in .+out:\ndeep\/result\.json\n\nProject files changed .+:\ncart\.txt$/su);
     fakeCodex('console.log("calm");');
     expect((await perform({ output: "var/out" })).report).not.toContain("Project files changed");
+    const fresh = await Promise.all(["results", "results/"].map((output) => perform({ output })));
+    expect(fresh.map(({ failure: reason }) => reason)).toEqual([null, null]);
     expect(await perform({ output: "src" })).toMatchObject({ failure: "setup", report: expect.stringContaining("output: src must be") });
     expect((await perform({ output: "res", cwd: home })).report).toMatch(/calm\n\nResults are in .+res:\n\(no files\)/su);
   });
@@ -146,6 +148,8 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     const command = [process.execPath, tool, file];
     expect((await perform({}, { codex: { read: command, run: [], edit: command, report: ["nope", "file"] } })).report).toBe("From a file");
     expect((await perform({}, { codex: { read: command, run: [], edit: command, report: ["nope"] } })).report).toContain("report.md");
+    const own = { codex: { read: command, run: [], edit: command, report: [] } };
+    expect(await perform({ check: "npm test", share: ["var"] }, own)).toMatchObject({ failure: "setup", report: expect.stringContaining("share: codex has its own command") });
     const missing = ["whipster-no-such-tool"];
     expect((await perform({}, { codex: { read: missing, run: [], edit: missing, report: [] } })).failure).toBe("agent");
     const summary = (value: object, code = 0) => {
