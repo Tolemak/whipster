@@ -13,8 +13,8 @@ Installers are on the [latest release](https://github.com/Tolemak/whipster/relea
 | System | File | State |
 | --- | --- | --- |
 | Windows 10/11 x64 | `Whipster-<version>-win-x64.exe` | ✅ built and started on Windows 11 |
-| macOS, Apple silicon / Intel | `Whipster-<version>-mac-arm64.dmg` / `-mac-x64.dmg` | ⚠️ experimental, only started in CI |
-| Linux x64 | `Whipster-<version>-linux-x86_64.AppImage` | ⚠️ experimental, only started in CI |
+| macOS, Apple silicon / Intel | `Whipster-<version>-mac-arm64.dmg` / `-mac-x64.dmg` | ⚠️ experimental, not tested on a real computer |
+| Linux x64 | `Whipster-<version>-linux-x86_64.AppImage` | ⚠️ experimental, not tested on a real computer |
 
 - The installers are not signed, so the system warns you. Windows: **More info**, then **Run anyway**. macOS: open the app once, then **System Settings → Privacy & Security → Open Anyway**. Linux: `chmod +x` the AppImage and run it.
 - The hooks that link Whipster to your agents run `node`, so they need Node.js 24 or newer on `PATH`. **Connect** tells you when it is missing.
