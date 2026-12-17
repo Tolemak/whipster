@@ -184,11 +184,12 @@ describe("App", () => {
     change("label:nth-of-type(2) select", "5", "change");
     expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ maxWhips: 5 }));
     expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ sound: false }));
-    change("label:nth-of-type(5) textarea", "C:/a\n\n C:/b ", "focusout");
+    expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ startAtLogin: false }));
+    change("label:nth-of-type(7) textarea", "C:/a\n\n C:/b ", "focusout");
     expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ folders: ["C:/a", "C:/b"] }));
-    change("label:nth-of-type(6) textarea", "npm test", "focusout");
+    change("label:nth-of-type(8) textarea", "npm test", "focusout");
     expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ rules: ["npm test"] }));
-    change("label:nth-of-type(7) textarea", "browser\nops", "focusout");
+    change("label:nth-of-type(9) textarea", "browser\nops", "focusout");
     expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ ownAgents: ["browser", "ops"] }));
   });
 

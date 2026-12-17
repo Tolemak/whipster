@@ -21,6 +21,7 @@ import {
   runCommand,
   type Places,
 } from "./integrations.ts";
+import { loginStart, startsHidden, writeEntry } from "./autostart.ts";
 import { ConfigFile } from "./config.ts";
 import { settleChange, startJob } from "./jobs.ts";
 import { PetWindow } from "./pet-window.ts";
@@ -225,6 +226,22 @@ function openPanel(): void {
   void panel.loadFile(join(root, "dist", "index.html"));
 }
 
+function applyLoginStart(): void {
+  const { startAtLogin } = config.settings;
+  const start = loginStart({
+    platform: process.platform,
+    packaged: app.isPackaged,
+    enabled: startAtLogin,
+    home: homedir(),
+    appImage: process.env.APPIMAGE,
+  });
+  if (start.kind === "item") {
+    app.setLoginItemSettings({ openAtLogin: start.openAtLogin, args: [...start.args] });
+  } else if (start.kind === "entry") {
+    writeEntry(start.file, start.content);
+  }
+}
+
 function hasNode(): Promise<boolean> {
   return runCommand("node --version", places.data).then(
     () => true,
@@ -296,6 +313,7 @@ function registerIpc(): void {
   ipcMain.handle("open-panel", openPanel);
   ipcMain.handle("save-settings", (_event, value: unknown) => {
     config.saveSettings(value);
+    applyLoginStart();
     broadcast();
   });
   ipcMain.handle("set-connected", async (_event, client: Client, wanted: boolean) => {
@@ -349,7 +367,10 @@ async function start(): Promise<void> {
   }, REFRESH_MS);
   setInterval(() => void refreshLimits(), LIMITS_EVERY_MS);
   setInterval(() => void usage().catch(() => {}), USAGE_EVERY_MS);
-  openPanel();
+  applyLoginStart();
+  if (!startsHidden(process.argv, app.getLoginItemSettings().wasOpenedAtLogin, config.settings.hideAtLogin)) {
+    openPanel();
+  }
   await applyLoginPath();
   void refreshLimits();
 }

@@ -56,5 +56,7 @@ export function parseSettings(value: unknown): Settings {
     maxWhips: typeof max === "number" && Number.isInteger(max) && max >= 1 && max <= MAX_WHIPS ? max : 3,
     walking: raw.walking !== false,
     sound: raw.sound !== false,
+    startAtLogin: raw.startAtLogin !== false,
+    hideAtLogin: raw.hideAtLogin !== false,
   };
 }

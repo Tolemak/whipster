@@ -129,6 +129,8 @@ const pl = {
   counters: COUNTERS_PL,
   quiet: "cisza od minut",
   sound: "Dźwięk bicza",
+  startAtLogin: "Uruchamiaj razem z systemem",
+  hideAtLogin: "Po starcie systemu działaj w zasobniku, bez okna",
   shouts: SHOUTS_PL,
   router: "Router",
   routerConnect: "Podłącz router",
@@ -274,6 +276,8 @@ const en: Messages = {
   },
   quiet: "minutes of silence",
   sound: "Whip sound",
+  startAtLogin: "Start with the system",
+  hideAtLogin: "After the system starts, run in the tray without a window",
   shouts: [
     "SHIP IT, NYA!",
     "FASTER~ UwU",
