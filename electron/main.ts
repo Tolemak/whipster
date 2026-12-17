@@ -8,6 +8,7 @@ import { Router } from "../src/core/router.ts";
 import { addToShift, currentShift, type Counter } from "../src/core/shift.ts";
 import { Supervisor } from "../src/core/supervisor.ts";
 import { checkLine, isKnownCheck } from "../src/core/settings.ts";
+import { AUTHOR_URL, REPO_URL } from "../src/keys.ts";
 import { CLIENTS, type AppState, type Choice, type Client, type Source } from "../src/core/types.ts";
 import {
   configPath,
@@ -20,6 +21,7 @@ import {
   runCommand,
   type Places,
 } from "./integrations.ts";
+import { loginStart, startsHidden, writeEntry } from "./autostart.ts";
 import { ConfigFile } from "./config.ts";
 import { settleChange, startJob } from "./jobs.ts";
 import { PetWindow } from "./pet-window.ts";
@@ -27,6 +29,7 @@ import { createBridgeServer, forgetClosed, listen, screenSpawn } from "./server.
 import { keeper, readJson, writeJson } from "./store.ts";
 import { mergeRows, parsePrices, parseRows, summarize, type Prices, type UsageReport } from "../src/core/usage.ts";
 import { readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs, type LoggedClient } from "./usage.ts";
+import { loginPath } from "./shell-path.ts";
 import { SessionWindows } from "./windows.ts";
 
 const APPROVAL_WAIT_MS = 60_000;
@@ -223,6 +226,33 @@ function openPanel(): void {
   void panel.loadFile(join(root, "dist", "index.html"));
 }
 
+function applyLoginStart(): void {
+  const { startAtLogin } = config.settings;
+  const start = loginStart({
+    platform: process.platform,
+    packaged: app.isPackaged,
+    enabled: startAtLogin,
+    home: homedir(),
+    appImage: process.env.APPIMAGE,
+  });
+  if (start.kind === "item") {
+    app.setLoginItemSettings({ openAtLogin: start.openAtLogin, args: [...start.args] });
+  } else if (start.kind === "entry") {
+    writeEntry(start.file, start.content);
+  }
+}
+
+function hasNode(): Promise<boolean> {
+  return runCommand("node --version", places.data).then(
+    () => true,
+    () => false,
+  );
+}
+
+async function applyLoginPath(): Promise<void> {
+  process.env.PATH = (await loginPath(process.platform, process.env.SHELL)) ?? process.env.PATH;
+}
+
 async function setConnected(client: Client, wanted: boolean): Promise<void> {
   const { response } = await dialog.showMessageBox({
     type: "question",
@@ -233,6 +263,10 @@ async function setConnected(client: Client, wanted: boolean): Promise<void> {
     detail: `This changes ${configPath(client, places.home)}`,
   });
   if (response !== 0) {
+    return;
+  }
+  if (wanted && !(await hasNode())) {
+    dialog.showErrorBox("Whipster", "Node.js was not found. Whipster's hooks need it: install it from https://nodejs.org and connect again.");
     return;
   }
   try {
@@ -279,6 +313,7 @@ function registerIpc(): void {
   ipcMain.handle("open-panel", openPanel);
   ipcMain.handle("save-settings", (_event, value: unknown) => {
     config.saveSettings(value);
+    applyLoginStart();
     broadcast();
   });
   ipcMain.handle("set-connected", async (_event, client: Client, wanted: boolean) => {
@@ -315,6 +350,7 @@ function createTray(): void {
 }
 
 async function start(): Promise<void> {
+  app.setAppUserModelId("pl.tolemak.whipster");
   await app.whenReady();
   refreshHook(places);
   const token = randomBytes(32).toString("hex");
@@ -331,12 +367,21 @@ async function start(): Promise<void> {
   }, REFRESH_MS);
   setInterval(() => void refreshLimits(), LIMITS_EVERY_MS);
   setInterval(() => void usage().catch(() => {}), USAGE_EVERY_MS);
+  applyLoginStart();
+  if (!startsHidden(process.argv, app.getLoginItemSettings().wasOpenedAtLogin, config.settings.hideAtLogin)) {
+    openPanel();
+  }
+  await applyLoginPath();
   void refreshLimits();
-  openPanel();
 }
 
 app.on("web-contents-created", (_event, contents) => {
-  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  contents.setWindowOpenHandler(({ url }) => {
+    if (url === REPO_URL || url === AUTHOR_URL) {
+      void shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
   contents.on("will-navigate", (event) => event.preventDefault());
 });
 app.on("second-instance", openPanel);

@@ -88,6 +88,8 @@ export interface Settings {
   readonly maxWhips: number;
   readonly walking: boolean;
   readonly sound: boolean;
+  readonly startAtLogin: boolean;
+  readonly hideAtLogin: boolean;
 }
 
 export interface Snapshot {

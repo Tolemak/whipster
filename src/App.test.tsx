@@ -8,7 +8,7 @@ import { parseSettings } from "./core/settings.ts";
 import { currentShift } from "./core/shift.ts";
 import { dayOf } from "./core/usage.ts";
 import type { AppState } from "./core/types.ts";
-import { LANG_KEY, THEME_KEY } from "./keys.ts";
+import { AUTHOR_URL, LANG_KEY, REPO_URL, THEME_KEY } from "./keys.ts";
 import type { PetPose, WhipsterApi } from "./ui/api.ts";
 import { Pet } from "./ui/Pet.tsx";
 
@@ -132,6 +132,15 @@ afterEach(() => {
 describe("App", () => {
   beforeEach(() => mount(<App />));
 
+  it("links to the project and its author", async () => {
+    await mount(<App />);
+    const links = [...container.querySelectorAll<HTMLAnchorElement>("footer a")].map(({ href, target }) => [href, target]);
+    expect(links).toEqual([
+      [REPO_URL, "_blank"],
+      [AUTHOR_URL, "_blank"],
+    ]);
+  });
+
   it("switches theme and language from the page and the bar", () => {
     act(() => button("Jasny motyw").click());
     expect(localStorage.getItem(THEME_KEY)).toBe("light");
@@ -175,11 +184,12 @@ describe("App", () => {
     change("label:nth-of-type(2) select", "5", "change");
     expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ maxWhips: 5 }));
     expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ sound: false }));
-    change("label:nth-of-type(5) textarea", "C:/a\n\n C:/b ", "focusout");
+    expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ startAtLogin: false }));
+    change("label:nth-of-type(7) textarea", "C:/a\n\n C:/b ", "focusout");
     expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ folders: ["C:/a", "C:/b"] }));
-    change("label:nth-of-type(6) textarea", "npm test", "focusout");
+    change("label:nth-of-type(8) textarea", "npm test", "focusout");
     expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ rules: ["npm test"] }));
-    change("label:nth-of-type(7) textarea", "browser\nops", "focusout");
+    change("label:nth-of-type(9) textarea", "browser\nops", "focusout");
     expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ ownAgents: ["browser", "ops"] }));
   });
 

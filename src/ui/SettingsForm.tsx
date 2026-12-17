@@ -90,6 +90,23 @@ export function SettingsForm({ settings, text }: Props) {
         <input type="checkbox" checked={settings.sound} onChange={(event) => change({ sound: event.target.checked })} />
         {text.sound}
       </label>
+      <label className="inline">
+        <input
+          type="checkbox"
+          checked={settings.startAtLogin}
+          onChange={(event) => change({ startAtLogin: event.target.checked })}
+        />
+        {text.startAtLogin}
+      </label>
+      <label className="inline">
+        <input
+          type="checkbox"
+          checked={settings.hideAtLogin}
+          disabled={!settings.startAtLogin}
+          onChange={(event) => change({ hideAtLogin: event.target.checked })}
+        />
+        {text.hideAtLogin}
+      </label>
       <label>
         {text.folders}
         <textarea

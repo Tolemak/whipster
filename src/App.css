@@ -219,3 +219,13 @@ body:has(.app) {
 .suggestion button {
   justify-self: start;
 }
+
+.app footer {
+  margin-top: 2rem;
+  font-size: 0.9rem;
+  text-align: center;
+}
+
+.app footer a {
+  color: inherit;
+}
