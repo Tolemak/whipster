@@ -68,6 +68,26 @@ describe("isPlainCheck", () => {
     "deno run npm:some-pkg",
     "pipx run some-pkg",
     "python -m pipx run some-pkg",
+    "npm install left-pad",
+    "npm i --save-dev left-pad && npm test",
+    "npm add left-pad",
+    "npm update left-pad",
+    "npm install https://example.com/a.tgz",
+    "pnpm add left-pad",
+    "yarn global left-pad",
+    "bun a left-pad",
+    "python -m pip install left-pad",
+    "python3 -mpip install left-pad",
+    "uv pip install left-pad",
+    "uv add left-pad",
+    "go run example.com/tool@latest",
+    "go install ./cmd/tool",
+    "cargo install tool",
+    "composer require some/pkg",
+    "bundle add rails",
+    "dotnet tool install some-tool",
+    "deno add jsr:@std/assert",
+    "mvn org.example:some-plugin:1.0:run",
     "npm test --yes",
     "npm test -y",
     "npm test --yes=true",
@@ -76,7 +96,7 @@ describe("isPlainCheck", () => {
     expect(isPlainCheck(check)).toBe(false);
   });
 
-  it.each(["npm test", "npm run lint", "vitest run", "pytest", "npm ci && npm test", "uv run pytest"])(
+  it.each(["npm test", "npm run lint", "vitest run", "pytest", "npm ci && npm test", "uv run pytest", "npm install && npm test", "npm install --no-audit", "go test", "cargo test", "composer install", "bundle install", "mvn surefire:test"])(
     "lets the lead approve %s without prompting the user",
     (check) => {
       expect(isPlainCheck(check)).toBe(true);

@@ -25,6 +25,19 @@ const CHECKER =
   /^(?:npm|pnpm|yarn|bun|node|deno|tsc|vitest|jest|eslint|oxlint|pytest|python3?|py|uv|ruff|mypy|cargo|go|php|composer|phpunit|make|dotnet|mvn|gradle|bundle|rake|(?:\.\/)?(?:gradlew|mvnw|vendor\/bin\/[\w-]+))$/u;
 const AUTO_INSTALL = /^(?:--yes|-y)(?:=|$)/iu;
 const PACKAGE_RUNNER = /^(?:npx|bunx|uvx|pipx|dlx|pnx)$/iu;
+const INSTALL = /^(?:i|in|ins|inst\w*|isnt\w*|isntall|install-\w+|it|cit|a|add|up|update|upgrade|udpate|link|ln)$/iu;
+const FETCHERS: readonly (readonly [RegExp, RegExp])[] = [
+  [/^(?:npm|pnpm|yarn|bun)$/u, /^(?:exec|x|create|init|global)$/iu],
+  [/^(?:python3?|py)$/u, /^(?:-m)?(?:pip[\d.]*|ensurepip|easy_install)$/iu],
+  [/^uv$/u, /^(?:(?:tool|pip|add)$|--with(?:=|$))/iu],
+  [/^go$/u, /^(?:get|install)$|@/iu],
+  [/^cargo$/u, /^(?:install|add)$/iu],
+  [/^composer$/u, /^(?:require|req|r|global|create-project)$/iu],
+  [/^bundle$/u, /^add$/iu],
+  [/^dotnet$/u, /^(?:add|tool)$/iu],
+  [/^deno$/u, /^(?:(?:add|install)$|npm:|jsr:|https?:)/iu],
+  [/^(?:mvn|(?:\.\/)?mvnw)$/u, /^[^:=]+:[^:]+:/u],
+];
 const OUTWARD = /(?:^|:)(?:publish|unpublish|deploy|release|push|upload|login)(?:$|:)|^(?:-g|--global|--location=global)$/iu;
 const SENSITIVE =
   /(?:^|[\\/:=])(?:\.env[^\\/]*|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.git-credentials|auth\.json|credentials[^\\/]*|secrets?[^\\/]*|id_(?:rsa|ed25519|ecdsa)[^\\/]*|[^\\/]*\.(?:pem|key|pfx|p12|kdbx))(?:$|[\\/])/iu;
@@ -74,13 +87,11 @@ function runsPackage([command = "", ...args]: readonly string[]): boolean {
   if (args.some((arg) => PACKAGE_RUNNER.test(arg))) {
     return true;
   }
-  if (/^(?:npm|pnpm|yarn|bun)$/u.test(command)) {
-    return args.some((arg) => /^(?:exec|x|create|init)$/iu.test(arg));
+  const install = /^(?:npm|pnpm|yarn|bun)$/u.test(command) ? args.findIndex((arg) => INSTALL.test(arg)) : -1;
+  if (install >= 0 && args.slice(install + 1).some((arg) => !arg.startsWith("-"))) {
+    return true;
   }
-  if (command === "uv") {
-    return args.some((arg) => /^(?:tool$|--with(?:=|$))/iu.test(arg));
-  }
-  return command === "deno" && args.some((arg) => /^(?:npm:|jsr:|https?:)/iu.test(arg));
+  return FETCHERS.some(([tool, word]) => tool.test(command) && args.some((arg) => word.test(arg)));
 }
 
 export function isPlainCheck(check: string): boolean {
