@@ -16,6 +16,7 @@ const LISTED = 40;
 const ROUNDS = 2;
 const GIT_LIMIT_MS = 60_000;
 const KILL_GRACE_MS = 1000;
+const REMOVAL = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 } as const;
 const applying = new Map<string, Promise<string>>();
 const IS_WINDOWS = process.platform === "win32";
 const LIMIT_WORDS = /rate[ _-]?limit|usage limit|hit your limit|quota exceeded|too many requests/iu;
@@ -200,14 +201,37 @@ async function writePatch(root: string, cwd: string, place: string, file: string
   return tree;
 }
 
-async function removeCopy(folder: string, root: string, place: string): Promise<boolean> {
-  if (!isInside(place, folder)) {
-    return false;
+async function deleteCopy(root: string, place: string, ...flags: readonly string[]): Promise<boolean> {
+  const record = await git(place, ["rev-parse", "--absolute-git-dir"]).catch(() => "");
+  try {
+    await git(root, ["worktree", "remove", ...flags, place]);
+    return true;
+  } catch {
+    if (record === "" || existsSync(record)) {
+      return false;
+    }
+    return rm(place, REMOVAL).then(
+      () => true,
+      () => false,
+    );
   }
-  return git(root, ["worktree", "remove", place]).then(
-    () => true,
-    () => false,
-  );
+}
+
+async function makeCopy(root: string, copy: string): Promise<void> {
+  try {
+    await git(root, ["worktree", "add", "--detach", copy, "HEAD"]);
+  } catch (error) {
+    const force = ["--force", "--force"];
+    if (!(await deleteCopy(root, copy, ...force))) {
+      await rm(copy, REMOVAL).catch(() => {});
+      await deleteCopy(root, copy, ...force);
+    }
+    throw error;
+  }
+}
+
+async function removeCopy(folder: string, root: string, place: string): Promise<boolean> {
+  return isInside(place, folder) && deleteCopy(root, place);
 }
 
 async function retireCopy(folder: string, root: string, place: string, file: string, tree: string): Promise<string> {
@@ -223,7 +247,7 @@ async function retireCopy(folder: string, root: string, place: string, file: str
   }
   const current = await snapshot(moved, file).catch(() => null);
   if (current === tree) {
-    return git(root, ["worktree", "remove", "--force", moved]).then(() => "", () => kept(moved));
+    return (await deleteCopy(root, moved, "--force")) ? "" : kept(moved);
   }
   const warning = current === null ? " Could not verify the files." : " Files changed after the patch was taken or outside the task folder.";
   const path = await git(root, ["worktree", "move", moved, place]).then(() => place, () => moved);
@@ -279,15 +303,29 @@ function listed(lines: string): string {
   return [...all.slice(0, LISTED), ...(all.length > LISTED ? [`and ${all.length - LISTED} more`] : [])].join("\n");
 }
 
-async function change({ job, options, name, brief, temp, signal, onPlace }: Run): Promise<JobResult> {
+async function change(run: Run): Promise<JobResult> {
+  const { job, options, name, onPlace } = run;
   const root = await rootOf(job.cwd);
-  const inside = await git(job.cwd, ["rev-parse", "--show-prefix"]);
-  const isAgain = job.notes !== "" && job.place !== "" && isInside(job.place, options.folder);
-  const copy = isAgain ? job.place : join(options.folder, name);
-  if (!isAgain) {
-    await git(root, ["worktree", "add", "--detach", copy, "HEAD"]);
+  if (job.notes !== "" && job.place !== "" && isInside(job.place, options.folder)) {
+    onPlace(job.place);
+    return changeIn(job.place, root, true, run);
   }
+  const copy = join(options.folder, name);
+  await makeCopy(root, copy);
   onPlace(copy);
+  try {
+    return await changeIn(copy, root, false, run);
+  } catch (error) {
+    const isUntouched = await baseOf(root, copy).then(async (base) => base === (await headOf(copy)), () => false);
+    if (isUntouched && (await removeCopy(options.folder, root, copy))) {
+      onPlace("");
+    }
+    throw error;
+  }
+}
+
+async function changeIn(copy: string, root: string, isAgain: boolean, { job, options, brief, temp, signal }: Run): Promise<JobResult> {
+  const inside = await git(job.cwd, ["rev-parse", "--show-prefix"]);
   const base = await baseOf(root, copy);
   const cwd = join(copy, inside);
   let tokens: number | null = null;
@@ -358,7 +396,7 @@ async function perform(run: Run): Promise<JobResult> {
     return job.check !== "" && options.runners[job.client] === undefined ? await change(run) : await read(run, briefOf(job));
   } finally {
     rmSync(brief, { force: true });
-    await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+    await rm(temp, REMOVAL).catch(() => {});
   }
 }
 

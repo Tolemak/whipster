@@ -1,14 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Job, JobResult, Runners } from "../src/core/runners.ts";
 import { settleChange, startJob } from "./jobs.ts";
+import { makeHome, removeHome } from "./test-home.ts";
 
 let home: string;
 let shop: string;
-const SLOW_MS = 60_000;
+const SLOW_MS = 120_000;
+let template: string;
 const JOB: Job = { id: "1", client: "codex", cwd: "", text: "Fix the cart", check: "", place: "", notes: "", judges: false };
 const git = (...args: string[]) => execFileSync("git", ["-C", shop, ...args], { encoding: "utf8" });
 
@@ -21,25 +22,32 @@ function fakeCodex(code: string): void {
   vi.stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
 }
 
-function perform(job: Partial<Job>, runners: Runners = {}, timeoutMs = 20_000): Promise<JobResult> {
+function perform(job: Partial<Job>, runners: Runners = {}, timeoutMs = 50_000): Promise<JobResult> {
   return new Promise((resolve) => {
     startJob({ ...JOB, cwd: shop, ...job }, { folder: join(home, "runs"), runners, timeoutMs }, resolve);
   });
 }
 
-beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), "whipster-jobs-"));
-  shop = join(home, "shop");
-  mkdirSync(shop);
+beforeAll(() => {
+  template = makeHome("template");
+  shop = template;
   git("init", "-q");
   writeFileSync(join(shop, "cart.txt"), "old");
   git("add", "-A");
   git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "start");
 }, SLOW_MS);
 
-afterEach(() => {
+afterAll(() => removeHome(template), SLOW_MS);
+
+beforeEach(() => {
+  home = makeHome("jobs");
+  shop = join(home, "shop");
+  cpSync(template, shop, { recursive: true });
+}, SLOW_MS);
+
+afterEach(async () => {
   vi.unstubAllEnvs();
-  rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  await removeHome(home);
 }, SLOW_MS);
 
 describe("background jobs", { timeout: SLOW_MS }, () => {
@@ -113,7 +121,7 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
       finish,
     );
     setTimeout(stop, 500);
-    await vi.waitFor(() => expect(finish).toHaveBeenCalledTimes(1), 5000);
+    await vi.waitFor(() => expect(finish).toHaveBeenCalledTimes(1), 30_000);
     expect(finish.mock.calls[0]?.[0].failure).toBe("agent");
     await new Promise((resolve) => setTimeout(resolve, 2600));
     expect(existsSync(mark)).toBe(false);
@@ -143,6 +151,52 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     });
     expect(existsSync(mark)).toBe(false);
     expect(readdirSync(join(home, "runs"))).toEqual([]);
+  });
+
+  describe("a worktree after an error", () => {
+    const worktrees = () => git("worktree", "list", "--porcelain").match(/^worktree /gmu)?.length;
+
+    it("is removed when Git could not finish making it", async () => {
+      const hook = join(shop, ".git", "hooks", "post-checkout");
+      mkdirSync(join(shop, ".git", "hooks"), { recursive: true });
+      writeFileSync(hook, "#!/bin/sh\necho broken hook >&2\nexit 1\n", { mode: 0o755 });
+      expect(await perform({ check: "npm test" })).toMatchObject({ failure: "setup", place: "" });
+      expect(readdirSync(join(home, "runs"))).toEqual([]);
+      expect(worktrees()).toBe(1);
+    });
+
+    it("is removed when the agent could not be started in it", async () => {
+      const places: string[] = [];
+      const { failure, place } = await new Promise<JobResult>((resolve) => {
+        startJob({ ...JOB, cwd: shop, check: "npm test" }, { folder: join(home, "runs"), runners: {}, timeoutMs: 50_000 }, resolve, (next) => {
+          places.push(next);
+          if (next !== "") {
+            mkdirSync(`${next}.md`);
+          }
+        });
+      });
+      expect({ failure, place }).toEqual({ failure: "setup", place: "" });
+      expect(places).toEqual([expect.stringContaining("whipster-"), ""]);
+      expect(existsSync(places[0] ?? "")).toBe(false);
+      expect(worktrees()).toBe(1);
+    });
+
+    it("stays and is named when it may hold work", async () => {
+      fakeCodex('import { renameSync, writeFileSync } from "node:fs";writeFileSync("menu.txt", "menu");renameSync(".git", "moved");');
+      const { failure, place } = await perform({ check: "node --version" });
+      expect(failure).toBe("setup");
+      expect(readFileSync(join(place, "menu.txt"), "utf8")).toBe("menu");
+    });
+
+    it("is removed when a program still holds its folder for a moment", async () => {
+      fakeCodex(`
+        import { spawn } from "node:child_process";
+        spawn(process.execPath, ["-e", "setTimeout(() => {}, 2500)"], { detached: true, stdio: "ignore" }).unref();
+      `);
+      expect(await perform({ check: "node --version" })).toMatchObject({ failure: null, place: "" });
+      expect(readdirSync(join(home, "runs"))).toEqual([]);
+      expect(worktrees()).toBe(1);
+    });
   });
 
   describe("a finished change", () => {

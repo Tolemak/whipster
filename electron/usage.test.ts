@@ -1,19 +1,20 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs } from "./usage.ts";
+import { makeHome, removeHome } from "./test-home.ts";
 
 let home: string;
 const answer = (id: string) =>
   `${JSON.stringify({ type: "assistant", timestamp: "2026-12-16T12:00:00Z", message: { id, model: "m", usage: { output_tokens: 1 } } })}\n`;
 
 beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), "whipster-usage-"));
+  home = makeHome("usage");
 });
 
-afterEach(() => {
-  rmSync(home, { recursive: true, force: true });
+afterEach(async () => {
+  await removeHome(home);
 });
 
 describe("UsageLogs", () => {

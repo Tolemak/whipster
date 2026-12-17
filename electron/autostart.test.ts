@@ -1,8 +1,8 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { HIDDEN_FLAG, loginStart, startsHidden, writeEntry } from "./autostart.ts";
+import { makeHome, removeHome } from "./test-home.ts";
 
 const plan = { platform: "win32" as NodeJS.Platform, packaged: true, enabled: true, home: "/home/ola", appImage: undefined };
 
@@ -29,10 +29,10 @@ describe("loginStart", () => {
 
 describe("writeEntry", () => {
   const folders: string[] = [];
-  afterEach(() => folders.splice(0).forEach((folder) => rmSync(folder, { recursive: true, force: true })));
+  afterEach(() => Promise.all(folders.splice(0).map(removeHome)));
 
   it("creates the folder, writes the entry and removes it again", () => {
-    const home = mkdtempSync(join(tmpdir(), "whipster-autostart-"));
+    const home = makeHome("autostart");
     folders.push(home);
     const file = join(home, ".config", "autostart", "whipster.desktop");
     writeEntry(file, "[Desktop Entry]\n");
