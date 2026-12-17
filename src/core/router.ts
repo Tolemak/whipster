@@ -75,6 +75,9 @@ export class Router {
     this.sequence = Math.max(Number.isSafeInteger(last) ? Number(last) : 0, ...found.map(({ id }) => Number(id) || 0));
     this.history = parseHistory(history, options.now());
     this.tasks = found.map((task) => (isOpen(task) ? this.interrupted(task) : task));
+    if (found.some(isOpen)) {
+      queueMicrotask(options.onChange);
+    }
   }
 
   snapshot(): readonly RouterTask[] {

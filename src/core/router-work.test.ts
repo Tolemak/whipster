@@ -29,7 +29,7 @@ let sessions: Session[];
 let now: number;
 let router: Router;
 
-const open = (saved?: unknown) =>
+const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}) =>
   new Router({
     routing: () => routing,
     limits: () => currentLimits(Object.fromEntries(Object.entries(limits).map(([client, left]) => [client, typedReading(left, now)])), {}, now),
@@ -42,7 +42,7 @@ const open = (saved?: unknown) =>
     canLaunch: (client) => client !== "opencode",
     launch,
     settle,
-    onChange: () => {},
+    onChange,
     waitMs: () => 20,
     now: () => now,
     saved,
@@ -160,6 +160,21 @@ describe("results", () => {
     expect(router.past().runs.map(({ failure }) => failure)).toEqual([null, "restart"]);
   });
 
+  it("keep the original interruption time when Whipster restarts twice without further work", async () => {
+    await send();
+    let saved = router.saved();
+    const interruptedAt = now + 1000;
+    now = interruptedAt;
+    router = open(saved, () => {
+      saved = router.saved();
+    });
+    await Promise.resolve();
+    now += 5000;
+    router = open(saved);
+    expect(router.snapshot()).toMatchObject([{ state: "failed", failure: "restart", endedAt: interruptedAt }]);
+    expect(router.past().runs).toMatchObject([{ failure: "restart", at: interruptedAt, ms: 1000 }]);
+  });
+
   it("stay until they are read, then only the latest thirty", async () => {
     await send();
     end(0);
@@ -176,6 +191,16 @@ describe("results", () => {
 });
 
 describe("the check command", () => {
+  it.each(["npx --yes any-package", "npx some-pkg", "npm test && npm exec some-pkg"])(
+    "leaves the task unsent when the user declines %s proposed by the lead",
+    async (check) => {
+      confirm.mockResolvedValue("deny");
+      const { text } = await send({ check });
+      expect(text).toContain("The user did not approve");
+      expect(router.snapshot()).toEqual([]);
+    },
+  );
+
   it("starts without a question when the lead decides and the command is plain", async () => {
     await send({ check: "npm ci && npm test" });
     expect(confirm).not.toHaveBeenCalled();
