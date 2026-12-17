@@ -1,0 +1,457 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { parseRouting, type Routing } from "./flow.ts";
+import { median, parseHistory, scores, trustIn, type Answer, type RunRecord } from "./history.ts";
+import { parseTasks, shorten, trimmed } from "./ledger.ts";
+import { currentLimits, typedReading } from "./limits.ts";
+import { Router, type Request, type RouterOptions } from "./router.ts";
+import { briefOf, judgeBrief, verdictIn, type JobResult } from "./runners.ts";
+import { checkLine, isKnownCheck, parseSettings } from "./settings.ts";
+import type { Session } from "./types.ts";
+
+const FOLDER = "C:/work/shop";
+const lead: Session = {
+  id: "claude-desktop:1", source: "claude-desktop", cwd: FOLDER, state: "working", tasks: [], whips: 0, armed: false, lastSeen: 1, transcript: "", quietMinutes: 0,
+};
+const worker: Session = { ...lead, id: "codex:1", source: "codex" };
+const flow = (extra: object = {}): Routing =>
+  parseRouting({
+    active: "f",
+    flows: [{ id: "f", main: "claude-desktop", pools: [{ name: "code", providers: ["codex", "grok"], ask: false, background: true, ...extra }] }],
+  });
+const result = (extra: Partial<JobResult> = {}): JobResult => ({ failure: null, report: "done", tokens: null, place: "", ...extra });
+const confirm = vi.fn<(session: Session, request: Request) => Promise<Answer>>();
+const launch = vi.fn<RouterOptions["launch"]>();
+const settle = vi.fn<RouterOptions["settle"]>();
+const rememberCheck = vi.fn<RouterOptions["rememberCheck"]>();
+let routing: Routing;
+let limits: Record<string, number>;
+let sessions: Session[];
+let now: number;
+let router: Router;
+
+const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}) =>
+  new Router({
+    routing: () => routing,
+    limits: () => currentLimits(Object.fromEntries(Object.entries(limits).map(([client, left]) => [client, typedReading(left, now)])), {}, now),
+    sessions: () => sessions,
+    inScope: () => true,
+    realPath: (path) => path,
+    confirm,
+    isKnownCheck: (_folder, check) => check === "npm run known",
+    rememberCheck,
+    canLaunch: (client) => client !== "opencode",
+    launch,
+    settle,
+    onChange,
+    waitMs: () => 20,
+    now: () => now,
+    saved,
+  });
+const send = (extra: object = {}) => router.call(lead, "send_task", { kind: "code", task: "Fix the cart", ...extra });
+const read = async (id = "1") => (await router.call(lead, "wait_for_result", { id })).text;
+const decide = (verdict: string, notes = "", id = "1") => router.call(lead, "decide_change", { id, verdict, notes });
+const end = (call: number, extra: Partial<JobResult> = {}) => launch.mock.calls[call]?.[1](result(extra));
+const clients = () => launch.mock.calls.map(([job]) => job.client);
+
+beforeEach(() => {
+  now = 1_000_000;
+  routing = flow();
+  limits = {};
+  sessions = [lead];
+  confirm.mockReset().mockResolvedValue("allow");
+  launch.mockReset().mockReturnValue(() => {});
+  settle.mockReset().mockResolvedValue("The change is now in the project.");
+  rememberCheck.mockReset();
+  router = open();
+});
+
+describe("smart choice", () => {
+  it("starts with whoever has most of the limit left, whatever the order", async () => {
+    limits = { codex: 28, grok: 99 };
+    await send();
+    expect(clients()).toEqual(["grok"]);
+    expect((await router.call(lead, "list_agents", {})).text).toMatch(/code: grok.+; codex/u);
+  });
+
+  it("trusts an agent less after its own failures in this pool", async () => {
+    limits = { codex: 60, grok: 80 };
+    const run: RunRecord = { at: now, source: "grok", pool: "code", failure: "check", moved: false, ms: 1, tokens: null };
+    router = open({ history: { runs: [run, run] } });
+    await send();
+    expect(clients()).toEqual(["codex"]);
+    const trust = (extra: Partial<RunRecord>) => trustIn({ runs: [{ ...run, ...extra }], decisions: [], answers: [] }, "code", "grok");
+    expect([trust({ failure: null }), trust({ failure: "limit" }), trust({ pool: "docs" })]).toEqual([1, 1, 1]);
+    expect(trust({ failure: "agent" })).toBeCloseTo(2 / 3);
+  });
+});
+
+describe("a task that its agent does not finish", () => {
+  it("moves to the next agent and tells what happened", async () => {
+    await send();
+    now += 60_000;
+    end(0, { failure: "limit", report: "out of limit", tokens: 10, place: "C:/runs/a" });
+    expect(clients()).toEqual(["codex", "grok"]);
+    end(1, { report: "fixed", tokens: 5 });
+    const text = await read();
+    expect(text).toContain("grok finished task 1");
+    expect(text).toContain("codex did not finish (limit): out of limit\nIts changes are in C:/runs/a");
+    expect(router.snapshot()[0]).toMatchObject({ tokens: 15, failed: ["codex"] });
+    expect(router.past().runs).toMatchObject([{ source: "codex", failure: "limit", moved: true, ms: 60_000, tokens: 10 }, { source: "grok", failure: null, moved: false }]);
+  });
+
+  it("stays failed when nobody else may take it", async () => {
+    await send({ to: "codex" });
+    end(0, { failure: "agent", report: "broken" });
+    expect(clients()).toEqual(["codex"]);
+    expect(await read()).toContain("codex did not finish task 1");
+    await send();
+    end(1, { failure: "check" });
+    expect(clients()).toHaveLength(2);
+  });
+
+  it("ends in the queue when the pool or the limits are gone", async () => {
+    await send({ to: "codex" });
+    await send({ to: "codex" });
+    limits = { codex: 2 };
+    end(0);
+    expect(router.snapshot()[1]).toMatchObject({ state: "failed", failure: "nobody" });
+    limits = {};
+    await send({ to: "codex" });
+    await send({ to: "codex" });
+    routing = parseRouting({});
+    router.dispatch();
+    expect(router.snapshot()[3]).toMatchObject({ failure: "nobody" });
+  });
+
+  it("ends when the limit of an open session runs out", async () => {
+    routing = flow({ background: false });
+    sessions = [lead, { ...worker, id: "codex:idle", state: "idle" }, worker];
+    await send();
+    expect(router.snapshot()[0]?.to).toBe(worker.id);
+    expect(router.onStop(worker, "", false)).toContain("Fix the cart");
+    router.limitHit(worker.id);
+    expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "limit" });
+  });
+});
+
+describe("results", () => {
+  it("keep the end of a long report and the place of the changes", async () => {
+    await send();
+    end(0, { report: `start ${"x".repeat(20_000)} the end`, place: "C:/runs/a" });
+    const text = await read();
+    expect(text).toContain("start x");
+    expect(text).toContain("characters left out");
+    expect(text).toContain("the end");
+    expect(text).toContain("C:/runs/a");
+    expect(shorten("y".repeat(9000)).length).toBeLessThanOrEqual(8000);
+  });
+
+  it("outlive a restart, and open tasks end", async () => {
+    await send();
+    end(0, { report: "kept" });
+    await send();
+    launch.mock.calls[1]?.[2]("C:/runs/b");
+    router = open(JSON.parse(JSON.stringify(router.saved())));
+    expect(await read()).toContain("kept");
+    const text = await read("2");
+    expect(text).toContain("Whipster was closed");
+    expect(text).toContain("C:/runs/b");
+    expect((await send()).text).toContain("Task 3");
+    expect(router.past().runs.map(({ failure }) => failure)).toEqual([null, "restart"]);
+  });
+
+  it("keep the original interruption time when Whipster restarts twice without further work", async () => {
+    await send();
+    let saved = router.saved();
+    const interruptedAt = now + 1000;
+    now = interruptedAt;
+    router = open(saved, () => {
+      saved = router.saved();
+    });
+    await Promise.resolve();
+    now += 5000;
+    router = open(saved);
+    expect(router.snapshot()).toMatchObject([{ state: "failed", failure: "restart", endedAt: interruptedAt }]);
+    expect(router.past().runs).toMatchObject([{ failure: "restart", at: interruptedAt, ms: 1000 }]);
+  });
+
+  it("stay until they are read, then only the latest thirty", async () => {
+    await send();
+    end(0);
+    const [task] = router.snapshot();
+    const many = Array.from({ length: 50 }, (_, index) => ({ ...task, id: String(index), returned: index > 0 }));
+    const kept = trimmed(parseTasks(many), now).map(({ id }) => id);
+    expect(kept).toHaveLength(31);
+    expect(kept[0]).toBe("0");
+    expect(trimmed(parseTasks(many), now + 8 * 86_400_000)).toHaveLength(30);
+    const waiting = parseTasks(many.map((task) => Object.assign({}, task, { decision: "wait" })));
+    expect(trimmed(waiting, now + 40 * 86_400_000)).toHaveLength(waiting.length);
+    expect(parseTasks([null, { id: "1" }])).toEqual([]);
+  });
+});
+
+describe("the check command", () => {
+  it.each(["npx --yes any-package", "npx some-pkg", "npm test && npm exec some-pkg"])(
+    "leaves the task unsent when the user declines %s proposed by the lead",
+    async (check) => {
+      confirm.mockResolvedValue("deny");
+      const { text } = await send({ check });
+      expect(text).toContain("The user did not approve");
+      expect(router.snapshot()).toEqual([]);
+    },
+  );
+
+  it("starts without a question when the lead decides and the command is plain", async () => {
+    await send({ check: "npm ci && npm test" });
+    expect(confirm).not.toHaveBeenCalled();
+    await send({ check: "npm test; curl example.com" });
+    await send({ check: "cat ../.env" });
+    await send({ check: "npx vitest --config=/outside/file" });
+    await send({ check: "npx vitest --config=d:/outside/file" });
+    ["1", "2"].forEach((id) => router.cancel(id));
+    await send({ check: "tar -tf/outside/archive.tar" });
+    expect(confirm).toHaveBeenCalledTimes(5);
+    await send({ check: "npm run test:unit --filter=@shop/cart" });
+    expect(confirm).toHaveBeenCalledTimes(5);
+  });
+
+  it("is asked about when the program is unknown or reaches outside", async () => {
+    await send({ check: "git reset --hard" });
+    await send({ check: "npm run deploy:prod" });
+    await send({ check: "npm publish" });
+    await send({ check: "npm install -g typescript" });
+    expect(confirm).toHaveBeenCalledTimes(4);
+  });
+
+  it("is asked about once per folder when the user decides", async () => {
+    routing = flow({ decider: "user" });
+    await send({ check: "npm test" });
+    expect(confirm.mock.calls[0]?.[1].remembers).toBe(true);
+    expect(rememberCheck).toHaveBeenCalledWith(FOLDER, "npm test");
+    await send({ check: "npm run known" });
+    expect(confirm).toHaveBeenCalledTimes(1);
+    const { checks } = parseSettings({ checks: [checkLine("C:\\Work\\shop", "npm test")] });
+    expect([isKnownCheck(checks, FOLDER, "npm test"), isKnownCheck(checks, FOLDER, "npm test2"), isKnownCheck(["x"], FOLDER, "x")]).toEqual([true, false, false]);
+  });
+
+  it("does not call silence a refusal", async () => {
+    routing = flow({ decider: "user" });
+    confirm.mockImplementationOnce(() => {
+      now += 45_000;
+      return Promise.resolve("expired");
+    });
+    const { text, error } = await send({ check: "npm test" });
+    expect(error).toBe(true);
+    expect(text).toContain("This is not a refusal");
+    expect(rememberCheck).not.toHaveBeenCalled();
+    expect(router.past().answers).toEqual([{ at: now, answer: "expired", ms: 45_000 }]);
+  });
+});
+
+describe("a decision about a change", () => {
+  const changed = { place: "C:/runs/a" };
+  const work = async () => {
+    await send({ check: "npm test" });
+    end(0, changed);
+  };
+
+  it("belongs to the lead by default", async () => {
+    await work();
+    expect(await read()).toContain("You decide about this change");
+    expect((await decide("maybe")).text).toContain("accept, redo, reject");
+    expect((await router.call(worker, "decide_change", { id: "1", verdict: "accept" })).error).toBe(true);
+    expect((await decide("accept")).text).toContain("now in the project");
+    expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "accept", undefined);
+    expect(router.snapshot()[0]).toMatchObject({ decision: "accept", place: "" });
+    expect((await decide("accept")).text).toContain("No change of yours");
+    expect(router.past().decisions).toMatchObject([{ source: "codex", pool: "code", verdict: "accept" }]);
+  });
+
+  it("is not needed without a check or without changes", async () => {
+    await send();
+    end(0, changed);
+    expect(router.snapshot()[0]?.decision).toBeNull();
+    await send({ check: "npm test" });
+    end(1);
+    expect(router.snapshot()[1]?.decision).toBeNull();
+  });
+
+  it("keeps the change when it does not fit", async () => {
+    settle.mockRejectedValueOnce(new Error("patch does not apply"));
+    await work();
+    expect((await decide("accept")).text).toContain("patch does not apply\nIt is still in C:/runs/a");
+    expect(router.snapshot()[0]).toMatchObject({ decision: "wait", place: "C:/runs/a" });
+    const both = await Promise.all([decide("accept"), decide("reject")]);
+    expect(both.map(({ error }) => error)).toEqual([false, true]);
+    expect(settle).toHaveBeenCalledTimes(2);
+  });
+
+  it("can send the change back twice, with notes", async () => {
+    await work();
+    expect((await decide("redo")).text).toContain("Give notes");
+    await decide("redo", "Add prices");
+    expect(launch.mock.calls[1]?.[0]).toMatchObject({ client: "codex", place: "C:/runs/a", notes: "Add prices" });
+    end(1, changed);
+    await decide("redo", "Again");
+    end(2, changed);
+    expect((await decide("redo", "Once more")).text).toContain("already been sent back 2 times");
+    expect(router.snapshot()[0]?.decision).toBe("wait");
+  });
+
+  it("keeps the notes and the earlier work when someone else takes the correction over", async () => {
+    await work();
+    await decide("redo", "Add prices");
+    end(1, { failure: "limit", place: "" });
+    expect(launch.mock.calls[2]?.[0]).toMatchObject({ client: "grok", place: "C:/runs/a", notes: "Add prices" });
+  });
+
+  it("keeps waiting when nobody can correct it", async () => {
+    await work();
+    limits = { codex: 1, grok: 1 };
+    expect((await decide("redo", "Add prices")).text).toContain("Nobody can correct this change now");
+    expect(router.snapshot()[0]).toMatchObject({ state: "done", decision: "wait", place: "C:/runs/a" });
+  });
+
+  it("stays with its pool when another one takes over the name", async () => {
+    const pools = [{ id: "a", name: "code", providers: ["codex"], ask: false, background: true, decider: "user" }];
+    routing = parseRouting({ active: "f", flows: [{ id: "f", main: "claude-desktop", pools }] });
+    await work();
+    const renamed = [{ ...pools[0], name: "old" }, { id: "b", name: "code", providers: ["grok"] }];
+    routing = parseRouting({ active: "f", flows: [{ id: "f", main: "claude-desktop", pools: renamed }] });
+    expect((await decide("accept")).text).toContain("The user decides");
+  });
+
+  it("stays with the flow it was sent under", async () => {
+    await work();
+    const other = { id: "g", main: "claude-desktop", pools: [{ name: "code", providers: ["grok"] }] };
+    routing = { ...parseRouting({ active: "g", flows: [other] }), flows: [...flow({ decider: "user" }).flows, ...parseRouting({ flows: [other] }).flows] };
+    expect((await decide("accept")).text).toContain("The user decides");
+    routing = parseRouting({ active: "g", flows: [other] });
+    expect((await decide("accept")).text).toContain("The user decides");
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it("can still be made by the sender when another agent leads now", async () => {
+    await work();
+    const [mine] = flow().flows;
+    const other = parseRouting({ active: "g", flows: [{ id: "g", main: "grok", pools: [{ name: "code", providers: ["codex"], background: true }] }] });
+    routing = { ...other, flows: [...other.flows, ...(mine === undefined ? [] : [mine])] };
+    expect(await read()).toContain("You decide about this change");
+    expect((await send()).text).toContain("Only the lead");
+    expect((await decide("accept")).error).toBe(false);
+  });
+
+  it("can belong to the user", async () => {
+    routing = flow({ decider: "user" });
+    await work();
+    expect(await read()).toContain("The user decides about this change");
+    expect((await decide("accept")).text).toContain("The user decides");
+    await router.decideByUser("1", "nonsense");
+    await router.decideByUser("1", "redo", " ");
+    expect(launch).toHaveBeenCalledTimes(1);
+    await router.decideByUser("1", "redo", "Add prices");
+    expect(launch.mock.calls[1]?.[0]).toMatchObject({ notes: "Add prices" });
+    end(1, changed);
+    await router.decideByUser("1", "reject");
+    expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "reject", undefined);
+    await router.decideByUser("1", "accept");
+    expect(settle).toHaveBeenCalledTimes(1);
+  });
+
+  describe("made by another agent", () => {
+    beforeEach(() => {
+      routing = flow({ decider: "grok" });
+    });
+
+    it("is carried out before the report arrives", async () => {
+      await work();
+      expect(launch.mock.calls[1]?.[0]).toMatchObject({ client: "grok", place: "C:/runs/a", judges: true, check: "" });
+      const report = router.call(lead, "wait_for_result", { id: "1" });
+      await router.decideByUser("1", "reject");
+      end(1, { report: "Looks right.\nVERDICT: accept" });
+      const { text } = await report;
+      expect(text).toContain("grok on the change: Looks right.");
+      expect(text).toContain("now in the project");
+      expect(settle.mock.calls).toEqual([[FOLDER, "C:/runs/a", "accept", undefined]]);
+      expect(router.snapshot()[0]).toMatchObject({ state: "done", decision: "accept" });
+    });
+
+    it("can send the change back", async () => {
+      await work();
+      end(1, { report: "VERDICT: redo, prices are missing" });
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(3));
+      expect(launch.mock.calls[2]?.[0]).toMatchObject({ client: "codex", judges: false, notes: expect.stringContaining("prices are missing") });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      expect(router.snapshot()[0]).toMatchObject({ state: "working", decision: null, rounds: 1 });
+      end(2, changed);
+      expect(launch.mock.calls[3]?.[0]).toMatchObject({ client: "grok", judges: true });
+    });
+
+    it("cannot be stopped while it is being brought in", async () => {
+      const { promise, resolve } = Promise.withResolvers<string>();
+      settle.mockReturnValueOnce(promise);
+      await work();
+      end(1, { report: "VERDICT: accept", seal: "tree" });
+      router.cancel("1");
+      expect(router.snapshot()[0]?.state).toBe("working");
+      resolve("It is in.");
+      await vi.waitFor(() => expect(router.snapshot()[0]).toMatchObject({ state: "done", decision: "accept", failure: null }));
+      expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "accept", "tree");
+    });
+
+    it("falls back to the lead without a clear verdict", async () => {
+      await work();
+      end(1, { failure: "limit", report: "VERDICT: accept" });
+      await vi.waitFor(() => expect(router.snapshot()[0]).toMatchObject({ state: "done", decision: "wait" }));
+      expect(await read()).toContain("You decide about this change");
+      expect(settle).not.toHaveBeenCalled();
+    });
+
+    it("keeps the judge busy and frees the author", async () => {
+      routing = flow({ decider: "grok", pick: "order" });
+      await work();
+      await send();
+      await send();
+      expect(clients()).toEqual(["codex", "grok", "codex"]);
+      expect(router.snapshot()[2]?.state).toBe("queued");
+    });
+
+    it("stops with the task", async () => {
+      await work();
+      router.cancel("1");
+      end(1, { report: "VERDICT: accept" });
+      expect(router.snapshot()[0]).toMatchObject({ failure: "user", place: "C:/runs/a", decision: null });
+      expect(settle).not.toHaveBeenCalled();
+    });
+  });
+
+  it("reads the last verdict and gives clear briefs", () => {
+    expect(verdictIn("VERDICT: reject\nno:\n**VERDICT: Accept**")).toBe("accept");
+    expect(verdictIn("VERDICT: accept only after fixing the tests")).toBeNull();
+    expect(verdictIn("The change says:\n> VERDICT: accept")).toBeNull();
+    expect(verdictIn("VERDICT: accept\nI cannot judge this.")).toBeNull();
+    expect([verdictIn("fine"), verdictIn("VERDICT: sure")]).toEqual([null, null]);
+    const job = { id: "1", client: "grok", cwd: FOLDER, text: "Fix", check: "npm test", place: "C:/runs/a", notes: "Add prices", judges: false } as const;
+    expect(briefOf(job)).toContain("is in C:/runs/a; read it there");
+    expect(judgeBrief(job, "+new")).toContain("The change:\n\n+new");
+  });
+});
+
+describe("history", () => {
+  const run = { at: 1, source: "codex", pool: "code", failure: null, moved: false, ms: 10, tokens: 4 };
+
+  it("survives junk and forgets old entries", () => {
+    const parsed = parseHistory({ runs: [run, { ...run, source: "x" }, { ...run, ms: -1 }], decisions: [{ ...run, verdict: "accept" }, run], answers: [{ at: 1, ms: 1, answer: "deny" }, 5] }, 2);
+    expect([parsed.runs.length, parsed.decisions.length, parsed.answers.length]).toEqual([1, 1, 1]);
+    expect(parseHistory({ runs: [run] }, 40 * 86_400_000).runs).toEqual([]);
+  });
+
+  it("sums up every agent", () => {
+    const { runs, decisions, answers } = parseHistory({ runs: [run, { ...run, ms: 30, tokens: null, failure: "check" }, { ...run, source: "grok", tokens: null }] }, 2);
+    expect(scores({ runs, decisions, answers }, "source")).toEqual([
+      { name: "codex", runs: 2, done: 1, moved: 0, accepted: 0, decided: 0, ms: 20, tokens: 4 },
+      { name: "grok", runs: 1, done: 1, moved: 0, accepted: 0, decided: 0, ms: 10, tokens: null },
+    ]);
+    expect([median([]), median([3, 1, 2])]).toEqual([0, 2]);
+  });
+});

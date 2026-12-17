@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_RULES, isInside, isSafeCall, isSafeCommand } from "./policy.ts";
+import { DEFAULT_RULES, isInside, isPlainCheck, isSafeCall, isSafeCommand } from "./policy.ts";
 
 const CWD = "C:\\work\\app";
 
@@ -46,6 +46,42 @@ describe("isSafeCommand", () => {
   it("never treats a bare wildcard as a rule", () => {
     expect(isSafeCommand("rm x", [" *", "*"])).toBe(false);
   });
+});
+
+describe("isPlainCheck", () => {
+  it.each([
+    "npx some-pkg",
+    "npx --yes any-package",
+    "npm exec some-pkg",
+    "npm --silent x some-pkg",
+    "npm init some-pkg",
+    "pnpm dlx some-pkg",
+    "pnpm --filter app dlx some-pkg",
+    "pnpm pnx some-pkg",
+    "yarn dlx some-pkg",
+    "yarn create some-pkg",
+    "bunx some-pkg",
+    "bun x some-pkg",
+    "uvx some-pkg",
+    "uv tool run some-pkg",
+    "uv run --with=some-pkg pytest",
+    "deno run npm:some-pkg",
+    "pipx run some-pkg",
+    "python -m pipx run some-pkg",
+    "npm test --yes",
+    "npm test -y",
+    "npm test --yes=true",
+    "npm test && pnpm dlx some-pkg",
+  ])("requires approval when a background check can install packages with %s", (check) => {
+    expect(isPlainCheck(check)).toBe(false);
+  });
+
+  it.each(["npm test", "npm run lint", "vitest run", "pytest", "npm ci && npm test", "uv run pytest"])(
+    "lets the lead approve %s without prompting the user",
+    (check) => {
+      expect(isPlainCheck(check)).toBe(true);
+    },
+  );
 });
 
 describe("isInside", () => {

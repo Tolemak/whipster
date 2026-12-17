@@ -19,6 +19,7 @@ const api: WhipsterApi = {
   setRouterConnected: (client, connected) => ipcRenderer.invoke("set-router-connected", client, connected),
   saveRouting: (routing) => ipcRenderer.invoke("save-routing", routing),
   cancelTask: (id: string) => ipcRenderer.invoke("cancel-task", id),
+  decideChange: (id, verdict, notes) => ipcRenderer.invoke("decide-change", id, verdict, notes),
   openConfig: () => ipcRenderer.invoke("open-config"),
   refreshLimits: () => ipcRenderer.invoke("refresh-limits"),
   getUsage: () => ipcRenderer.invoke("get-usage"),

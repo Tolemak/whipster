@@ -20,11 +20,17 @@ export const DEFAULT_RULES: readonly string[] = [
 
 const SHELL_SYNTAX = /[;&|<>`$(){}\r\n%^!\\"'*?[\]#]/u;
 const UNSAFE_ARGUMENT = /^(?:--output|--ext-diff|--textconv|--no-index)|\.\.|^[/~]|^[a-z]:/iu;
+const HIDDEN_PATH = /(?:[=:,]|^-\w+)[/~]|[=,][a-z]:/iu;
+const CHECKER =
+  /^(?:npm|pnpm|yarn|bun|node|deno|tsc|vitest|jest|eslint|oxlint|pytest|python3?|py|uv|ruff|mypy|cargo|go|php|composer|phpunit|make|dotnet|mvn|gradle|bundle|rake|(?:\.\/)?(?:gradlew|mvnw|vendor\/bin\/[\w-]+))$/u;
+const AUTO_INSTALL = /^(?:--yes|-y)(?:=|$)/iu;
+const PACKAGE_RUNNER = /^(?:npx|bunx|uvx|pipx|dlx|pnx)$/iu;
+const OUTWARD = /(?:^|:)(?:publish|unpublish|deploy|release|push|upload|login)(?:$|:)|^(?:-g|--global|--location=global)$/iu;
 const SENSITIVE =
   /(?:^|[\\/:=])(?:\.env[^\\/]*|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.git-credentials|auth\.json|credentials[^\\/]*|secrets?[^\\/]*|id_(?:rsa|ed25519|ecdsa)[^\\/]*|[^\\/]*\.(?:pem|key|pfx|p12|kdbx))(?:$|[\\/])/iu;
 const READ_TOOLS: Readonly<Record<string, string>> = { Read: "file_path", Glob: "path", Grep: "path" };
 
-function canonical(path: string): string {
+export function canonical(path: string): string {
   const slashes = path.replaceAll("\\", "/").replace(/\/+$/u, "");
   return /^[a-z]:/iu.test(slashes) ? slashes.toLowerCase() : slashes;
 }
@@ -61,6 +67,28 @@ export function isSafeCommand(command: string, rules: readonly string[]): boolea
       return false;
     }
     return !rule.endsWith(" *") || !words.slice(1).some((word) => UNSAFE_ARGUMENT.test(word));
+  });
+}
+
+function runsPackage([command = "", ...args]: readonly string[]): boolean {
+  if (args.some((arg) => PACKAGE_RUNNER.test(arg))) {
+    return true;
+  }
+  if (/^(?:npm|pnpm|yarn|bun)$/u.test(command)) {
+    return args.some((arg) => /^(?:exec|x|create|init)$/iu.test(arg));
+  }
+  if (command === "uv") {
+    return args.some((arg) => /^(?:tool$|--with(?:=|$))/iu.test(arg));
+  }
+  return command === "deno" && args.some((arg) => /^(?:npm:|jsr:|https?:)/iu.test(arg));
+}
+
+export function isPlainCheck(check: string): boolean {
+  return check.split(" && ").every((part) => {
+    const words = part.trim().split(/\s+/u);
+    const isUnsafe = (word: string) =>
+      [UNSAFE_ARGUMENT, HIDDEN_PATH, SENSITIVE, OUTWARD, AUTO_INSTALL].some((pattern) => pattern.test(word));
+    return CHECKER.test(words[0] ?? "") && !SHELL_SYNTAX.test(part) && !words.some(isUnsafe) && !runsPackage(words);
   });
 }
 

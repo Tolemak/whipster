@@ -1,16 +1,25 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
-import { asObject, asString } from "../src/core/json.ts";
-import { briefOf, defaultCommand, ownCommand, retryOf, type Job, type Runners } from "../src/core/runners.ts";
+import { setTimeout as schedule } from "node:timers";
+import type { Failure } from "../src/core/history.ts";
+import { asObject, asString, type JsonObject } from "../src/core/json.ts";
+import { canonical, isInside } from "../src/core/policy.ts";
+import { briefOf, defaultCommand, judgeBrief, ownCommand, retryOf, type Job, type JobResult, type Runners } from "../src/core/runners.ts";
 
 const OUTPUT_LIMIT = 200_000;
+const PATCH_LIMIT = 60_000;
 const TAIL = 3000;
+const LISTED = 40;
 const ROUNDS = 2;
 const GIT_LIMIT_MS = 60_000;
+const KILL_GRACE_MS = 1000;
+const applying = new Map<string, Promise<string>>();
 const IS_WINDOWS = process.platform === "win32";
+const LIMIT_WORDS = /rate[ _-]?limit|usage limit|hit your limit|quota exceeded|too many requests/iu;
+const TOKENS = /tokens used:?\s+(\d[\d\s.,]*)/giu;
 
 export interface JobOptions {
   readonly folder: string;
@@ -24,26 +33,38 @@ interface Outcome {
   readonly stderr: string;
 }
 
-interface Result {
-  readonly ok: boolean;
-  readonly report: string;
+interface Run {
+  readonly job: Job;
+  readonly options: JobOptions;
+  readonly name: string;
+  readonly brief: string;
+  readonly temp: string;
+  readonly signal: AbortSignal;
+  readonly onPlace: (place: string) => void;
 }
 
-export type Finish = (ok: boolean, report: string) => void;
-
 function killTree(child: ChildProcess): void {
-  if (child.pid === undefined || child.exitCode !== null) {
+  if (child.pid === undefined || (IS_WINDOWS && child.exitCode !== null)) {
     return;
   }
   if (IS_WINDOWS) {
     spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
     return;
   }
+  const group = -child.pid;
   try {
-    process.kill(-child.pid, "SIGTERM");
+    process.kill(group, "SIGTERM");
   } catch {
     child.kill();
+    return;
   }
+  schedule(() => {
+    try {
+      process.kill(group, "SIGKILL");
+    } catch {
+      return;
+    }
+  }, KILL_GRACE_MS).unref();
 }
 
 function environment(temp?: string): NodeJS.ProcessEnv {
@@ -58,9 +79,13 @@ function execute(
   input: string,
   signal: AbortSignal,
   temp?: string,
+  extra: NodeJS.ProcessEnv = {},
 ): Promise<Outcome> {
+  if (signal.aborted) {
+    return Promise.resolve({ ok: false, stdout: "", stderr: "" });
+  }
   return new Promise((resolve) => {
-    const options = { cwd, env: environment(temp), windowsHide: true, detached: !IS_WINDOWS };
+    const options = { cwd, env: { ...environment(temp), ...extra }, windowsHide: true, detached: !IS_WINDOWS };
     const child =
       typeof command === "string"
         ? spawn(command, { ...options, shell: true })
@@ -86,41 +111,195 @@ function execute(
   });
 }
 
-function reportFrom({ stdout, stderr }: Outcome, fields: readonly string[] = []): string {
-  const printed = stdout.trim() || stderr.trim();
-  if (fields.length === 0) {
-    return printed;
+function reportOf({ stdout, stderr }: Outcome): string {
+  return stdout.trim() || stderr.trim();
+}
+
+function tokensOf({ stdout, stderr }: Outcome): number | null {
+  const found = Array.from(`${stdout}\n${stderr}`.matchAll(TOKENS)).at(-1)?.[1]?.split(/[\r\n]/u)[0];
+  return found === undefined ? null : Number(found.replace(/\D/gu, ""));
+}
+
+function failureOf(outcome: Outcome): Failure | null {
+  if (outcome.ok) {
+    return null;
   }
+  return LIMIT_WORDS.test(`${outcome.stdout.slice(-TAIL)}\n${outcome.stderr}`) ? "limit" : "agent";
+}
+
+function summaryOf(stdout: string): JsonObject {
   try {
-    const summary = asObject(JSON.parse(stdout));
-    const path = fields.map((field) => asString(summary[field])).find((value) => value !== "") ?? "";
-    return readFileSync(path, "utf8").trim() || printed;
+    return asObject(JSON.parse(stdout));
   } catch {
-    return printed;
+    return {};
   }
 }
 
-async function git(cwd: string, args: readonly string[]): Promise<string> {
-  const { ok, stdout, stderr } = await execute(["git", "-C", cwd, ...args], cwd, "", AbortSignal.timeout(GIT_LIMIT_MS));
+function ownResult(outcome: Outcome, fields: readonly string[]): JobResult {
+  const summary = summaryOf(outcome.stdout);
+  const path = fields.map((field) => asString(summary[field])).find((value) => value !== "") ?? "";
+  const isChecked = !outcome.ok && summary.tests === "fail" && asString(summary.limit) === "";
+  const failure = !outcome.ok && asString(summary.limit) !== "" ? "limit" : failureOf(outcome);
+  let report = reportOf(outcome);
+  try {
+    report = readFileSync(path, "utf8").trim() || report;
+  } catch {
+    report = reportOf(outcome);
+  }
+  return {
+    failure: isChecked ? "check" : failure,
+    report,
+    tokens: typeof summary.tokens === "number" ? summary.tokens : tokensOf(outcome),
+    place: summary.removed === true ? "" : asString(summary.worktree),
+  };
+}
+
+async function git(cwd: string, args: readonly string[], extra?: NodeJS.ProcessEnv): Promise<string> {
+  const { ok, stdout, stderr } = await execute(["git", "-C", cwd, ...args], cwd, "", AbortSignal.timeout(GIT_LIMIT_MS), undefined, extra);
   if (!ok) {
     throw new Error(stderr.trim());
   }
   return stdout.trim();
 }
 
-async function change(job: Job, options: JobOptions, run: string, brief: string, signal: AbortSignal, temp: string): Promise<Result> {
-  const root = await git(job.cwd, ["rev-parse", "--show-toplevel"]);
-  const inside = await git(job.cwd, ["rev-parse", "--show-prefix"]);
-  const copy = join(options.folder, run);
-  await git(root, ["worktree", "add", "--detach", copy, "HEAD"]);
-  const cwd = join(copy, inside);
+const rootOf = (folder: string) => git(folder, ["rev-parse", "--show-toplevel"]);
+const headOf = (folder: string) => git(folder, ["rev-parse", "HEAD"]);
 
-  const attempt = async (round: number, text: string): Promise<Result> => {
+const sharedOf = async (folder: string) => canonical(await git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+
+async function baseOf(root: string, copy: string): Promise<string> {
+  const first = (await git(copy, ["log", "--walk-reflogs", "--format=%H", "HEAD"]).catch(() => "")).split("\n").at(-1);
+  return first || git(root, ["merge-base", await headOf(root), await headOf(copy)]);
+}
+
+async function snapshot(place: string, file: string, base?: string, inside = ""): Promise<string> {
+  const index = await git(place, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+  const draft = { GIT_INDEX_FILE: `${file}.index` };
+  if (inside === "" && existsSync(index)) {
+    copyFileSync(index, draft.GIT_INDEX_FILE);
+  }
+  try {
+    if (inside !== "" && base !== undefined) {
+      await git(place, ["read-tree", base], draft);
+    }
+    await git(place, ["--literal-pathspecs", "add", "--all", "--", inside || "."], draft);
+    return await git(place, ["write-tree"], draft);
+  } finally {
+    rmSync(draft.GIT_INDEX_FILE, { force: true });
+  }
+}
+
+async function writePatch(root: string, cwd: string, place: string, file: string): Promise<string> {
+  if (canonical(await rootOf(place)) === canonical(root) || (await sharedOf(place)) !== (await sharedOf(root))) {
+    throw new Error(`${place} is not a separate worktree of this project`);
+  }
+  const base = await baseOf(root, place);
+  const inside = await git(cwd, ["rev-parse", "--show-prefix"]);
+  const tree = await snapshot(place, file, base, inside);
+  await git(place, ["diff", "--binary", "--no-color", "--no-ext-diff", `--output=${file}`, base, tree]);
+  return tree;
+}
+
+async function removeCopy(folder: string, root: string, place: string): Promise<boolean> {
+  if (!isInside(place, folder)) {
+    return false;
+  }
+  return git(root, ["worktree", "remove", place]).then(
+    () => true,
+    () => false,
+  );
+}
+
+async function retireCopy(folder: string, root: string, place: string, file: string, tree: string): Promise<string> {
+  const kept = (path: string) => ` The worktree stays in ${path}`;
+  if (!isInside(place, folder)) {
+    return kept(place);
+  }
+  const moved = `${file}.worktree`;
+  try {
+    await git(root, ["worktree", "move", place, moved]);
+  } catch {
+    return kept(place);
+  }
+  const current = await snapshot(moved, file).catch(() => null);
+  if (current === tree) {
+    return git(root, ["worktree", "remove", "--force", moved]).then(() => "", () => kept(moved));
+  }
+  const warning = current === null ? " Could not verify the files." : " Files changed after the patch was taken or outside the task folder.";
+  const path = await git(root, ["worktree", "move", moved, place]).then(() => place, () => moved);
+  return warning + kept(path);
+}
+
+async function applyPatch(root: string, file: string): Promise<void> {
+  const key = canonical(root);
+  const previous = applying.get(key) ?? Promise.resolve("");
+  const next = previous.catch(() => "").then(() => git(root, ["apply", "--whitespace=nowarn", file]));
+  applying.set(key, next);
+  try {
+    await next;
+  } catch (error) {
+    throw new Error(`The patch could not be applied to the current files. ${String(error)}`);
+  } finally {
+    if (applying.get(key) === next) {
+      applying.delete(key);
+    }
+  }
+}
+
+export async function settleChange(
+  folder: string,
+  cwd: string,
+  place: string,
+  verdict: "accept" | "reject",
+  seal?: string,
+): Promise<string> {
+  const root = await rootOf(cwd);
+  const file = join(folder, `change-${randomBytes(4).toString("hex")}.patch`);
+  mkdirSync(folder, { recursive: true });
+  const found = await writePatch(root, cwd, place, file);
+  if (seal !== undefined && seal !== found) {
+    rmSync(file, { force: true });
+    throw new Error("the files changed after they were judged");
+  }
+  if (verdict === "accept") {
+    try {
+      await applyPatch(root, file);
+    } finally {
+      rmSync(file, { force: true });
+    }
+  }
+  const left = await retireCopy(folder, root, place, file, found);
+  return verdict === "accept"
+    ? `The change is now in ${root}, not committed.${left}`
+    : `The change was put aside. You can bring it back with: git apply "${file}"${left}`;
+}
+
+function listed(lines: string): string {
+  const all = lines.split("\n").filter((line) => line !== "");
+  return [...all.slice(0, LISTED), ...(all.length > LISTED ? [`and ${all.length - LISTED} more`] : [])].join("\n");
+}
+
+async function change({ job, options, name, brief, temp, signal, onPlace }: Run): Promise<JobResult> {
+  const root = await rootOf(job.cwd);
+  const inside = await git(job.cwd, ["rev-parse", "--show-prefix"]);
+  const isAgain = job.notes !== "" && job.place !== "" && isInside(job.place, options.folder);
+  const copy = isAgain ? job.place : join(options.folder, name);
+  if (!isAgain) {
+    await git(root, ["worktree", "add", "--detach", copy, "HEAD"]);
+  }
+  onPlace(copy);
+  const base = await baseOf(root, copy);
+  const cwd = join(copy, inside);
+  let tokens: number | null = null;
+
+  const attempt = async (round: number, text: string): Promise<Pick<JobResult, "failure" | "report">> => {
     writeFileSync(brief, text);
     const outcome = await execute(defaultCommand(job, brief), cwd, text, signal, temp);
-    const report = reportFrom(outcome);
+    const spent = tokensOf(outcome);
+    tokens = spent === null ? tokens : (tokens ?? 0) + spent;
+    const report = reportOf(outcome);
     if (!outcome.ok || signal.aborted) {
-      return { ok: false, report };
+      return { failure: failureOf(outcome) ?? "agent", report };
     }
     const check = await execute(job.check, cwd, "", signal, temp);
     const tail = `${check.stdout}\n${check.stderr}`.trim().slice(-TAIL);
@@ -128,49 +307,86 @@ async function change(job: Job, options: JobOptions, run: string, brief: string,
       return attempt(round + 1, retryOf(job, tail));
     }
     const verdict = check.ok ? "passed" : `failed:\n${tail}`;
-    return { ok: check.ok, report: `${report}\n\nCheck "${job.check}", attempt ${round}: ${verdict}` };
+    return { failure: check.ok ? null : "check", report: `${report}\n\nCheck "${job.check}", attempt ${round}: ${verdict}` };
   };
 
-  const result = await attempt(1, briefOf(job));
-  const changed = await git(copy, ["status", "--short", "--untracked-files=all"]);
-  if (changed === "") {
-    await git(root, ["worktree", "remove", copy]).catch(() => "");
-    return { ...result, report: `${result.report}\n\nNo files were changed.` };
+  const { failure, report } = await attempt(1, briefOf(job, isAgain));
+  const head = await headOf(copy);
+  const tracked = await git(copy, ["diff", "--name-status", base]);
+  const added = await git(copy, ["ls-files", "--others", "--exclude-standard"]);
+  if (head === base && tracked === "" && added === "") {
+    const isGone = !(isAgain && failure !== null) && (await removeCopy(options.folder, root, copy));
+    return { failure, tokens, report: `${report}\n\nNo files were changed.`, place: isGone ? "" : copy };
   }
-  const note = `The changes are not committed. They are in a separate worktree: ${copy}\nReview them there before you bring them over.`;
-  return { ...result, report: `${result.report}\n\n${note}\n${changed}` };
+  const commits = head === base ? [] : [`The agent committed its work in the worktree, up to ${head.slice(0, 12)}.`];
+  const files = listed(`${tracked}\n${added.replace(/^(?=.)/gmu, "A\t")}`);
+  return { failure, tokens, report: [report, "", ...commits, "Changed files:", files].join("\n"), place: copy };
 }
 
-async function perform(job: Job, options: JobOptions, signal: AbortSignal): Promise<Result> {
-  const run = `whipster-${randomBytes(4).toString("hex")}`;
-  const brief = join(options.folder, `${run}.md`);
-  const temp = join(options.folder, `${run}-temp`);
-  const text = briefOf(job);
-  mkdirSync(temp, { recursive: true });
-  writeFileSync(brief, text, { mode: 0o600 });
+async function judge({ job, options, name, brief, temp, signal }: Run): Promise<JobResult> {
+  const file = join(options.folder, `${name}.patch`);
   try {
-    const own = options.runners[job.client];
-    if (own !== undefined) {
-      const outcome = await execute(ownCommand(own, job, brief, run), job.cwd, "", signal);
-      return { ok: outcome.ok, report: reportFrom(outcome, own.report) };
+    const seal = await writePatch(await rootOf(job.cwd), job.cwd, job.place, file);
+    const patch = readFileSync(file, "utf8");
+    if (patch.length > PATCH_LIMIT) {
+      return { failure: "setup", report: "The change is too long to be judged in one piece.", tokens: null, place: job.place };
     }
-    if (job.check !== "") {
-      return await change(job, options, run, brief, signal, temp);
+    return { ...(await read({ job, options, name, brief, temp, signal, onPlace: () => {} }, judgeBrief(job, patch))), seal };
+  } finally {
+    rmSync(file, { force: true });
+  }
+}
+
+async function read({ job, options, name, brief, temp, signal }: Run, text: string): Promise<JobResult> {
+  writeFileSync(brief, text, { mode: 0o600 });
+  const own = options.runners[job.client];
+  if (own !== undefined) {
+    const result = ownResult(await execute(ownCommand(own, job, brief, name), job.cwd, "", signal), own.report);
+    return signal.aborted ? { ...result, report: `${result.report}\n\nThe stopped run was called ${name}.` } : result;
+  }
+  const outcome = await execute(defaultCommand(job, brief), job.cwd, text, signal, temp);
+  return { failure: failureOf(outcome), report: reportOf(outcome), tokens: tokensOf(outcome), place: "" };
+}
+
+async function perform(run: Run): Promise<JobResult> {
+  const { job, options, brief, temp } = run;
+  mkdirSync(temp, { recursive: true });
+  try {
+    if (job.judges) {
+      return await judge(run);
     }
-    const outcome = await execute(defaultCommand(job, brief), job.cwd, text, signal, temp);
-    return { ok: outcome.ok, report: reportFrom(outcome) };
+    return job.check !== "" && options.runners[job.client] === undefined ? await change(run) : await read(run, briefOf(job));
   } finally {
     rmSync(brief, { force: true });
     await rm(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
   }
 }
 
-export function startJob(job: Job, options: JobOptions, finish: Finish): () => void {
+export function startJob(
+  job: Job,
+  options: JobOptions,
+  finish: (result: JobResult) => void,
+  onPlace: (place: string) => void = () => {},
+): () => void {
   const stopped = new AbortController();
   const late = AbortSignal.timeout(options.timeoutMs);
-  perform(job, options, AbortSignal.any([stopped.signal, late])).then(
-    ({ ok, report }) => finish(ok && !late.aborted, late.aborted ? `It ran out of time.\n\n${report}` : report),
-    (error: unknown) => finish(false, String(error)),
+  const name = `whipster-${randomBytes(4).toString("hex")}`;
+  let place = job.place;
+  const run: Run = {
+    job,
+    options,
+    name,
+    brief: join(options.folder, `${name}.md`),
+    temp: join(options.folder, `${name}-temp`),
+    signal: AbortSignal.any([stopped.signal, late]),
+    onPlace: (next) => {
+      place = next;
+      onPlace(next);
+    },
+  };
+  perform(run).then(
+    (result) => finish(late.aborted ? { ...result, failure: "timeout", report: `It ran out of time.\n\n${result.report}` } : result),
+    (error: unknown) => finish({ failure: "setup", report: String(error), tokens: null, place }),
   );
   return () => stopped.abort();
 }

@@ -19,7 +19,7 @@ const ROUTING = {
       name: "Coffee shop",
       main: "claude-desktop",
       pools: [
-        { id: "a", name: "tests", providers: ["codex", "grok", "opencode"], pick: "limit", background: true, ask: false, shared: true },
+        { id: "a", name: "tests", providers: ["codex", "grok", "opencode"], pick: "smart", background: true, ask: false, shared: true },
         { id: "b", name: "Big refactors", providers: ["opencode", "codex"], pick: "order", background: true, ask: true },
       ],
     },
@@ -32,10 +32,36 @@ process.env.WHIPSTER_PERSON = person;
 prepare(person);
 const home = mkdtempSync(join(tmpdir(), "whipster-capture-"));
 process.env.WHIPSTER_HOME = home;
+writeFileSync(join(home, "tasks.json"), JSON.stringify(pastTasks(Date.now())));
 app.commandLine.appendSwitch("lang", "en-US");
 app.setAppPath(root);
 app.setPath("userData", join(home, "profile"));
 mkdirSync(shots, { recursive: true });
+
+function pastTasks(now) {
+  const run = { at: now - 3_600_000, source: "codex", pool: "tests", failure: null, moved: false, ms: 184_000, tokens: 41_000 };
+  const task = {
+    id: "12", from: "x", fromSource: "claude-desktop", to: "background:12", toSource: "grok", kind: "tests", text: "Cover the cart with tests",
+    state: "done", result: "Added 14 tests.", decision: "wait", returned: true, background: true, tokens: 52_000, sentAt: now - 305_000, endedAt: now,
+  };
+  return {
+    last: 12,
+    tasks: [
+      { ...task, id: "11", toSource: "codex", text: "Speed up the checkout tests", decision: "accept", tokens: 38_000, sentAt: now - 700_000, endedAt: now - 500_000 },
+      task,
+    ],
+    history: {
+      runs: [
+        ...Array.from({ length: 9 }, (_, index) => ({ ...run, ms: run.ms + index * 9000 })),
+        { ...run, failure: "limit", moved: true },
+        ...Array.from({ length: 6 }, (_, index) => ({ ...run, source: "grok", ms: 240_000 + index * 8000, tokens: 56_000 })),
+        { ...run, source: "opencode", pool: "Big refactors", failure: "check", ms: 1_260_000, tokens: null },
+      ],
+      decisions: [...Array.from({ length: 7 }, () => ({ ...run, verdict: "accept" })), { ...run, verdict: "redo" }, { ...run, source: "grok", verdict: "accept" }],
+      answers: [{ at: now, answer: "allow", ms: 9000 }, { at: now, answer: "allow", ms: 14_000 }, { at: now, answer: "expired", ms: 240_000 }],
+    },
+  };
+}
 
 function put(path, content) {
   mkdirSync(dirname(path), { recursive: true });
@@ -143,11 +169,14 @@ async function main() {
   const stopped = await steps.stop();
   await recording;
   await shoot("index.html", "panel");
-  windowOf("index.html").setContentSize(980, 1000);
+  windowOf("index.html").setContentSize(980, 1500);
   await run("index.html", `window.whipster.saveRouting(${JSON.stringify(ROUTING)})`);
   await click("index.html", "#tab-router");
   await sleep(2500);
   await shoot("index.html", "router");
+  await run("index.html", 'document.querySelector(".stats").scrollIntoView({ block: "center" })');
+  await sleep(500);
+  writeFileSync(join(home, "results.png"), (await capture("index.html")).toPNG());
   windowOf("index.html").setContentSize(980, 1400);
   await click("index.html", "#tab-usage");
   await sleep(4000);

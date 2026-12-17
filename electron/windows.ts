@@ -96,6 +96,11 @@ export class SessionWindows {
     return agent !== undefined && !this.alive(agent);
   }
 
+  isTracked(id: string): boolean {
+    const agent = agentOf(id, this.owners.get(id) ?? []);
+    return agent !== undefined && this.alive(agent);
+  }
+
   async hosts(id: string, program: RegExp): Promise<boolean> {
     const agent = agentOf(id, this.owners.get(id) ?? []);
     if (agent === undefined) {
@@ -129,7 +134,10 @@ export class SessionWindows {
   async match(pid: number, ids: readonly string[]): Promise<readonly string[]> {
     const key = `pid:${pid}`;
     await this.remember(key, pid);
-    const groups = (this.owners.get(key) ?? []).map(([ancestor]) =>
+    const chain = this.owners.get(key) ?? [];
+    const agent = agentOf(ids[0] ?? "", chain);
+    const own = chain.slice(0, chain.findIndex(([owner]) => owner === agent) + 1 || 1);
+    const groups = own.map(([ancestor]) =>
       ids.filter((id) => this.owners.get(id)?.some(([owner]) => owner === ancestor)),
     );
     return groups.find((group) => group.length > 0) ?? [];

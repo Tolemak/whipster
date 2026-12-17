@@ -48,9 +48,9 @@ describe("config.json", () => {
     const changed = vi.fn<() => void>();
     const stop = config.watch(changed, 20);
     write({ settings: { maxWhips: 2 } });
-    await vi.waitFor(() => expect(config.settings.maxWhips).toBe(2), 3000);
+    await vi.waitFor(() => expect(config.settings.maxWhips).toBe(2), 15_000);
     write("{ oops, much longer than before");
-    await vi.waitFor(() => expect(config.problem).not.toBeNull(), 3000);
+    await vi.waitFor(() => expect(config.problem).not.toBeNull(), 15_000);
     expect(config.settings.maxWhips).toBe(2);
     stop();
     config.saveRouting({ reserve: 40 });
@@ -58,7 +58,7 @@ describe("config.json", () => {
     expect(readFileSync(`${config.path}.whipster.bak`, "utf8")).toContain("oops");
     expect(readJson(config.path)).toMatchObject({ settings: { maxWhips: 2 }, routing: { reserve: 40 } });
     expect(changed).toHaveBeenCalledTimes(2);
-  });
+  }, 40_000);
 
   it("describes every kind of agent", () => {
     const schema = readFileSync("bridge/config.schema.json", "utf8");

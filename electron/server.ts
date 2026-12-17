@@ -61,7 +61,9 @@ async function sessionsOf(client: Client, pid: number, cwd: string, { supervisor
     pid,
     sessions.map(({ id }) => id),
   );
-  const near = ids.length === 0 ? sessions : sessions.filter(({ id }) => ids.includes(id));
+  const near = sessions.filter((session) =>
+    ids.length === 0 ? isInside(session.cwd, cwd) && !windows.isTracked(session.id) : ids.includes(session.id),
+  );
   const here = near.filter((session) => isInside(session.cwd, cwd) && isInside(cwd, session.cwd));
   const found = ids.length === 1 ? near : here;
   return found.length === 1 ? found : near;
@@ -105,6 +107,9 @@ async function answer(
     await windows.remember(keyOf(event), event.pid, event.kind === "start");
     if (event.kind === "stop" || event.kind === "limit") {
       bridge.onTurnEnd(client, event.kind === "limit");
+    }
+    if (event.kind === "limit") {
+      router.limitHit(keyOf(event));
     }
     if (event.kind === "prompt" && !event.fromWhipster) {
       router.renew(keyOf(event));

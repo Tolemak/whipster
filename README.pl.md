@@ -31,7 +31,7 @@ Bicz jest potwierdzony w prawdziwej sesji Claude Code w aplikacji desktopowej. R
 
 ![Zbiorniki na zadania z agentami w kolejności i ich limitami](docs/router.png)
 
-Zakładka **Router** rozdziela pracę między agentów: tworzysz zbiorniki, np. na testy albo przegląd, a zadanie bierze pierwszy agent, który ma limit, w tle albo w swojej otwartej sesji. Agenci łączą się z nią przez MCP. Zasady zbiorników, podagentów i plik ustawień: [router i ustawienia](docs/router.pl.md).
+Zakładka **Router** rozdziela pracę między agentów: tworzysz zbiorniki, np. na testy albo przegląd, a zadanie bierze wolny agent z dużym zapasem limitu, w tle albo w swojej otwartej sesji. Agenci łączą się z nią przez MCP. Zasady zbiorników, podagentów i plik ustawień: [router i ustawienia](docs/router.pl.md).
 
 ## Zużycie
 
@@ -63,7 +63,8 @@ Aby zobaczyć działanie bez agenta, uruchom `npm run demo` w drugim terminalu.
 - Na start zgody i bicz działają tylko w Claude Desktop. Możesz włączyć inne narzędzia i ograniczyć całość do wybranych folderów.
 - Polecenia z operatorami powłoki, zmiennymi, cudzysłowami, ścieżkami spoza projektu lub nazwami plików z sekretami nigdy nie przechodzą automatycznie.
 - Testy i lint z listy uruchamiają kod projektu. Usuń je z listy, jeśli projektowi nie ufasz.
-- Decyzji nie podejmuje żaden model AI i nic nie opuszcza komputera. Treść poleceń dla agenta nie trafia do aplikacji.
+- Na zgody w Twoich sesjach nie odpowiada żaden model AI, a treść poleceń dla agenta nie trafia do aplikacji. W Routerze o zmianach zrobionych w tle domyślnie decyduje prowadzący agent, a proste komendy sprawdzające ruszają bez pytania. Wybierz w zbiorniku siebie, aby decydować o jednym i drugim.
+- Sam Whipster niczego nie wysyła. Przekazane zadania trafiają do agentów ze zbiornika, a ich treść i raporty są w `~/.whipster/tasks.json`.
 - Gdy Whipster jest zamknięty albo nie odpowiesz w ciągu minuty, narzędzie pokaże zwykłe pytanie.
 - Bicz przestaje działać po trzech użyciach na jedno polecenie, gdy agent zadaje pytanie, w trybie planowania i podczas pracy w tle. Nie obudzi sesji, która już stoi bezczynnie.
 

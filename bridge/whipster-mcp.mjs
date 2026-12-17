@@ -13,7 +13,7 @@ const client = asked === "claude" && process.env.GROK_SESSION_ID ? "grok" : aske
 const INSTRUCTIONS = [
   "Whipster passes work to the other AI agents that the user connected.",
   "When a request has a part that another agent can do alone, such as code, tests, a review or research, call list_agents before you start and pass the parts that fit a pool with send_task.",
-  "Check the reports yourself before you rely on them.",
+  "Check the reports yourself before you rely on them. When a report says that you decide about a change, read the change and call decide_change.",
   "If the router is off or nobody can take the work, do it yourself and say so in one line. The user's own rules come first.",
 ].join(" ");
 
@@ -49,6 +49,20 @@ const TOOLS = [
     "Waits for the report of a task you sent. Call it again if the task is not finished yet.",
     { id: { type: "string", description: "The task id returned by send_task." } },
     ["id"],
+  ),
+  tool(
+    "decide_change",
+    "Decides about a finished change that a background agent made for you. Read the change in its worktree first.",
+    {
+      id: { type: "string", description: "The task id returned by send_task." },
+      verdict: {
+        type: "string",
+        enum: ["accept", "redo", "reject"],
+        description: "accept brings the change into the project folder without a commit, redo sends it back to the agent, reject puts it aside.",
+      },
+      notes: { type: "string", maxLength: 2000, description: "Required with redo: what is wrong and what done looks like." },
+    },
+    ["id", "verdict"],
   ),
   tool("wait_for_task", "Waits for a task from another agent. Use it only when the user asks you to take tasks."),
   tool(

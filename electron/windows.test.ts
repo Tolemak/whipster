@@ -58,6 +58,20 @@ describe("SessionWindows", () => {
     await expect(windows.match(99, ["a", "b"])).resolves.toEqual([]);
   });
 
+  it("matches a session only through its own agent, never through the app that hosts several", async () => {
+    const tree = "10 5 node.exe\r\n5 3 claude.exe\r\n20 7 node.exe\r\n7 3 claude.exe\r\n30 4 node.exe\r\n3 2 Claude.exe\r\n2 1 Claude.exe\r\n";
+    const running = new Set([5, 6, 7]);
+    const windows = new SessionWindows("win32", vi.fn<Run>().mockResolvedValue(tree), (pid) => running.has(pid));
+    await Promise.all([windows.remember("claude-desktop:away", 5), windows.remember("claude-desktop:release", 6)]);
+    const ids = ["claude-desktop:away", "claude-desktop:release"];
+    await expect(windows.match(10, ids)).resolves.toEqual(["claude-desktop:away"]);
+    await expect(windows.match(20, ids)).resolves.toEqual([]);
+    await expect(windows.match(30, ids)).resolves.toEqual([]);
+    expect(ids.map((id) => windows.isTracked(id))).toEqual([true, false]);
+    running.delete(5);
+    expect(windows.isTracked("claude-desktop:away")).toBe(false);
+  });
+
   it("notices that the agent behind a session has closed, not the shell that ran its hook", async () => {
     const running = new Set([7, 5, 3]);
     const first = "10 7 cmd.exe\n7 5 codex.exe\n5 3 claude.exe\n3 1 Claude.exe\n";

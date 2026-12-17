@@ -1,5 +1,6 @@
 import { useState, type DragEvent } from "react";
-import { PRESETS, isUsable, ranked, type Flow, type Pool } from "../core/flow.ts";
+import { DECIDERS, PICKS, PRESETS, isUsable, ranked, type Decider, type Flow, type Pick, type Pool } from "../core/flow.ts";
+import { trustIn } from "../core/history.ts";
 import { clientOf, remainingOf } from "../core/limits.ts";
 import { CLIENTS, SOURCES, type AppState, type Source } from "../core/types.ts";
 import { SOURCE_NAMES, type Messages } from "../i18n.ts";
@@ -32,7 +33,11 @@ function place(providers: readonly Source[], source: Source, before: Source | nu
 }
 
 function emptyPool(name: string): Pool {
-  return { id: crypto.randomUUID(), name, providers: [], pick: "order", ask: true, background: true, shared: false };
+  return { id: crypto.randomUUID(), name, providers: [], pick: "smart", ask: true, background: true, shared: false, decider: "lead" };
+}
+
+function deciderName(decider: Decider, text: Messages): string {
+  return decider === "lead" || decider === "user" ? text.deciders[decider] : SOURCE_NAMES[decider];
 }
 
 function freeName(pools: readonly Pool[], base: string): string {
@@ -46,6 +51,7 @@ export function Pools({ flow, state, text, onChange, onConnect }: Props) {
   const [over, setOver] = useState<string | null>(null);
   const { limits, routing, connected } = state;
   const available = SOURCES.filter((source) => connected[clientOf(source)]);
+  const picks: Readonly<Record<Pick, string>> = { smart: text.bySmart, limit: text.byLimit, order: text.byOrder };
   const leads = SOURCES.filter((source) => source === flow.main || available.includes(source));
 
   const change = (pool: Pool, next: Partial<Pool>) =>
@@ -170,8 +176,12 @@ export function Pools({ flow, state, text, onChange, onConnect }: Props) {
                 maxLength={40}
                 onBlur={(event) => rename(pool, event.target.value)}
               />
-              <button type="button" onClick={() => change(pool, { pick: pool.pick === "order" ? "limit" : "order" })}>
-                {pool.pick === "order" ? text.byOrder : text.byLimit}
+              <button
+                type="button"
+                title={pool.pick === "smart" ? text.bySmartHint : undefined}
+                onClick={() => change(pool, { pick: PICKS[(PICKS.indexOf(pool.pick) + 1) % PICKS.length] ?? "smart" })}
+              >
+                {picks[pool.pick]}
               </button>
               <button
                 type="button"
@@ -193,7 +203,7 @@ export function Pools({ flow, state, text, onChange, onConnect }: Props) {
               </button>
             </header>
             <ol>
-              {ranked(pool, limits).map((source, index) => provider(source, pool, index))}
+              {ranked(pool, limits, (source) => trustIn(state.history, pool.name, source)).map((source, index) => provider(source, pool, index))}
               {pool.providers.length === 0 && <li className="drop">{text.dropHere}</li>}
               {free.length > 0 && (
                 <li>
@@ -212,6 +222,18 @@ export function Pools({ flow, state, text, onChange, onConnect }: Props) {
               <input type="checkbox" checked={pool.shared} onChange={(event) => change(pool, { shared: event.target.checked })} />
               {text.shared}
             </label>
+            {pool.background && (
+              <label className="inline" title={text.deciderHint}>
+                {text.decider}
+                <select value={pool.decider} onChange={(event) => change(pool, { decider: event.target.value as Decider })}>
+                  {DECIDERS.filter((item) => item === "lead" || item === "user" || item === pool.decider || (available.includes(item) && item !== flow.main)).map((item) => (
+                    <option key={item} value={item}>
+                      {deciderName(item, text)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </article>
         );
       })}
