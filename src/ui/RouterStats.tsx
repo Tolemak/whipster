@@ -7,6 +7,7 @@ import { duration } from "./duration.ts";
 
 const PERIODS = [7, 30] as const;
 const VIEWS = ["source", "pool"] as const;
+const SHOWN_KEPT = 5;
 
 interface Props {
   readonly state: AppState;
@@ -89,6 +90,23 @@ export function RouterStats({ state, text, lang }: Props) {
           {ANSWERS.map((answer) => `${text.answers[answer]} ${history.answers.filter((item) => item.answer === answer).length}`).join(", ")}.{" "}
           {text.medianWait}: {duration(median(history.answers.map(({ ms }) => ms)))}
         </p>
+      )}
+      {history.kept.length > 0 && (
+        <details className="hint">
+          <summary>
+            {text.keptLocal}: {history.kept.length}
+          </summary>
+          <ul>
+            {history.kept
+              .toReversed()
+              .slice(0, SHOWN_KEPT)
+              .map(({ at, source, reason }) => (
+                <li key={`${at}:${source}`}>
+                  {new Date(at).toLocaleString(lang)} · {SOURCE_NAMES[source]}: {reason}
+                </li>
+              ))}
+          </ul>
+        </details>
       )}
     </section>
   );

@@ -25,6 +25,7 @@ export const CLIENT_NAMES: Readonly<Record<Client, string>> = {
 };
 
 const PRESETS_PL: Readonly<Record<Preset, string>> = {
+  any: "dowolne",
   code: "kod",
   tests: "testy",
   review: "przegląd",
@@ -175,6 +176,7 @@ const pl = {
   yourAnswers: "Twoje odpowiedzi",
   answers: ANSWERS_PL,
   medianWait: "Typowe czekanie",
+  keptLocal: "Podagenci poza routerem",
   remembers: "Po zgodzie ta komenda w tym folderze nie będzie już wymagać pytania.",
   checks: "Zapamiętane komendy sprawdzające (folder $ komenda), po jednej w wierszu",
   backgroundHint: "Whipster sam uruchamia agenta.",
@@ -336,6 +338,7 @@ const en: Messages = {
   yourAnswers: "Your answers",
   answers: { allow: "allowed", deny: "denied", expired: "not answered in time" },
   medianWait: "Typical wait",
+  keptLocal: "Subagents outside the router",
   remembers: "Once allowed, this command will not need a question in this folder again.",
   checks: "Remembered check commands (folder $ command), one per line",
   backgroundHint: "Whipster starts the agent itself.",
@@ -372,7 +375,7 @@ const en: Messages = {
   pauseHint: "A paused subscription gets no new tasks, for example when its limit has run out",
   routed: "Passed tasks",
   noTasks: "Nothing has been passed on yet.",
-  presets: { code: "code", tests: "tests", review: "review", research: "research", docs: "docs" },
+  presets: { any: "anything", code: "code", tests: "tests", review: "review", research: "research", docs: "docs" },
   taskStates: { queued: "queued", working: "in progress", done: "done", failed: "stopped" },
   states: { working: "working", waiting: "waiting for you", idle: "finished" },
 };

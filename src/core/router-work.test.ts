@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRouting, type Routing } from "./flow.ts";
 import { median, parseHistory, scores, trustIn, type Answer, type RunRecord } from "./history.ts";
+import { asObject } from "./json.ts";
 import { parseTasks, shorten, trimmed } from "./ledger.ts";
 import { currentLimits, typedReading } from "./limits.ts";
 import { Router, type Request, type RouterOptions } from "./router.ts";
@@ -65,6 +66,33 @@ beforeEach(() => {
   router = open();
 });
 
+describe("the default route", () => {
+  const pools = (...extra: object[]): Routing =>
+    parseRouting({ active: "f", flows: [{ id: "f", main: "claude-desktop", pools: [{ name: "code", providers: ["codex"], ask: true, background: true }, ...extra] }] });
+
+  it("takes work without a kind, or of a kind no pool has, from every background agent and without asking", async () => {
+    routing = pools({ name: "review", providers: ["grok"], background: true }, { name: "chat", providers: ["opencode"] });
+    limits = { codex: 90, grok: 40 };
+    await send({ kind: "" });
+    await send({ kind: "translations" });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(clients()).toEqual(["codex", "grok"]);
+    expect(parseTasks(asObject(router.saved()).tasks).map(({ kind, pool }) => [kind, pool])).toEqual([["any", "any"], ["any", "any"]]);
+    expect((await router.call(lead, "list_agents", {})).text).toMatch(/- any \(default route: .+\): codex .+; grok /u);
+    end(0, { failure: "agent" });
+    end(1);
+    expect(clients()).toEqual(["codex", "grok", "grok"]);
+  });
+
+  it("is the user's own pool of that name when there is one, and missing without background pools", async () => {
+    routing = pools({ name: "Any", providers: ["grok"], ask: true, background: true });
+    await send({ kind: "" });
+    expect([confirm.mock.calls.length, clients()]).toEqual([1, ["grok"]]);
+    routing = parseRouting({ active: "f", flows: [{ id: "f", main: "claude-desktop", pools: [{ name: "code", providers: ["codex"] }] }] });
+    expect((await send({ kind: "" })).text).toContain("no default route");
+  });
+});
+
 describe("smart choice", () => {
   it("starts with whoever has most of the limit left, whatever the order", async () => {
     limits = { codex: 28, grok: 99 };
@@ -79,7 +107,7 @@ describe("smart choice", () => {
     router = open({ history: { runs: [run, run] } });
     await send();
     expect(clients()).toEqual(["codex"]);
-    const trust = (extra: Partial<RunRecord>) => trustIn({ runs: [{ ...run, ...extra }], decisions: [], answers: [] }, "code", "grok");
+    const trust = (extra: Partial<RunRecord>) => trustIn({ runs: [{ ...run, ...extra }], decisions: [], answers: [], kept: [] }, "code", "grok");
     expect([trust({ failure: null }), trust({ failure: "limit" }), trust({ pool: "docs" })]).toEqual([1, 1, 1]);
     expect(trust({ failure: "agent" })).toBeCloseTo(2 / 3);
   });
@@ -232,6 +260,40 @@ describe("the check command", () => {
     expect(confirm).toHaveBeenCalledTimes(1);
     const { checks } = parseSettings({ checks: [checkLine("C:\\Work\\shop", "npm test")] });
     expect([isKnownCheck(checks, FOLDER, "npm test"), isKnownCheck(checks, FOLDER, "npm test2"), isKnownCheck(["x"], FOLDER, "x")]).toEqual([true, false, false]);
+  });
+
+  it("asks once per folder before an agent runs commands and writes results", async () => {
+    const { text } = await send({ output: "var/research/" });
+    expect(text).toContain("started in the background");
+    expect(confirm.mock.calls[0]?.[1]).toMatchObject({ remembers: true, detail: expect.stringContaining("(run: commands and network) → var/research/") });
+    expect(rememberCheck).toHaveBeenCalledWith(FOLDER, "(run: commands and network)");
+    expect(launch.mock.calls[0]?.[0]).toMatchObject({ output: "var/research/", check: "", share: [] });
+    expect(parseTasks(asObject(router.saved()).tasks)[0]).toMatchObject({ output: "var/research/", share: [] });
+  });
+
+  it("links the shared folders and says so", async () => {
+    await send({ check: "npm run known", share: ["var/", ".venv", "var"] });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(launch.mock.calls[0]?.[0].share).toEqual(["var", ".venv"]);
+    expect(briefOf({ ...launch.mock.calls[0]![0], place: "" }, true)).toContain("linked from the project, not copied: var, .venv");
+  });
+
+  it("refuses output and share that do not fit", async () => {
+    const wrong = [
+      { output: "var/out", check: "npm test" },
+      { output: "../elsewhere" },
+      { output: "C:/elsewhere" },
+      { output: "/etc" },
+      { share: ["var"] },
+      { share: ["var/../.."], check: "npm test" },
+      { share: Array.from({ length: 9 }, (_item, at) => `d${at}`), check: "npm test" },
+    ];
+    const answers = await Promise.all(wrong.map((extra) => send(extra)));
+    answers.forEach((answer) => expect(answer).toMatchObject({ error: true, text: expect.stringMatching(/^Give (output|share)/u) }));
+    routing = flow({ background: false });
+    sessions = [lead, worker];
+    expect((await send({ output: "var/out" })).text).toContain("only for pools that work in the background");
+    expect(launch).not.toHaveBeenCalled();
   });
 
   it("does not call silence a refusal", async () => {
@@ -443,12 +505,14 @@ describe("history", () => {
   it("survives junk and forgets old entries", () => {
     const parsed = parseHistory({ runs: [run, { ...run, source: "x" }, { ...run, ms: -1 }], decisions: [{ ...run, verdict: "accept" }, run], answers: [{ at: 1, ms: 1, answer: "deny" }, 5] }, 2);
     expect([parsed.runs.length, parsed.decisions.length, parsed.answers.length]).toEqual([1, 1, 1]);
+    const kept = parseHistory({ kept: [{ at: 1, source: "codex", reason: " venv " }, { at: 1, source: "codex", reason: "" }, { at: 1, source: "x", reason: "y" }] }, 2).kept;
+    expect(kept).toEqual([{ at: 1, source: "codex", reason: "venv" }]);
     expect(parseHistory({ runs: [run] }, 40 * 86_400_000).runs).toEqual([]);
   });
 
   it("sums up every agent", () => {
-    const { runs, decisions, answers } = parseHistory({ runs: [run, { ...run, ms: 30, tokens: null, failure: "check" }, { ...run, source: "grok", tokens: null }] }, 2);
-    expect(scores({ runs, decisions, answers }, "source")).toEqual([
+    const history = parseHistory({ runs: [run, { ...run, ms: 30, tokens: null, failure: "check" }, { ...run, source: "grok", tokens: null }] }, 2);
+    expect(scores(history, "source")).toEqual([
       { name: "codex", runs: 2, done: 1, moved: 0, accepted: 0, decided: 0, ms: 20, tokens: 4 },
       { name: "grok", runs: 1, done: 1, moved: 0, accepted: 0, decided: 0, ms: 10, tokens: null },
     ]);

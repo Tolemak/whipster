@@ -13,6 +13,7 @@ const FORGET_AFTER_MS = 12 * 60 * 60 * 1000;
 const DETAIL_LIMIT = 2000;
 const MINUTE_MS = 60_000;
 const QUIET_AFTER_MINUTES = 10;
+const LOCAL_LINE = /whipster:local:[ \t]*(\S[^\r\n]*)/iu;
 
 interface Pending {
   readonly approval: Approval;
@@ -26,6 +27,7 @@ export interface SupervisorOptions {
   readonly now: () => number;
   readonly waitMs: number;
   readonly screen?: (session: Session) => Promise<string | null>;
+  readonly keepLocal?: (session: Session, reason: string) => void;
   readonly handOver?: (session: Session, lastMessage: string, waitsForUser: boolean) => string | null;
 }
 
@@ -34,6 +36,20 @@ interface Question {
   readonly detail: string;
   readonly handover: boolean;
   readonly remembers: boolean;
+}
+
+function textsOf(value: unknown): readonly string[] {
+  if (typeof value === "string") {
+    return [value];
+  }
+  return typeof value === "object" && value !== null ? Object.values(value).flatMap(textsOf) : [];
+}
+
+export function localReason(input: unknown): string | null {
+  const found = textsOf(input)
+    .map((text) => LOCAL_LINE.exec(text)?.[1]?.trim() ?? "")
+    .find((reason) => reason !== "");
+  return found ?? null;
 }
 
 export function keyOf(event: Pick<AgentEvent, "source" | "sessionId">): string {
@@ -286,7 +302,15 @@ export class Supervisor {
     const kind = asString(event.toolInput.subagent_type) || asString(event.toolInput.agent_type);
     const isOwn = event.fromSubagent || this.options.settings().ownAgents.includes(kind);
     const reason = isOwn ? null : ((await this.options.screen?.(session)) ?? null);
-    return reason === null ? NONE : { type: "block", reason: `${WHIP_PREFIX} ${reason}` };
+    if (reason === null) {
+      return NONE;
+    }
+    const local = localReason(event.toolInput);
+    if (local === null) {
+      return { type: "block", reason: `${WHIP_PREFIX} ${reason}` };
+    }
+    this.options.keepLocal?.(session, local);
+    return NONE;
   }
 
   private stop(session: Session, event: AgentEvent): Reply {

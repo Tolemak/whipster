@@ -33,10 +33,17 @@ export interface AnswerRecord {
   readonly ms: number;
 }
 
+export interface KeptRecord {
+  readonly at: number;
+  readonly source: Source;
+  readonly reason: string;
+}
+
 export interface History {
   readonly runs: readonly RunRecord[];
   readonly decisions: readonly DecisionRecord[];
   readonly answers: readonly AnswerRecord[];
+  readonly kept: readonly KeptRecord[];
 }
 
 export interface Score {
@@ -63,9 +70,9 @@ export function amount(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
-export function recent({ runs, decisions, answers }: History, now: number, days = KEPT_DAYS): History {
+export function recent({ runs, decisions, answers, kept }: History, now: number, days = KEPT_DAYS): History {
   const isRecent = ({ at }: { readonly at: number }) => at >= now - days * DAY_MS;
-  return { runs: runs.filter(isRecent), decisions: decisions.filter(isRecent), answers: answers.filter(isRecent) };
+  return { runs: runs.filter(isRecent), decisions: decisions.filter(isRecent), answers: answers.filter(isRecent), kept: kept.filter(isRecent) };
 }
 
 function parseWorked(value: unknown): Worked | null {
@@ -93,13 +100,20 @@ function parseAnswer(value: unknown): readonly AnswerRecord[] {
   return at === null || ms === null || answer === null ? [] : [{ at, ms, answer }];
 }
 
+function parseKept(value: unknown): readonly KeptRecord[] {
+  const raw = asObject(value);
+  const [at, source, reason] = [amount(raw.at), oneOf(SOURCES, raw.source), asString(raw.reason).trim()];
+  return at === null || source === null || reason === "" ? [] : [{ at, source, reason }];
+}
+
 export function parseHistory(value: unknown, now: number): History {
-  const { runs, decisions, answers } = asObject(value);
+  const { runs, decisions, answers, kept } = asObject(value);
   return recent(
     {
       runs: asArray(runs).flatMap(parseRun),
       decisions: asArray(decisions).flatMap(parseDecision),
       answers: asArray(answers).flatMap(parseAnswer),
+      kept: asArray(kept).flatMap(parseKept),
     },
     now,
   );

@@ -3,7 +3,8 @@ import { oneOf } from "./history.ts";
 import { clientOf, percent, remainingOf, typedReading, type Limits, type Readings } from "./limits.ts";
 import { CLIENTS, SOURCES, type Client, type Source } from "./types.ts";
 
-export const PRESETS = ["code", "tests", "review", "research", "docs"] as const;
+export const DEFAULT_POOL = "any";
+export const PRESETS = [DEFAULT_POOL, "code", "tests", "review", "research", "docs"] as const;
 export type Preset = (typeof PRESETS)[number];
 
 export const PICKS = ["smart", "limit", "order"] as const;
@@ -125,6 +126,7 @@ export function parseRouting(value: unknown): Routing {
 }
 
 const SUGGESTED: readonly { name: Preset; clients: readonly Client[]; ask: boolean }[] = [
+  { name: DEFAULT_POOL, clients: ["codex", "grok", "claude", "opencode"], ask: false },
   { name: "code", clients: ["codex", "claude", "opencode", "grok"], ask: true },
   { name: "tests", clients: ["codex", "grok", "opencode", "claude"], ask: true },
   { name: "review", clients: ["codex", "grok", "claude", "opencode"], ask: false },
@@ -150,6 +152,20 @@ export function suggestFlow(connected: Readonly<Record<Client, boolean>>, seen: 
 }
 
 export type Trust = (source: Source) => number;
+
+export function routesOf(flow: Flow): readonly Pool[] {
+  if (flow.pools.some((pool) => isNamed(pool, DEFAULT_POOL))) {
+    return flow.pools;
+  }
+  const providers = Array.from(new Set(flow.pools.filter(({ background }) => background).flatMap(({ providers: own }) => own)));
+  const route: Pool = { id: DEFAULT_POOL, name: DEFAULT_POOL, providers, pick: "smart", decider: "lead", ask: false, background: true, shared: false };
+  return providers.length === 0 ? flow.pools : [...flow.pools, route];
+}
+
+export function routeFor(flow: Flow, kind: string): Pool | undefined {
+  const routes = routesOf(flow);
+  return routes.find((pool) => isNamed(pool, kind)) ?? routes.find((pool) => isNamed(pool, DEFAULT_POOL));
+}
 
 export function activeFlow(routing: Routing): Flow | null {
   return routing.flows.find(({ id }) => id === routing.active) ?? null;

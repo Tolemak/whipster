@@ -49,7 +49,7 @@ const STATE: AppState = {
   routing: parseRouting({}),
   limits: currentLimits({}, {}, 0),
   tasks: [],
-  history: { runs: [], decisions: [], answers: [] },
+  history: { runs: [], decisions: [], answers: [], kept: [] },
   configProblem: null,
 };
 
@@ -415,7 +415,7 @@ describe("App", () => {
       const task = {
         id: "1", from: "a", fromSource: "claude-desktop", to: "b", toSource: "codex", kind: "tests",
         text: "Test the cart", state: "working", result: "Half done", returned: true, hops: 1, background: true, cwd: "",
-        wanted: null, flow: "f", pool: "tests", brief: "", check: "", notes: "", failure: null, earlier: "", failed: [], place: "", decision: null, rounds: 0,
+        wanted: null, flow: "f", pool: "tests", brief: "", check: "", output: "", share: [], notes: "", failure: null, earlier: "", failed: [], place: "", decision: null, rounds: 0,
         tokens: null, sentAt: 1000, startedAt: 1000, endedAt: null,
       } as const;
       act(() => push({ ...STATE, tasks: [task] }));
@@ -451,12 +451,14 @@ describe("App", () => {
         runs: [run, { ...run, failure: "limit", moved: true, tokens: null }, { ...run, at: at - 10 * 86_400_000, source: "grok", pool: "Menu", ms: 7_500_000 }],
         decisions: [{ at, source: "codex", pool: "tests", verdict: "accept" }],
         answers: [{ at, answer: "expired", ms: 45_000 }],
+        kept: [{ at, source: "claude-desktop", reason: "needs the local venv" }],
       } as const;
       expect(container.querySelector(".stats")?.textContent).toContain("Jeszcze nie ma wyników");
       act(() => push({ ...STATE, history }));
       const stats = () => container.querySelector(".stats")?.textContent ?? "";
       expect(stats()).toMatch(/Codex1\/21\/159 s20.+1Nieukończone: koniec limitu 1/u);
       expect(stats()).toContain("bez odpowiedzi w porę 1. Typowe czekanie: 45 s");
+      expect(stats()).toMatch(/Podagenci poza routerem: 1.+Claude.+needs the local venv/u);
       act(() => button("30 dni").click());
       expect(stats()).toContain("Grok1/1—2 h 5 min");
       act(() => button("zbiornik").click());
@@ -467,8 +469,9 @@ describe("App", () => {
     it("suggests a setup from the connected tools", () => {
       openTab("Połączenia");
       expect(container.querySelector(".suggestion")?.textContent).toContain("testy: ");
+      expect(container.querySelector(".suggestion")?.textContent).toContain("dowolne: ");
       click(".suggestion button");
-      expect(saved().flows.at(-1)?.pools).toHaveLength(4);
+      expect(saved().flows.at(-1)?.pools).toHaveLength(5);
       expect(saved().active).toBe(saved().flows.at(-1)?.id);
       expect(container.querySelector('[aria-selected="true"]')?.id).toBe("tab-router");
       openTab("Połączenia");

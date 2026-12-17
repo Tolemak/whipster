@@ -71,6 +71,7 @@ const supervisor = new Supervisor({
   now: Date.now,
   waitMs: APPROVAL_WAIT_MS,
   screen: (session) => screenSpawn(session, { windows, router }),
+  keepLocal: (session, reason) => router.keepLocal(session, reason),
   handOver: (session, lastMessage, waitsForUser) => router.onStop(session, lastMessage, waitsForUser),
 });
 const saveTasks = keeper(tasksFile, () => router.saved());

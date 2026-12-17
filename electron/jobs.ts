@@ -1,13 +1,24 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as schedule } from "node:timers";
 import type { Failure } from "../src/core/history.ts";
 import { asObject, asString, type JsonObject } from "../src/core/json.ts";
 import { canonical, isInside } from "../src/core/policy.ts";
-import { briefOf, defaultCommand, judgeBrief, ownCommand, retryOf, type Job, type JobResult, type Runners } from "../src/core/runners.ts";
+import {
+  briefOf,
+  defaultCommand,
+  judgeBrief,
+  modeOf,
+  ownCommand,
+  ownRunner,
+  retryOf,
+  type Job,
+  type JobResult,
+  type Runners,
+} from "../src/core/runners.ts";
 
 const OUTPUT_LIMIT = 200_000;
 const PATCH_LIMIT = 60_000;
@@ -20,6 +31,7 @@ const applying = new Map<string, Promise<string>>();
 const IS_WINDOWS = process.platform === "win32";
 const LIMIT_WORDS = /rate[ _-]?limit|usage limit|hit your limit|quota exceeded|too many requests/iu;
 const TOKENS = /tokens used:?\s+(\d[\d\s.,]*)/giu;
+const SHARED_FILE = "whipster-shared";
 
 export interface JobOptions {
   readonly folder: string;
@@ -167,6 +179,65 @@ const headOf = (folder: string) => git(folder, ["rev-parse", "HEAD"]);
 
 const sharedOf = async (folder: string) => canonical(await git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
 
+const sharedList = async (copy: string) => join(await git(copy, ["rev-parse", "--path-format=absolute", "--git-dir"]), SHARED_FILE);
+
+async function sharedIn(copy: string): Promise<readonly string[]> {
+  try {
+    return readFileSync(await sharedList(copy), "utf8").split("\n").filter((path) => path !== "");
+  } catch {
+    return [];
+  }
+}
+
+const isShared = (shared: readonly string[], path: string) =>
+  shared.some((item) => path === item || path.startsWith(`${item}/`));
+
+const withoutShared = (shared: readonly string[], lines: string) =>
+  lines
+    .split("\n")
+    .filter((line) => line !== "" && !isShared(shared, line.split("\t").at(-1) ?? ""))
+    .join("\n");
+
+const isIgnored = (cwd: string, path: string) =>
+  git(cwd, ["check-ignore", "-q", "--", path]).then(
+    () => true,
+    () => false,
+  );
+
+async function checkShared(job: Job): Promise<void> {
+  const share = job.share ?? [];
+  const ignored = await Promise.all(share.map((path) => isIgnored(job.cwd, path)));
+  const wrong = share.find((path, at) => ignored[at] !== true || statSync(join(job.cwd, path), { throwIfNoEntry: false })?.isDirectory() !== true);
+  if (wrong !== undefined) {
+    throw new Error(`share: ${wrong} must be a folder in ${job.cwd} that Git ignores`);
+  }
+}
+
+async function linkShared(job: Job, copy: string, inside: string): Promise<void> {
+  const share = job.share ?? [];
+  if (share.length === 0) {
+    return;
+  }
+  const relative = share.map((path) => `${inside}${path.replaceAll("\\", "/")}`);
+  writeFileSync(await sharedList(copy), `${Array.from(new Set([...(await sharedIn(copy)), ...relative])).join("\n")}\n`);
+  for (const path of share) {
+    const target = join(copy, inside, path);
+    if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() !== true) {
+      mkdirSync(dirname(target), { recursive: true });
+      symlinkSync(join(job.cwd, path), target, IS_WINDOWS ? "junction" : "dir");
+    }
+  }
+}
+
+async function unlinkShared(copy: string): Promise<void> {
+  for (const path of await sharedIn(copy)) {
+    const target = join(copy, path);
+    if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() === true) {
+      rmSync(target);
+    }
+  }
+}
+
 async function baseOf(root: string, copy: string): Promise<string> {
   const first = (await git(copy, ["log", "--walk-reflogs", "--format=%H", "HEAD"]).catch(() => "")).split("\n").at(-1);
   return first || git(root, ["merge-base", await headOf(root), await headOf(copy)]);
@@ -183,6 +254,10 @@ async function snapshot(place: string, file: string, base?: string, inside = "")
       await git(place, ["read-tree", base], draft);
     }
     await git(place, ["--literal-pathspecs", "add", "--all", "--", inside || "."], draft);
+    const shared = await sharedIn(place);
+    if (shared.length > 0) {
+      await git(place, ["--literal-pathspecs", "rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ...shared], draft);
+    }
     return await git(place, ["write-tree"], draft);
   } finally {
     rmSync(draft.GIT_INDEX_FILE, { force: true });
@@ -204,7 +279,7 @@ async function removeCopy(folder: string, root: string, place: string): Promise<
   if (!isInside(place, folder)) {
     return false;
   }
-  return git(root, ["worktree", "remove", place]).then(
+  return unlinkShared(place).then(() => git(root, ["worktree", "remove", place])).then(
     () => true,
     () => false,
   );
@@ -223,7 +298,9 @@ async function retireCopy(folder: string, root: string, place: string, file: str
   }
   const current = await snapshot(moved, file).catch(() => null);
   if (current === tree) {
-    return git(root, ["worktree", "remove", "--force", moved]).then(() => "", () => kept(moved));
+    return unlinkShared(moved)
+      .then(() => git(root, ["worktree", "remove", "--force", moved]))
+      .then(() => "", () => kept(moved));
   }
   const warning = current === null ? " Could not verify the files." : " Files changed after the patch was taken or outside the task folder.";
   const path = await git(root, ["worktree", "move", moved, place]).then(() => place, () => moved);
@@ -284,10 +361,12 @@ async function change({ job, options, name, brief, temp, signal, onPlace }: Run)
   const inside = await git(job.cwd, ["rev-parse", "--show-prefix"]);
   const isAgain = job.notes !== "" && job.place !== "" && isInside(job.place, options.folder);
   const copy = isAgain ? job.place : join(options.folder, name);
+  await checkShared(job);
   if (!isAgain) {
     await git(root, ["worktree", "add", "--detach", copy, "HEAD"]);
   }
   onPlace(copy);
+  await linkShared(job, copy, inside);
   const base = await baseOf(root, copy);
   const cwd = join(copy, inside);
   let tokens: number | null = null;
@@ -312,8 +391,9 @@ async function change({ job, options, name, brief, temp, signal, onPlace }: Run)
 
   const { failure, report } = await attempt(1, briefOf(job, isAgain));
   const head = await headOf(copy);
-  const tracked = await git(copy, ["diff", "--name-status", base]);
-  const added = await git(copy, ["ls-files", "--others", "--exclude-standard"]);
+  const shared = await sharedIn(copy);
+  const tracked = withoutShared(shared, await git(copy, ["diff", "--name-status", base]));
+  const added = withoutShared(shared, await git(copy, ["ls-files", "--others", "--exclude-standard"]));
   if (head === base && tracked === "" && added === "") {
     const isGone = !(isAgain && failure !== null) && (await removeCopy(options.folder, root, copy));
     return { failure, tokens, report: `${report}\n\nNo files were changed.`, place: isGone ? "" : copy };
@@ -339,7 +419,7 @@ async function judge({ job, options, name, brief, temp, signal }: Run): Promise<
 
 async function read({ job, options, name, brief, temp, signal }: Run, text: string): Promise<JobResult> {
   writeFileSync(brief, text, { mode: 0o600 });
-  const own = options.runners[job.client];
+  const own = ownRunner(options.runners, job);
   if (own !== undefined) {
     const result = ownResult(await execute(ownCommand(own, job, brief, name), job.cwd, "", signal), own.report);
     return signal.aborted ? { ...result, report: `${result.report}\n\nThe stopped run was called ${name}.` } : result;
@@ -348,12 +428,49 @@ async function read({ job, options, name, brief, temp, signal }: Run, text: stri
   return { failure: failureOf(outcome), report: reportOf(outcome), tokens: tokensOf(outcome), place: "" };
 }
 
+function filesIn(folder: string): string {
+  const all = readdirSync(folder, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+  return listed(all.map((entry) => join(entry.parentPath, entry.name).slice(folder.length + 1).replaceAll("\\", "/")).join("\n"));
+}
+
+async function runHere(run: Run): Promise<JobResult> {
+  const { job } = run;
+  const output = join(job.cwd, job.output ?? "");
+  const isGit = await rootOf(job.cwd).then(
+    () => true,
+    () => false,
+  );
+  if (isGit && !(await isIgnored(job.cwd, job.output ?? ""))) {
+    throw new Error(`output: ${job.output} must be a folder that Git ignores, so results never mix with the project's files`);
+  }
+  mkdirSync(output, { recursive: true });
+  const state = (tag: string) => (isGit ? snapshot(job.cwd, join(run.options.folder, `${run.name}-${tag}`)).catch(() => "") : Promise.resolve(""));
+  const before = await state("before");
+  const result = await read(run, briefOf({ ...job, output }));
+  const after = await state("after");
+  const changed = before === "" || after === "" || before === after ? "" : await git(job.cwd, ["diff", "--name-only", before, after]).catch(() => "");
+  const files = filesIn(output);
+  return {
+    ...result,
+    report: [
+      result.report,
+      "",
+      `Results are in ${output}:`,
+      files || "(no files)",
+      ...(changed === "" ? [] : ["", "Project files changed while it ran, by this agent or someone else:", listed(changed)]),
+    ].join("\n"),
+  };
+}
+
 async function perform(run: Run): Promise<JobResult> {
   const { job, options, brief, temp } = run;
   mkdirSync(temp, { recursive: true });
   try {
     if (job.judges) {
       return await judge(run);
+    }
+    if (modeOf(job) === "run") {
+      return await runHere(run);
     }
     return job.check !== "" && options.runners[job.client] === undefined ? await change(run) : await read(run, briefOf(job));
   } finally {

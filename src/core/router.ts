@@ -1,10 +1,10 @@
-import { activeFlow, isNamed, isUsable, ranked, recipients, type Flow, type Pool, type Routing } from "./flow.ts";
+import { activeFlow, DEFAULT_POOL, isNamed, isUsable, ranked, recipients, routeFor, routesOf, type Flow, type Pool, type Routing } from "./flow.ts";
 import { oneOf, parseHistory, recent, trustIn, VERDICTS, type Answer, type Failure, type History, type Verdict } from "./history.ts";
-import { asObject, asString, type JsonObject } from "./json.ts";
+import { asArray, asObject, asString, type JsonObject } from "./json.ts";
 import { isOpen, parseTasks, shorten, trimmed, type RouterTask } from "./ledger.ts";
 import { clientOf, remainingOf, type Limits } from "./limits.ts";
 import { isInside, isPlainCheck } from "./policy.ts";
-import { verdictIn, type Job, type JobResult } from "./runners.ts";
+import { modeOf, verdictIn, type Job, type JobResult } from "./runners.ts";
 import type { Client, Session, Source } from "./types.ts";
 
 export interface Request {
@@ -38,6 +38,12 @@ const TEXT_LIMIT = 2000;
 const CHECK_LIMIT = 200;
 const EARLIER_LIMIT = 600;
 const MINUTE_MS = 60_000;
+const REASON_LIMIT = 300;
+const PATH_LIMIT = 200;
+const SHARE_LIMIT = 8;
+const RUN_KEY = "(run: commands and network)";
+const PLAIN_PATH = /^(?![\\/]|[a-z]:)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$))[^\r\n*?"<>|]+$/iu;
+export const LOCAL_MARK = "whipster:local:";
 const NOBODY = "Nobody can take this now: the providers are paused, out of limit or not in this pool. Call list_agents for details.";
 
 class RouterError extends Error {}
@@ -55,6 +61,22 @@ function assignment(task: RouterTask): string {
     "",
     `Work in ${task.cwd} and within your usual permissions. When it is done, call finish_task with a short report, or end your turn with the report as your last message.`,
   ].join("\n");
+}
+
+function extrasOf(args: JsonObject, check: string, pool: Pool): { output: string; share: readonly string[] } {
+  const output = asString(args.output).trim();
+  const share = asArray(args.share).map((path) => asString(path).trim().replace(/[\\/]+$/u, ""));
+  const isPlain = (path: string) => path.length <= PATH_LIMIT && PLAIN_PATH.test(path);
+  if ((output !== "" || share.length > 0) && !pool.background) {
+    throw new BadCall("output and share are only for pools that work in the background.");
+  }
+  if (output !== "" && (check !== "" || !isPlain(output))) {
+    throw new BadCall("Give output alone, without check, as a folder inside the project, such as var/results.");
+  }
+  if (share.length > 0 && (check === "" || share.length > SHARE_LIMIT || !share.every(isPlain))) {
+    throw new BadCall(`Give share only with check, as at most ${SHARE_LIMIT} folders inside the project, such as var or .venv.`);
+  }
+  return { output, share: Array.from(new Set(share)) };
 }
 
 export class Router {
@@ -112,7 +134,7 @@ export class Router {
     if (flow === null || !isLead || this.released.has(session.id)) {
       return null;
     }
-    const open = flow.pools.flatMap((pool) => {
+    const open = routesOf(flow).flatMap((pool) => {
       const ready = this.recipients(pool, session.source).filter((source) => this.isReady(session, source, pool));
       return ready.length === 0 ? [] : [`- ${pool.name}: ${ready.join(", ")}`];
     });
@@ -122,8 +144,14 @@ export class Router {
     return [
       "the user's router decides who takes this work, so this subagent was not started. Pass the task on with send_task from the whipster MCP server. Pools that can take it now:",
       ...open,
-      "Give check when files should change, and folder when the project is not your current folder. If no pool fits, do the work yourself. If send_task fails or the user refuses, you may start the subagent.",
+      `Leave kind out to use the default route ${DEFAULT_POOL}. Give check when files should change, and folder when the project is not your current folder. A background agent works in a fresh worktree of the last commit, so name ignored folders it needs in share, such as var or .venv; give output instead of check when it should run scripts or use the network and only write results.`,
+      `If no pool can do this work, for example because it needs tools, data or access that only you have here, start the subagent again with a line "${LOCAL_MARK} <why>" in its prompt. Whipster lets it start and shows the reason to the user. If send_task fails or the user refuses, you may start the subagent as well.`,
     ].join("\n");
+  }
+
+  keepLocal(session: Session, reason: string): void {
+    this.remember({ kept: [...this.history.kept, { at: this.options.now(), source: session.source, reason: shorten(reason, REASON_LIMIT) }] });
+    this.options.onChange();
   }
 
   release(sessionId: string): void {
@@ -230,11 +258,12 @@ export class Router {
       ];
       return `${source} (${notes.join(", ")})`;
     };
-    const rows = flow.pools
+    const rows = routesOf(flow)
       .filter(({ shared }) => isMain || shared)
       .map((pool) => {
         const order = ranked(pool, limits, this.trust(pool)).filter((source) => source !== session.source);
-        return `- ${pool.name}: ${order.map((source) => describe(source, pool)).join("; ") || "nobody"}`;
+        const name = isNamed(pool, DEFAULT_POOL) ? `${pool.name} (default route: any work, and every kind no other pool fits)` : pool.name;
+        return `- ${name}: ${order.map((source) => describe(source, pool)).join("; ") || "nobody"}`;
       });
     const role = isMain ? "the lead of this flow" : "a worker in this flow";
     return [`You are ${session.source}, ${role}. Pools of work you may pass on and who takes them, the first choice first:`, ...rows].join("\n");
@@ -275,23 +304,31 @@ export class Router {
     if (check.length > CHECK_LIMIT || /[\r\n]/u.test(check)) {
       throw new BadCall(`Give a check command in one line of at most ${CHECK_LIMIT} characters.`);
     }
-    const pool = flow.pools.find((item) => isNamed(item, asString(args.kind)));
+    const pool = routeFor(flow, asString(args.kind));
     if (pool === undefined) {
-      throw new BadCall("The flow has no pool with this name. Call list_agents to see the pools.");
+      throw new BadCall("The flow has no pool with this name and no default route. Call list_agents to see the pools.");
     }
+    const { output, share } = extrasOf(args, check, pool);
     const parent = this.mayStart(session, flow, pool);
     const place = this.placeOf(session, asString(args.folder).trim());
     const able = this.able(pool, session.source, asString(args.to));
     const target = pool.background ? null : this.openSession(place, able);
     const takers = target === null ? this.launchable(able) : [target.source];
-    const detail = [text, ...(place.cwd === session.cwd ? [] : [place.cwd]), ...(check === "" ? [] : [`$ ${check}`])].join("\n\n");
+    const detail = [
+      text,
+      ...(place.cwd === session.cwd ? [] : [place.cwd]),
+      ...(check === "" ? [] : [`$ ${check}`]),
+      ...(output === "" ? [] : [`${RUN_KEY} → ${output}`]),
+      ...(share.length === 0 ? [] : [`share: ${share.join(", ")}`]),
+    ].join("\n\n");
     const leadDecides = pool.decider !== "user" && flow.main === session.source && isPlainCheck(check);
-    const remembers = pool.background && check !== "" && !leadDecides && !this.options.isKnownCheck(place.cwd, check);
+    const allowed = modeOf({ check, output }) === "run" ? RUN_KEY : check;
+    const remembers = pool.background && allowed !== "" && !(check !== "" && leadDecides) && !this.options.isKnownCheck(place.cwd, allowed);
     if (pool.ask || remembers) {
       await this.ask(session, { title: `→ ${takers.join(" / ")} (${pool.name})`, detail, remembers }, signal);
     }
     if (remembers) {
-      this.options.rememberCheck(place.cwd, check);
+      this.options.rememberCheck(place.cwd, allowed);
     }
     if (target !== null && !this.options.sessions().some(({ id }) => id === target.id)) {
       throw new RouterError("The chosen session was closed in the meantime. Send the task again.");
@@ -311,6 +348,8 @@ export class Router {
       text: detail,
       brief: text,
       check,
+      output,
+      share,
       notes: "",
       state: "queued",
       failure: null,
@@ -383,6 +422,8 @@ export class Router {
       place: task.place,
       notes: task.notes,
       judges: false,
+      output: task.output,
+      share: task.share,
     };
     const onPlace = (place: string) => {
       const current = this.find(task.id);
@@ -523,7 +564,7 @@ export class Router {
   private poolOf(task: RouterTask): Pool | undefined {
     const routing = this.options.routing();
     const flow = activeFlow(routing) === null ? undefined : routing.flows.find(({ id }) => id === task.flow);
-    return flow?.pools.find(({ id }) => id === task.pool);
+    return flow === undefined ? undefined : routesOf(flow).find(({ id }) => id === task.pool);
   }
 
   private isForUser(task: RouterTask): boolean {
