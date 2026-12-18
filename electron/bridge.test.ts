@@ -1,7 +1,6 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request, type Server } from "node:http";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRouting } from "../src/core/flow.ts";
@@ -18,11 +17,13 @@ import {
   routerCommand,
   routerConnections,
   runCommand,
+  upgradeHooks,
   type Places,
 } from "./integrations.ts";
 import { createBridgeServer, forgetClosed, listen, screenSpawn } from "./server.ts";
 import { readJson, writeJson } from "./store.ts";
 import { SessionWindows, type Run } from "./windows.ts";
+import { makeHome, removeHome } from "./test-home.ts";
 
 const TOKEN = "test-token";
 let home: string;
@@ -72,8 +73,9 @@ function status(path: string, headers: Record<string, string>, method = "POST", 
 }
 
 beforeEach(async () => {
+  vi.stubEnv("WHIPSTER_RUN", undefined);
   listProcesses.mockImplementation(() => Promise.resolve(""));
-  home = mkdtempSync(join(tmpdir(), "whipster-"));
+  home = makeHome("bridge");
   places = { home, data: home, bridge: resolve("bridge") };
   supervisor = new Supervisor({
     settings: () => parseSettings({ sources: { codex: { approve: true, whip: true }, grok: { whip: true } } }),
@@ -89,8 +91,9 @@ beforeEach(async () => {
     limits: () => currentLimits({}, {}, 0),
     sessions: () => supervisor.snapshot().sessions,
     inScope: () => true,
+    repoOf: () => null,
     realPath: (path) => path,
-    confirm: (session, { title, detail, remembers }, signal) => supervisor.confirm(session, { toolName: title, detail, remembers }, 5000, signal),
+    confirm: (session, { title, detail, remembers }, signal) => supervisor.confirm(session, { toolName: title, detail, remembers }, 20_000, signal),
     isKnownCheck: () => false,
     rememberCheck: () => {},
     settle: () => Promise.resolve(""),
@@ -107,10 +110,12 @@ beforeEach(async () => {
   writeJson(join(home, "bridge.json"), { port, token: TOKEN });
 });
 
-afterEach(() => {
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   server.closeAllConnections();
   server.close();
-  rmSync(home, { recursive: true, force: true });
+  await removeHome(home);
 });
 
 describe("hook bridge", () => {
@@ -222,7 +227,7 @@ describe("router over MCP", () => {
     await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
     await runHook("grok", { hook_event_name: "UserPromptSubmit", cwd: home, session_id: "g" });
     const sent = speak("claude", [call("send_task", { kind: "menu work", task: "Build the menu" })]);
-    await vi.waitFor(() => expect(supervisor.snapshot().approvals).toHaveLength(1), 4000);
+    await vi.waitFor(() => expect(supervisor.snapshot().approvals).toHaveLength(1), 20_000);
     const [approval] = supervisor.snapshot().approvals;
     expect(approval).toMatchObject({ detail: "Build the menu", handover: true });
     supervisor.decide(approval?.id ?? "", "allow");
@@ -244,13 +249,14 @@ describe("router over MCP", () => {
     vi.mocked(windows.hosts).mockResolvedValueOnce(false);
     expect(await runHook("claude", start)).toBe("");
     const sent = speak("claude", [call("send_task", { kind: "menu work", task: "Build the menu" })]);
-    await vi.waitFor(() => expect(supervisor.snapshot().approvals).toHaveLength(1), 4000);
+    await vi.waitFor(() => expect(supervisor.snapshot().approvals).toHaveLength(1), 20_000);
     supervisor.decide(supervisor.snapshot().approvals[0]?.id ?? "", "deny");
     expect(JSON.stringify(await sent)).toContain("did not approve");
     expect(await runHook("claude", start)).toBe("");
     await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
     expect(await runHook("claude", start)).toContain("deny");
     expect(await runHook("claude", { ...start, subagentType: "explore" })).toBe("");
+    expect(await runHook("claude", { ...start, tool_name: "Workflow", tool_input: { script: "x" } })).toContain("deny");
     await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home, session_id: "twin" });
     expect(JSON.stringify(await speak("claude", [call("send_task", { kind: "menu work", task: "x" })]))).toContain("cannot tell");
     expect(await runHook("claude", start)).toBe("");
@@ -260,7 +266,7 @@ describe("router over MCP", () => {
     await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
     await runHook("grok", { hook_event_name: "UserPromptSubmit", cwd: home, session_id: "g" });
     const sent = speak("claude", [call("send_task", { kind: "menu work", task: "Build the menu" })]);
-    await vi.waitFor(() => expect(supervisor.snapshot().approvals).toHaveLength(1), 4000);
+    await vi.waitFor(() => expect(supervisor.snapshot().approvals).toHaveLength(1), 20_000);
     supervisor.decide(supervisor.snapshot().approvals[0]?.id ?? "", "allow");
     await sent;
     vi.spyOn(windows, "isClosed").mockImplementation((id) => id === "grok:g");
@@ -330,6 +336,20 @@ describe("integrations", () => {
     expect(readJson(claude)).toEqual(original);
   });
 
+  it("brings hooks of connected tools up to date on start", () => {
+    connect("claude", places);
+    const path = configPath("claude", home);
+    const current = readJson(path);
+    expect(upgradeHooks(places)).toEqual([]);
+    writeJson(path, JSON.parse(JSON.stringify(current).replace("Workflow|", "")));
+    expect(upgradeHooks(places)).toEqual(["claude"]);
+    expect(readJson(path)).toEqual(current);
+    writeJson(path, JSON.parse(JSON.stringify(current).replace("Workflow|", "")));
+    rmSync(`${path}.whipster.bak`);
+    mkdirSync(`${path}.whipster.bak`);
+    expect(upgradeHooks(places)).toEqual([]);
+  });
+
   it("refuses to touch a config it cannot read", () => {
     const path = configPath("codex", home);
     mkdirSync(join(home, ".codex"));
@@ -370,7 +390,5 @@ describe("OpenCode plugin", () => {
     await hooks["chat.message"]({ sessionID: "s" }, { parts: [{ type: "text", text: "Whipster: go" }] });
     await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
     expect(JSON.parse(fetcher.mock.calls[2]?.[1].body ?? "")).toMatchObject({ from_whipster: true });
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
   });
 });

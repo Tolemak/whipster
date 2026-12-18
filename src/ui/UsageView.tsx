@@ -12,7 +12,7 @@ interface Props {
   readonly lang: Lang;
 }
 
-const PERIODS = [1, 7, 30] as const;
+const PERIODS = [1, 7, 30, 0] as const;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MINUTE_MS = 60_000;
 const REFRESH_MS = 5 * MINUTE_MS;
@@ -35,6 +35,15 @@ function readingNow(value: number) {
 function lastDays(count: number): readonly string[] {
   const noon = new Date().setHours(12, 0, 0, 0);
   return Array.from({ length: count }, (_, index) => dayOf(noon - (count - 1 - index) * DAY_MS));
+}
+
+function spanOf(rows: readonly UsageRow[]): number {
+  const [first] = rows.map(({ day }) => day).toSorted();
+  if (first === undefined) {
+    return 1;
+  }
+  const noon = new Date().setHours(12, 0, 0, 0);
+  return Math.max(1, Math.round((noon - new Date(`${first}T12:00:00`).getTime()) / DAY_MS) + 1);
 }
 
 function timeLeft(resetsAt: number, now: number): string {
@@ -195,7 +204,7 @@ export function UsageView({ state, text, lang }: Props) {
   const money = new Intl.NumberFormat(lang, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
   const format = (value: number) => (measure === "cost" ? money : compact).format(value);
   const all = report?.rows ?? [];
-  const days = lastDays(period);
+  const days = lastDays(period === 0 ? spanOf(all) : period);
   const rows = all.filter((row) => days.includes(row.day) && (client === null || row.client === client));
   const totals = totalsOf(rows);
   const models = Array.from(new Set(rows.map(({ model }) => model)), (model) => {

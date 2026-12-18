@@ -1,8 +1,8 @@
 .sessions {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
-  gap: 5.5rem 1.25rem;
-  margin: 0;
+  gap: 8.5rem 1.25rem;
+  margin: 2.5rem 0 0;
   padding: 0;
   list-style: none;
 }

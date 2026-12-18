@@ -225,6 +225,101 @@ export function mergeRows(saved: readonly UsageRow[], fresh: readonly UsageRow[]
   return [...merged.values()];
 }
 
+export interface Ledger {
+  readonly entries: readonly UsageEntry[];
+  readonly rows: readonly UsageRow[];
+  readonly legacy: readonly UsageRow[];
+}
+
+function parseEntries(value: unknown): readonly UsageEntry[] {
+  return asArray(value)
+    .map(asObject)
+    .flatMap((raw) => {
+      const client = CLIENTS.find((name) => name === raw.client);
+      const id = asString(raw.id);
+      const at = raw.at;
+      if (client === undefined || id === "" || typeof at !== "number") {
+        return [];
+      }
+      const tokens = { input: count(raw.input), output: count(raw.output), cacheRead: count(raw.cacheRead), cacheWrite: count(raw.cacheWrite), cacheLong: count(raw.cacheLong) };
+      return [{ id, client, model: asString(raw.model), at, ...tokens }];
+    });
+}
+
+export function parseLedger(value: unknown): Ledger {
+  const raw = asObject(value);
+  if (!Array.isArray(raw.entries)) {
+    return { entries: [], rows: [], legacy: parseRows(raw.rows) };
+  }
+  return { entries: parseEntries(raw.entries), rows: parseRows(raw.rows), legacy: parseRows(raw.legacy) };
+}
+
+function addRows(...groups: readonly (readonly UsageRow[])[]): readonly UsageRow[] {
+  const added = new Map<string, UsageRow>();
+  for (const row of groups.flat()) {
+    const key = `${row.day}|${row.client}|${row.model}`;
+    const known = added.get(key);
+    added.set(
+      key,
+      known === undefined
+        ? row
+        : {
+            ...known,
+            requests: known.requests + row.requests,
+            cost: known.cost === null && row.cost === null ? null : (known.cost ?? 0) + (row.cost ?? 0),
+            input: known.input + row.input,
+            output: known.output + row.output,
+            cacheRead: known.cacheRead + row.cacheRead,
+            cacheWrite: known.cacheWrite + row.cacheWrite,
+            cacheLong: known.cacheLong + row.cacheLong,
+          },
+    );
+  }
+  return [...added.values()];
+}
+
+export function recordUsage(ledger: Ledger, fresh: Iterable<UsageEntry>, prices: Prices, since: number): Ledger {
+  const known = new Map(ledger.entries.map((entry) => [entry.id, entry]));
+  for (const entry of fresh) {
+    const seen = known.get(entry.id);
+    if (entry.at >= since && (seen === undefined || entry.output > seen.output)) {
+      known.set(entry.id, entry);
+    }
+  }
+  const all = [...known.values()];
+  if (Object.keys(prices).length === 0) {
+    return { ...ledger, entries: all };
+  }
+  const old = all.filter(({ at }) => at < since);
+  return { entries: all.filter(({ at }) => at >= since), rows: addRows(ledger.rows, summarize(old, prices, 0)), legacy: ledger.legacy };
+}
+
+const FOREIGN_APPS: Readonly<Record<string, Client>> = { claude: "claude", codex: "codex", grok: "grok", grokbuild: "grok", opencode: "opencode" };
+
+export function foreignRows(groups: unknown, prices: Prices): readonly UsageRow[] {
+  const rows = asArray(groups)
+    .map(asObject)
+    .flatMap((raw): UsageRow[] => {
+      const client = FOREIGN_APPS[asString(raw.app)];
+      const day = asString(raw.day);
+      if (client === undefined || !/^\d{4}-\d{2}-\d{2}$/u.test(day)) {
+        return [];
+      }
+      const cacheRead = count(raw.cacheRead);
+      const cacheWrite = count(raw.cacheWrite);
+      const input = raw.cacheInside === 1 ? Math.max(0, count(raw.input) - cacheRead - cacheWrite) : count(raw.input);
+      const tokens = { input, output: count(raw.output), cacheRead, cacheWrite, cacheLong: 0 };
+      const model = asString(raw.model);
+      const paid = typeof raw.cost === "number" && raw.cost > 0 ? raw.cost : null;
+      return [{ day, client, model, requests: count(raw.requests), cost: costOf(tokens, model, prices) ?? paid, ...tokens }];
+    });
+  return addRows(rows);
+}
+
+export function reportOf(ledger: Ledger, prices: Prices, foreign: readonly UsageRow[] = []): readonly UsageRow[] {
+  return mergeRows([...ledger.legacy, ...foreign], addRows(ledger.rows, summarize(ledger.entries, prices, 0)));
+}
+
 export interface Totals {
   readonly cost: number;
   readonly requests: number;

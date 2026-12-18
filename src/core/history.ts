@@ -4,6 +4,9 @@ import { SOURCES, type Source } from "./types.ts";
 export const FAILURES = ["agent", "check", "limit", "timeout", "setup", "user", "closed", "restart", "nobody"] as const;
 export type Failure = (typeof FAILURES)[number];
 
+export const STOP_REASONS = ["max-turns", "permission", "limit", "timeout"] as const;
+export type StopReason = (typeof STOP_REASONS)[number];
+
 export const ANSWERS = ["allow", "deny", "expired"] as const;
 export type Answer = (typeof ANSWERS)[number];
 

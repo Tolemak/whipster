@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { parseRouting, suggestFlow, type Routing } from "./flow.ts";
+import { describeTiers, parseRouting, pickChoice, suggestFlow, type Routing } from "./flow.ts";
 import { currentLimits, typedReading, type Reading } from "./limits.ts";
 import type { Answer } from "./history.ts";
 import { Router, type Request, type RouterOptions } from "./router.ts";
@@ -18,7 +18,7 @@ const using = (extra: object = {}, rest: object = {}) =>
   parseRouting({ flows: [{ id: "f", name: "Team", main: "claude-desktop", pools: [pool(extra)] }], active: "f", ...rest });
 const left = (remaining: number): Reading => typedReading(remaining, Date.now());
 const confirm = vi.fn<(session: Session, request: Request) => Promise<Answer>>();
-const ended = (report: string, failure: JobResult["failure"] = null): JobResult => ({ failure, report, tokens: null, place: "" });
+const ended = (report: string, failure: JobResult["failure"] = null): JobResult => ({ failure, stopReason: null, report, tokens: null, place: "" });
 const stop = vi.fn<() => void>();
 const launch = vi.fn<RouterOptions["launch"]>();
 let routing: Routing;
@@ -35,6 +35,7 @@ const options = (): RouterOptions => ({
   sessions: () => sessions,
   inScope: ({ cwd }) => cwd !== "C:/secret",
   realPath: (path) => (path.endsWith("/link") ? "C:/private" : path.endsWith("/gone") ? null : path),
+  repoOf: (folder) => (folder.startsWith("D:/trees/") ? `${FOLDER}${folder.endsWith("other") ? "/../other" : ""}` : null),
   confirm,
   onChange: vi.fn<() => void>(),
   canLaunch: (client) => client !== "opencode",
@@ -151,9 +152,44 @@ describe("parseRouting", () => {
         id: "a",
         name: "Flow",
         main: "claude-desktop",
-        pools: [{ id: "1", name: "big refactor", providers: ["grok", "codex"], pick: "limit", decider: "lead", ask: true, background: false, shared: false }],
+        pools: [{ id: "1", name: "big refactor", providers: ["grok", "codex"], pick: "limit", decider: "lead", ask: true, background: false, shared: false, models: {} }],
       },
     ]);
+  });
+
+  it("keeps a model and effort per agent and difficulty, and drops what it cannot use", () => {
+    const [flow] = parseRouting({
+      flows: [
+        {
+          id: "a",
+          pools: [
+            {
+              id: "1",
+              name: "code",
+              providers: ["codex", "claude-other"],
+              models: {
+                codex: { light: { model: "gpt-mini", effort: "low" }, hard: { model: "gpt big; rm", effort: "max" }, standard: "x" },
+                "claude-other": { hard: { model: "claude-opus-5-5[1m]", effort: "xhigh" } },
+                grok: { light: { model: "grok" } },
+              },
+            },
+          ],
+        },
+      ],
+    }).flows;
+    const [code] = flow?.pools ?? [];
+    expect(code?.models).toEqual({
+      codex: { light: { model: "gpt-mini", effort: "low" } },
+      "claude-other": { hard: { model: "claude-opus-5-5[1m]", effort: "xhigh" } },
+    });
+    if (code === undefined) {
+      throw new Error("no pool");
+    }
+    expect(pickChoice(code, "codex", "light")).toEqual({ model: "gpt-mini", effort: "low" });
+    expect(pickChoice(code, "codex", null)).toEqual({ model: "", effort: null });
+    expect(pickChoice(code, "codex", "hard")).toEqual({ model: "", effort: "high" });
+    expect(describeTiers(code, "claude-other")).toBe("claude-opus-5-5[1m] xhigh when hard");
+    expect(describeTiers(code, "grok")).toBe("");
   });
 
   it("turns a flow made of linked blocks into pools", () => {
@@ -204,6 +240,35 @@ describe("Router", () => {
     expect(router.onStop(codex, "All 12 tests pass.", false)).toBeNull();
     expect(router.onStop(lead, "", false)).toContain("All 12 tests pass.");
     expect(router.onStop(lead, "", false)).toBeNull();
+  });
+
+  it("keeps a task open while its agent asks the user, and says so to the sender", async () => {
+    await send(lead);
+    router.onStop(codex, "", false);
+    expect(router.onStop(codex, "Which cart do you mean?", true)).toBeNull();
+    expect(router.snapshot()[0]).toMatchObject({ state: "working", result: "" });
+    expect((await router.call(lead, "wait_for_result", { id: "1" })).text).toContain("waits for the user in the codex session");
+    router.renew(codex.id);
+    expect((await router.call(lead, "wait_for_result", { id: "1" })).text).toContain("is in progress at codex");
+    router.onStop(codex, "Tested the small cart.", false);
+    expect(router.snapshot()[0]).toMatchObject({ state: "done", result: "Tested the small cart." });
+  });
+
+  it("keeps the task open when the agent stops with a form awaiting the user's choice", async () => {
+    await send(lead);
+    await router.call(codex, "wait_for_task", {});
+    router.onStop({ ...codex, state: "waiting" }, "Select the cart to test.", true);
+    expect(router.snapshot()[0]).toMatchObject({ state: "working", result: "" });
+    expect((await router.call(lead, "wait_for_result", { id: "1" })).text).toContain("waits for the user in the codex session");
+  });
+
+  it("delivers the final report when a plan mode agent stops after wait_for_task without calling finish_task", async () => {
+    await send(lead);
+    expect((await router.call(codex, "wait_for_task", {})).text).toContain("Test the cart");
+    const result = router.call(lead, "wait_for_result", { id: "1" });
+    expect(router.onStop(codex, "All 12 cart tests pass.", true)).toBeNull();
+    expect(router.snapshot()[0]).toMatchObject({ state: "done", result: "All 12 cart tests pass." });
+    expect((await result).text).toContain("All 12 cart tests pass.");
   });
 
   it("lets agents wait for tasks and reports", async () => {
@@ -269,7 +334,7 @@ describe("Router", () => {
   });
 
   it("limits how deep and how many tasks may be open", async () => {
-    await Promise.all(Array.from({ length: 5 }, () => send(lead)));
+    await Promise.all(Array.from({ length: 8 }, () => send(lead)));
     expect((await send(lead)).text).toContain("Too many");
   });
 
@@ -282,6 +347,28 @@ describe("Router", () => {
     expect((await send(lead, { to: "opencode" })).text).toContain("Nobody");
     expect((await send(person("opencode"))).text).toContain("not part");
     expect((await send(person("claude-desktop", "C:/secret"))).text).toContain("not part");
+  });
+
+  it("does not guess between sessions in sibling folders", async () => {
+    const [cart, menu] = [person("codex", `${FOLDER}/cart`, "codex:cart"), person("codex", `${FOLDER}/menu`, "codex:menu")];
+    sessions = [lead, cart, menu];
+    expect((await router.call(lead, "list_agents", {})).text).toContain("several folders, set folder to one of them: C:/work/shop/cart, C:/work/shop/menu");
+    const { text, error } = await send(lead);
+    expect(error).toBe(true);
+    expect(text).toContain("C:/work/shop/cart, C:/work/shop/menu");
+    expect(router.snapshot()).toEqual([]);
+    expect(router.screen(lead)).not.toBeNull();
+    await send(lead, { folder: menu.cwd });
+    expect(router.snapshot()[0]?.to).toBe(menu.id);
+    await send(lead);
+    expect(router.snapshot()[1]?.to).toBe(cart.id);
+  });
+
+  it("takes the session in the nearest folder around the sender", async () => {
+    const inner = person("claude-desktop", `${FOLDER}/cart/src`);
+    sessions = [inner, person("codex", "C:/work", "codex:far"), person("codex", `${FOLDER}/cart`, "codex:near"), person("codex", `${inner.cwd}/ui`, "codex:below")];
+    await send(inner);
+    expect(router.snapshot()[0]?.to).toBe("codex:near");
   });
 
   it("refuses bad calls and works only with a flow turned on", async () => {
@@ -340,14 +427,92 @@ describe("background work", () => {
     expect(refused.every(({ text }) => text.includes("inside C:/work/shop"))).toBe(true);
   });
 
+  it("works in a Git worktree of a repository inside the session folder", async () => {
+    routing = using({ background: true });
+    expect((await send(lead, { folder: "D:/trees/shop-fix" })).error).toBe(false);
+    expect(launch.mock.calls[0]?.[0]).toMatchObject({ cwd: "D:/trees/shop-fix" });
+    expect((await send(lead, { folder: "D:/trees/other" })).text).toContain("or of a Git worktree");
+    expect((await send(lead, { folder: "D:/elsewhere" })).error).toBe(true);
+  });
+
   it("reaches every project of the folder the session was opened in after it moved to one of them", async () => {
     const moved = { ...lead, cwd: `${FOLDER}/cart`, root: FOLDER };
     sessions = [moved];
     expect((await send(moved, { folder: `${FOLDER}/menu` })).error).toBe(false);
     expect(launch.mock.calls[0]?.[0]).toMatchObject({ cwd: `${FOLDER}/menu` });
     const refused = await send(moved, { folder: "C:/work" });
-    expect(refused.text).toContain("inside C:/work/shop.");
+    expect(refused.text).toContain("inside C:/work/shop,");
     expect((await send({ ...lead, cwd: `${FOLDER}/cart` }, { folder: `${FOLDER}/menu` })).error).toBe(true);
+  });
+
+  it("starts the agent with the model and effort set for the difficulty", async () => {
+    routing = using({
+      background: true,
+      providers: ["codex"],
+      models: { codex: { light: { model: "gpt-mini", effort: "low" }, hard: { model: "gpt-big", effort: "xhigh" } } },
+    });
+    expect((await router.call(lead, "list_agents", {})).text).toContain("gpt-mini low when light, gpt-big xhigh when hard");
+    await send(lead, { difficulty: "light", folder: `${FOLDER}/a` });
+    expect(launch.mock.calls[0]?.[0]).toMatchObject({ model: "gpt-mini", effort: "low" });
+    expect((await send(lead, { difficulty: "hard" })).text).toContain("Say in reason");
+    expect((await send(lead, { difficulty: "huge" })).text).toContain("light, standard or hard");
+    await send(lead, { difficulty: "hard", reason: "a deep refactor", check: "npm test", folder: `${FOLDER}/b` });
+    expect(router.snapshot()[1]?.text).toBe(`Test the cart\n\n${FOLDER}/b\n\n$ npm test\n\ngpt-big xhigh (a deep refactor)`);
+    expect(launch.mock.calls[1]?.[0]).toMatchObject({ model: "gpt-big", effort: "xhigh" });
+    await send(lead, { folder: `${FOLDER}/c` });
+    expect(launch.mock.calls[2]?.[0]).not.toHaveProperty("model");
+    expect(launch.mock.calls[2]?.[0]).not.toHaveProperty("effort");
+  });
+
+  it("keeps the reason of a hard task when the taker has no model or effort", async () => {
+    routing = using();
+    sessions = [lead, codex];
+    await send(lead, { difficulty: "hard", reason: "a deep refactor" });
+    expect(router.snapshot()[0]?.text).toBe("Test the cart\n\na deep refactor");
+  });
+
+  it("gives OpenCode a model but no effort", async () => {
+    routing = using({ background: true, providers: ["opencode"], models: { opencode: { standard: { model: "big", effort: "high" } } } });
+    const opencode = new Router({
+      routing: () => routing,
+      limits: () => currentLimits(readings, routing.typed, Date.now()),
+      sessions: () => sessions,
+      inScope: () => true,
+      realPath: (path) => path,
+      repoOf: () => null,
+      confirm,
+      onChange: vi.fn<() => void>(),
+      canLaunch: () => true,
+      launch,
+      waitMs: () => 30,
+      isKnownCheck: () => false,
+      rememberCheck: vi.fn<RouterOptions["rememberCheck"]>(),
+      settle: vi.fn<RouterOptions["settle"]>(),
+      now: Date.now,
+    });
+    await opencode.call(lead, "send_task", { kind: "tests", task: "Test the cart" });
+    expect(launch.mock.calls[0]?.[0]).toMatchObject({ client: "opencode", model: "big" });
+    expect(launch.mock.calls[0]?.[0]).not.toHaveProperty("effort");
+  });
+
+  it("starts nothing from the queue once Whipster stops", async () => {
+    routing = using({ background: true, providers: ["codex"] });
+    await send(lead);
+    await send(lead);
+    router.stopAll();
+    launch.mock.calls[0]?.[1](ended("stopped", "user"));
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the open task limit when approvals end together", async () => {
+    routing = using({ background: true, ask: true });
+    await Promise.all(Array.from({ length: 7 }, () => send(lead)));
+    const approvals: ((value: Answer) => void)[] = [];
+    confirm.mockImplementation(() => new Promise((resolve) => approvals.push(resolve)));
+    const both = [send(lead), send(lead)];
+    await Promise.resolve();
+    approvals.forEach((resolve) => resolve("allow"));
+    expect((await Promise.all(both)).map(({ error }) => error)).toEqual([false, true]);
   });
 
   it("gives one agent one task per folder, then picks the next and then makes the task wait", async () => {
@@ -378,6 +543,53 @@ describe("background work", () => {
     routing = using({ background: true, providers: ["opencode"] });
     expect((await router.call(lead, "list_agents", {})).text).toContain("not connected");
     expect((await send(lead)).error).toBe(true);
+  });
+
+  it("ends when the session that sent it closes, the waiting tasks first", async () => {
+    routing = using({ background: true, providers: ["codex"] });
+    await send(lead);
+    await send(lead);
+    const other = person("claude-desktop", FOLDER, "claude-desktop:2");
+    await send(other);
+    router.drop(lead.id);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(router.snapshot()).toMatchObject([
+      { state: "failed", failure: "closed", result: "The session that sent this task was closed." },
+      { state: "failed", failure: "closed" },
+      { state: "working", from: other.id },
+    ]);
+    expect(launch.mock.calls.map(([job]) => job.id)).toEqual(["1", "3"]);
+  });
+
+  it("starts nothing for a closed sender, neither from its queue nor after a late approval", async () => {
+    routing = using({ background: true, providers: ["codex"] });
+    const [first, second] = [`${FOLDER}/a`, `${FOLDER}/b`];
+    await send(lead, { folder: first });
+    await send(lead, { folder: first });
+    await send(lead, { folder: first });
+    routing = using({ background: true, providers: ["codex", "grok"] });
+    router.drop(lead.id);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(router.snapshot().map(({ failure }) => failure)).toEqual(["closed", "closed", "closed"]);
+    routing = using({ background: true, ask: true });
+    confirm.mockImplementationOnce(() => {
+      sessions = [];
+      router.drop(lead.id);
+      return Promise.resolve("allow");
+    });
+    const { text, error } = await send(lead, { folder: second, check: "make it" });
+    expect([error, text]).toEqual([true, "The session that sent this task was closed in the meantime."]);
+    expect(router.snapshot()).toHaveLength(3);
+  });
+
+  it("lets an open session finish what it started when the sender closes, but takes back what waits", async () => {
+    routing = using({ providers: ["codex"] });
+    sessions = [lead, codex];
+    await send(lead);
+    await send(lead);
+    router.onStop(codex, "", false);
+    router.drop(lead.id);
+    expect(router.snapshot().map(({ state }) => state)).toEqual(["working", "failed"]);
   });
 
   it("stops a task and keeps what it had done", async () => {

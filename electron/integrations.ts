@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { addHooks, hasHooks, HOOK_FILE, removeHooks } from "../src/core/connect.ts";
+import { addHooks, hasHooks, HOOK_FILE, removeHooks, type HookClient } from "../src/core/connect.ts";
 import { asObject } from "../src/core/json.ts";
 import { CLIENTS, type Client } from "../src/core/types.ts";
 import { backup, readJson, writeJson } from "./store.ts";
@@ -47,6 +47,25 @@ export function connect(client: Client, places: Places): void {
   const next = addHooks(readJson(path), client, refreshHook(places));
   backup(path);
   writeJson(path, next);
+}
+
+export function upgradeHooks(places: Places): readonly Client[] {
+  const hooked = CLIENTS.filter((client): client is HookClient => client !== "opencode" && isConnected(client, places.home));
+  return hooked.filter((client) => {
+    const path = configPath(client, places.home);
+    try {
+      const current = readJson(path);
+      const next = addHooks(current, client, join(places.data, HOOK_FILE));
+      if (JSON.stringify(next) === JSON.stringify(current)) {
+        return false;
+      }
+      backup(path);
+      writeJson(path, next);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 }
 
 export function disconnect(client: Client, places: Places): void {

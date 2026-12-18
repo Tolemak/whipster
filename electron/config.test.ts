@@ -1,10 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SOURCES } from "../src/core/types.ts";
 import { ConfigFile } from "./config.ts";
 import { readJson } from "./store.ts";
+import { makeHome, removeHome } from "./test-home.ts";
 
 let home: string;
 const open = () => new ConfigFile(home, "bridge");
@@ -12,11 +12,11 @@ const write = (value: unknown) =>
   writeFileSync(join(home, "config.json"), typeof value === "string" ? value : JSON.stringify(value));
 
 beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), "whipster-config-"));
+  home = makeHome("config");
 });
 
-afterEach(() => {
-  rmSync(home, { recursive: true, force: true });
+afterEach(async () => {
+  await removeHome(home);
 });
 
 describe("config.json", () => {

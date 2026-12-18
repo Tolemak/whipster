@@ -1,17 +1,29 @@
 import type { Effects } from "./effects.ts";
 import type { Roamer } from "./roamer.ts";
-import { BODY, FIERCE_BODY, PALETTE, pixels } from "./sprite.ts";
+import { BODY, FACE_ROWS, FIERCE_BODY, HEART, HIP_BODY, layers, LEG_HEIGHT, PALETTE, pixels, SHOULDER, type Pixel } from "./sprite.ts";
 
 const SCALE = 4;
 const SPRITE_CENTER = 7;
-const LEG_HEIGHT = 3;
 const TOP = -BODY.length - LEG_HEIGHT;
-const UWU = pixels(BODY, TOP);
-const FIERCE = pixels(FIERCE_BODY, TOP);
+const WALK = layers(BODY, TOP);
+const HIP = layers(HIP_BODY, TOP);
+const FIERCE = layers(FIERCE_BODY, TOP);
+const WINK = pixels(FACE_ROWS.wink, TOP + FACE_ROWS.top);
+const LOVE = pixels(HEART, TOP + 2);
+const WINK_EVERY_S = 4;
+const WINK_LASTS_S = 0.5;
+const NECK_Y = TOP + FACE_ROWS.top + FACE_ROWS.open.length;
 const HAIR = PALETTE.h ?? "";
 const HAIR_SHADE = PALETTE.H ?? "";
 const SKIN = PALETTE.s ?? "";
-const TROUSERS = PALETTE.j ?? "";
+const STOCKING = PALETTE.K ?? "";
+const SHOE = PALETTE.w ?? "";
+const RIBBON = PALETTE.G ?? "";
+const STOCKING_SHADE = PALETTE.G ?? "";
+const WHIP_GRIP = PALETTE.B ?? "";
+const WHIP_CORD = PALETTE.c ?? "";
+const SHOULDER_X = SHOULDER.x - SPRITE_CENTER;
+const SHOULDER_Y = TOP + SHOULDER.y;
 
 function drawLegs(context: CanvasRenderingContext2D, roamer: Roamer): void {
   const airborne = roamer.mode !== "ground";
@@ -19,57 +31,106 @@ function drawLegs(context: CanvasRenderingContext2D, roamer: Roamer): void {
     const swing = roamer.moving ? Math.sin(roamer.stride) * side * 2 : 0;
     const spread = airborne ? side * 1.5 : swing;
     const lift = roamer.moving ? Math.max(0, Math.cos(roamer.stride) * side) : 0;
-    const left = side * 2.5 - 1.5;
-    context.fillStyle = TROUSERS;
-    context.fillRect(left + spread * 0.5, -LEG_HEIGHT - lift, 3, 2.1);
-    context.fillStyle = HAIR_SHADE;
-    context.fillRect(left + spread, -1 - lift, 4, 1);
+    const left = side * 2 - 1;
+    const top = -LEG_HEIGHT - lift;
+    context.fillStyle = SKIN;
+    context.fillRect(left + spread * 0.3, top, 2, 2.1);
+    context.fillStyle = RIBBON;
+    context.fillRect(left + spread * 0.45, top + 2, 2, 1.1);
+    context.fillStyle = STOCKING;
+    context.fillRect(left + spread * 0.7, top + 3, 2, LEG_HEIGHT - 3.9);
+    context.fillStyle = STOCKING_SHADE;
+    context.fillRect(left + spread * 0.7 + (side > 0 ? 1.4 : 0), top + 3, 0.6, LEG_HEIGHT - 3.9);
+    context.fillStyle = SHOE;
+    context.fillRect(left + spread, -1 - lift, 3, 1);
   }
 }
 
 function drawTail(context: CanvasRenderingContext2D, roamer: Roamer, time: number): void {
   const wag = Math.sin(time * (roamer.moving ? 11 : 4));
   for (let joint = 0; joint < 9; joint += 1) {
-    const x = -5 - joint * 0.75;
-    const y = -5 - joint * joint * 0.11 + wag * joint * 0.22;
+    const x = -4 - joint * 0.75;
+    const y = -LEG_HEIGHT - 3 - joint * joint * 0.11 + wag * joint * 0.22;
     context.fillStyle = joint > 6 ? HAIR_SHADE : HAIR;
     context.fillRect(x, y, 1.8, 1.8);
   }
 }
 
-function drawFigure(context: CanvasRenderingContext2D, roamer: Roamer, time: number): void {
-  const breath = roamer.moving ? Math.abs(Math.sin(roamer.stride)) * 0.6 : Math.sin(time * 3) * 0.2;
-  const lean = roamer.moving ? 0.06 : 0;
+function tilt(roamer: Roamer): number {
+  if (roamer.strikeTime !== null) {
+    return 0.12;
+  }
+  return roamer.moving ? 0.06 : 0;
+}
+
+function breathOf(roamer: Roamer, time: number): number {
+  return roamer.moving ? Math.abs(Math.sin(roamer.stride)) * 0.6 : Math.sin(time * 3) * 0.2;
+}
+
+function scaleOf(roamer: Roamer): { readonly x: number; readonly y: number } {
+  return { x: roamer.facing * SCALE * (1 + roamer.squash * 0.25), y: SCALE * (1 - roamer.squash * 0.25) };
+}
+
+function fill(context: CanvasRenderingContext2D, cells: readonly Pixel[], dx: (pixel: Pixel) => number, dy: (pixel: Pixel) => number): void {
+  for (const pixel of cells) {
+    context.fillStyle = pixel.color;
+    context.fillRect(pixel.x + dx(pixel), pixel.y + dy(pixel), 1.25, 1.25);
+  }
+}
+
+function drawBody(context: CanvasRenderingContext2D, roamer: Roamer, time: number): void {
   const striking = roamer.strikeTime !== null;
+  const resting = !striking && !roamer.moving && roamer.mode === "ground";
+  const body = striking ? FIERCE : resting ? HIP : WALK;
+  const flight = roamer.mode === "air" ? -0.6 : 0;
+  const flow = roamer.moving ? -0.7 - Math.sin(roamer.stride * 2) * 0.3 : Math.sin(time * 2) * 0.15;
+  const flutter = roamer.moving ? Math.sin(roamer.stride) * 0.5 : 0;
+  const reach = (y: number) => (y - NECK_Y + 1) / 7;
+  const none = () => 0;
+  fill(context, body.still, none, none);
+  fill(context, body.hair, ({ y }) => flow * reach(y), ({ y }) => flight * reach(y));
+  fill(context, body.hem, ({ y }) => flutter * (y === TOP + BODY.length - 1 ? 1 : 0.5), () => flight * 0.5);
+  const phase = (time % WINK_EVERY_S) - (WINK_EVERY_S - WINK_LASTS_S);
+  if (!striking && phase > 0) {
+    fill(context, WINK, none, none);
+    fill(context, LOVE, () => -3 - phase * 2, () => -phase * 6);
+  }
+}
+
+function drawFigure(context: CanvasRenderingContext2D, roamer: Roamer, time: number): void {
+  const breath = breathOf(roamer, time);
+  const scale = scaleOf(roamer);
   context.save();
   context.translate(roamer.x, roamer.y);
-  context.scale(roamer.facing * SCALE * (1 + roamer.squash * 0.25), SCALE * (1 - roamer.squash * 0.25));
+  context.scale(scale.x, scale.y);
   drawTail(context, roamer, time);
   drawLegs(context, roamer);
-  context.rotate(striking ? 0.12 : lean);
+  context.rotate(tilt(roamer));
   context.translate(-SPRITE_CENTER, -breath);
-  for (const { x, y, color } of striking ? FIERCE : UWU) {
-    context.fillStyle = color;
-    context.fillRect(x, y, 1.25, 1.25);
-  }
+  drawBody(context, roamer, time);
   context.restore();
 }
 
-function drawWhip(context: CanvasRenderingContext2D, roamer: Roamer): void {
-  const { hand, rope, x, y, facing } = roamer;
+function drawWhip(context: CanvasRenderingContext2D, roamer: Roamer, time: number): void {
+  const { hand, rope, x, y } = roamer;
+  const angle = tilt(roamer);
+  const scale = scaleOf(roamer);
+  const lifted = SHOULDER_Y - breathOf(roamer, time);
+  const shoulderX = SHOULDER_X * Math.cos(angle) - lifted * Math.sin(angle);
+  const shoulderY = SHOULDER_X * Math.sin(angle) + lifted * Math.cos(angle);
   context.lineCap = "round";
   context.lineJoin = "round";
-  context.strokeStyle = PALETTE.d ?? "";
-  context.lineWidth = 8;
+  context.strokeStyle = SKIN;
+  context.lineWidth = 5;
   context.beginPath();
-  context.moveTo(x + facing * 16, y - 26);
+  context.moveTo(x + shoulderX * scale.x, y + shoulderY * scale.y);
   context.lineTo(hand.x, hand.y);
   context.stroke();
   context.fillStyle = SKIN;
-  context.fillRect(hand.x - 4, hand.y - 4, 8, 8);
+  context.fillRect(hand.x - 3, hand.y - 3, 6, 6);
   rope.slice(1).forEach((point, index) => {
     const from = rope[index] ?? point;
-    context.strokeStyle = index < 2 ? "#5b311a" : "#c98548";
+    context.strokeStyle = index < 2 ? WHIP_GRIP : WHIP_CORD;
     context.lineWidth = Math.max(1.5, 6 - index * 0.45);
     context.beginPath();
     context.moveTo(from.x, from.y);
@@ -113,6 +174,6 @@ export function draw(
     context.fill();
   }
   drawFigure(context, roamer, time);
-  drawWhip(context, roamer);
+  drawWhip(context, roamer, time);
   drawEffects(context, effects, width);
 }

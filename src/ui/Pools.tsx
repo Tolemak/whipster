@@ -1,5 +1,5 @@
 import { useState, type DragEvent } from "react";
-import { DECIDERS, PICKS, PRESETS, isUsable, ranked, type Decider, type Flow, type Pick, type Pool } from "../core/flow.ts";
+import { choiceOf, DECIDERS, DIFFICULTIES, EFFORTS, PICKS, PRESETS, isUsable, ranked, type Decider, type Difficulty, type Flow, type Pick, type Pool } from "../core/flow.ts";
 import { trustIn } from "../core/history.ts";
 import { clientOf, remainingOf } from "../core/limits.ts";
 import { CLIENTS, SOURCES, type AppState, type Source } from "../core/types.ts";
@@ -33,11 +33,24 @@ function place(providers: readonly Source[], source: Source, before: Source | nu
 }
 
 function emptyPool(name: string): Pool {
-  return { id: crypto.randomUUID(), name, providers: [], pick: "smart", ask: true, background: true, shared: false, decider: "lead" };
+  return { id: crypto.randomUUID(), name, providers: [], pick: "smart", ask: true, background: true, shared: false, decider: "lead", models: {} };
 }
 
 function deciderName(decider: Decider, text: Messages): string {
   return decider === "lead" || decider === "user" ? text.deciders[decider] : SOURCE_NAMES[decider];
+}
+
+const MODEL_HINTS: Readonly<Record<string, readonly string[]>> = {
+  claude: ["haiku", "sonnet", "opus"],
+};
+
+function withChoice(pool: Pool, source: Source, level: Difficulty, next: { model?: string; effort?: string }): Pool["models"] {
+  const tiers = pool.models[source] ?? {};
+  const choice = choiceOf({ ...tiers[level], ...next });
+  const { [level]: _old, ...others } = tiers;
+  const kept = choice === null ? others : { ...others, [level]: choice };
+  const { [source]: _tiers, ...rest } = pool.models;
+  return Object.keys(kept).length === 0 ? rest : { ...rest, [source]: kept };
 }
 
 function freeName(pools: readonly Pool[], base: string): string {
@@ -56,6 +69,8 @@ export function Pools({ flow, state, text, onChange, onConnect }: Props) {
 
   const change = (pool: Pool, next: Partial<Pool>) =>
     onChange({ ...flow, pools: flow.pools.map((item) => (item.id === pool.id ? { ...pool, ...next } : item)) });
+  const choose = (pool: Pool, source: Source, level: Difficulty, next: { model?: string; effort?: string }) =>
+    change(pool, { models: withChoice(pool, source, level, next) });
   const put = (pool: Pool, source: Source, before: Source | null) =>
     change(pool, { providers: place(pool.providers, source, before) });
   const rename = (pool: Pool, value: string) => {
@@ -234,9 +249,59 @@ export function Pools({ flow, state, text, onChange, onConnect }: Props) {
                 </select>
               </label>
             )}
+            {pool.background && pool.providers.length > 0 && (
+              <details className="models">
+                <summary>{text.models}</summary>
+                <p className="hint">{text.modelsHint}</p>
+                {pool.providers.map((source) => (
+                  <fieldset key={source}>
+                    <legend>{SOURCE_NAMES[source]}</legend>
+                    {DIFFICULTIES.map((level) => {
+                      const tier = pool.models[source]?.[level];
+                      const name = `${SOURCE_NAMES[source]}, ${text.difficulty[level]}`;
+                      return (
+                        <label key={level}>
+                          <span>{text.difficulty[level]}</span>
+                          <input
+                            key={tier?.model ?? ""}
+                            aria-label={`${text.model}: ${name}`}
+                            list={`models-${clientOf(source)}`}
+                            defaultValue={tier?.model ?? ""}
+                            placeholder={text.defaultModel}
+                            maxLength={80}
+                            onBlur={(event) => choose(pool, source, level, { model: event.target.value })}
+                          />
+                          {source !== "opencode" && (
+                            <select
+                              aria-label={`${text.effort}: ${name}`}
+                              value={tier?.effort ?? ""}
+                              onChange={(event) => choose(pool, source, level, { effort: event.target.value })}
+                            >
+                              <option value="">{text.defaultEffort}</option>
+                              {EFFORTS.map((effort) => (
+                                <option key={effort} value={effort}>
+                                  {effort}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </label>
+                      );
+                    })}
+                  </fieldset>
+                ))}
+              </details>
+            )}
           </article>
         );
       })}
+      {CLIENTS.map((client) => (
+        <datalist key={client} id={`models-${client}`}>
+          {(MODEL_HINTS[client] ?? []).map((model) => (
+            <option key={model} value={model} />
+          ))}
+        </datalist>
+      ))}
       <div className="toolbar">
         {PRESETS.filter((preset) => !flow.pools.some(({ name }) => name === preset)).map((preset) => (
           <button key={preset} type="button" className="add" onClick={() => onChange({ ...flow, pools: [...flow.pools, emptyPool(preset)] })}>

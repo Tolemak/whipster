@@ -1,0 +1,54 @@
+# Background commands
+
+[Polska wersja](runners.pl.md) · [Router and settings](router.md)
+
+Without `check` or `output` the agent only reads. With `output` it can run commands in the project and save results in the named folder. With `check` Whipster gives it a separate Git worktree and one more try if the check fails. Claude Code and Grok get 80 turns to read or run commands, or 200 to edit. If they reach the turn limit and give a session ID, Whipster resumes once for 40 turns to finish the work and write the report.
+
+You see the answer as plain text. Whipster adds up the tokens from both attempts, including resumes. For Claude Code and Grok it counts input, output and cache writes, skipping cache reads. For Codex it reads `tokens used`. A missing count stays unknown.
+
+## Your own command
+
+In `~/.whipster/config.json` you can replace the built-in command for `claude`, `codex`, `grok` or `opencode`. Here is an example with a script of your own.
+
+```json
+{
+  "commands": {
+    "codex": {
+      "read": ["node", "/tools/worker.mjs", "read", "{folder}", "{run}", "{brief}"],
+      "edit": ["node", "/tools/worker.mjs", "edit", "{folder}", "{run}", "{brief}", "{check}"],
+      "report": ["summary", "log"]
+    }
+  }
+}
+```
+
+Give both `read` and `edit`. The first item is the program, followed by its arguments. Whipster starts it in the task folder without a shell. Each placeholder takes up a whole argument.
+
+- `{folder}` is the task folder.
+- `{run}` is a unique name such as `whipster-1a2b3c4d`.
+- `{output}` is the project-relative results folder for the optional `run` command. If you omit this command, Whipster uses its built-in one.
+- `{model}` and `{effort}` come from the selected tier. Whipster skips each empty value and the flag immediately before it.
+- `{brief}` is a temporary file with the task. Read it before the command exits.
+- `{check}` is the whole check command for an edit. Your program creates the separate worktree, runs the check and handles retries itself. Leave the changes there for a decision.
+
+## What to print
+
+Print a plain report or one JSON object on standard output. Send logs to standard error. Exit with zero on success and a nonzero code on failure.
+
+```json
+{
+  "tokens": 1234,
+  "stopReason": null,
+  "tests": "pass",
+  "limit": "",
+  "worktree": "/runs/whipster-1a2b3c4d",
+  "removed": false,
+  "summary": "/runs/cart.md"
+}
+```
+
+- `tokens` is the total for this run. Omit it if unknown.
+- `stopReason` is `null` for a normal finish. Use `max-turns` for exhausted turns, `permission` for missing approval, `limit` for exhausted quota or `timeout` for elapsed time. The Router tab and the MCP report show this reason even if a check also failed.
+- `tests` says whether the check passed (`pass`), failed (`fail`), was skipped (`not run`) or was absent (`none`). On a failed run, nonempty `limit` text such as `until 5 pm` indicates exhausted quota and takes precedence over `tests`.
+- `worktree` is the absolute path of the separate worktree. Omit it for a read. Set `removed` to `true` if you deleted it.
+- `report` in the config lists field names in order. Here Whipster takes the first nonempty path from `summary` or `log`. Use absolute paths to UTF-8 files. If the file is missing, unreadable or empty, Whipster shows the printed output.

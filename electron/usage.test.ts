@@ -1,19 +1,21 @@
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs } from "./usage.ts";
+import { readCcSwitch, readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs } from "./usage.ts";
+import { makeHome, removeHome } from "./test-home.ts";
 
 let home: string;
 const answer = (id: string) =>
   `${JSON.stringify({ type: "assistant", timestamp: "2026-12-16T12:00:00Z", message: { id, model: "m", usage: { output_tokens: 1 } } })}\n`;
 
 beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), "whipster-usage-"));
+  home = makeHome("usage");
 });
 
-afterEach(() => {
-  rmSync(home, { recursive: true, force: true });
+afterEach(async () => {
+  await removeHome(home);
 });
 
 describe("UsageLogs", () => {
@@ -72,5 +74,28 @@ describe("limits from the tools", () => {
 
   it("gives up when the Codex server ends at once", async () => {
     expect(await readCodexLimit(tmpdir(), script("process.exit(0)"))).toBeNull();
+  });
+});
+
+describe("readCcSwitch", () => {
+  it("groups cc-switch requests and daily rollups, and gives nothing without its database", () => {
+    expect(readCcSwitch(home)).toEqual([]);
+    mkdirSync(join(home, ".cc-switch"));
+    const db = new DatabaseSync(join(home, ".cc-switch", "cc-switch.db"));
+    db.exec(`
+      CREATE TABLE proxy_request_logs (request_id TEXT PRIMARY KEY, app_type TEXT, model TEXT, input_tokens INTEGER, output_tokens INTEGER,
+        cache_read_tokens INTEGER, cache_creation_tokens INTEGER, input_token_semantics INTEGER, total_cost_usd TEXT,
+        cost_multiplier TEXT, status_code INTEGER, created_at INTEGER);
+      CREATE TABLE usage_daily_rollups (date TEXT, app_type TEXT, model TEXT, request_count INTEGER, input_tokens INTEGER,
+        output_tokens INTEGER, cache_read_tokens INTEGER, cache_creation_tokens INTEGER, total_cost_usd TEXT, input_token_semantics INTEGER);
+      INSERT INTO proxy_request_logs VALUES ('a', 'codex', 'gpt', 10, 2, 4, 0, 1, '0.5', '2', 200, 1797000000),
+        ('b', 'codex', 'gpt', 10, 2, 4, 0, 1, '0.5', '2', 200, 1797000001), ('c', 'codex', 'gpt', 9, 9, 9, 9, 1, '9', '1', 500, 1797000002);
+      INSERT INTO usage_daily_rollups VALUES ('2026-10-01', 'claude', 'opus', 3, 30, 3, 0, 0, '1.5', 0);
+    `);
+    db.close();
+    const groups = readCcSwitch(home);
+    expect(groups).toHaveLength(2);
+    expect(groups[0]).toMatchObject({ app: "codex", model: "gpt", cacheInside: 1, requests: 2, input: 20, output: 4, cacheRead: 8, cost: 2 });
+    expect(groups[1]).toMatchObject({ day: "2026-10-01", app: "claude", requests: 3, cost: 1.5 });
   });
 });
