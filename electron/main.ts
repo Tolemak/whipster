@@ -63,6 +63,7 @@ let prices: Prices = {};
 let pricesAt = 0;
 let routerConnected = routerConnections(places.home);
 const announced = new Set<string>();
+let notice: Notification | null = null;
 let panel: BrowserWindow | null = null;
 let tray: Tray | null = null;
 
@@ -220,12 +221,15 @@ function announce(approvals: AppState["approvals"]): void {
   if (fresh.length === 0 || (panel?.isVisible() === true && panel.isFocused())) {
     return;
   }
-  panel?.flashFrame(true);
+  if (panel !== null) {
+    panel.flashFrame(true);
+    panel.once("focus", () => panel?.flashFrame(false));
+  }
   if (Notification.isSupported()) {
     const [first] = fresh;
-    const note = new Notification({ title: `Whipster · ${first?.source ?? ""}`, body: `${first?.toolName ?? ""}: ${first?.detail ?? ""}`.slice(0, 160) });
-    note.on("click", openPanel);
-    note.show();
+    notice = new Notification({ title: `Whipster · ${first?.source ?? ""}`, body: `${first?.toolName ?? ""}: ${first?.detail ?? ""}`.slice(0, 160) });
+    notice.on("click", openPanel);
+    notice.show();
   }
 }
 

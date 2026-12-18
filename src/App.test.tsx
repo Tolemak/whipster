@@ -533,6 +533,21 @@ describe("App", () => {
   });
 });
 
+describe("approval card in the panel", () => {
+  beforeEach(() => mount(<App />));
+
+  it.each([
+    ["Zgoda", "allow"],
+    ["Odmowa", "deny"],
+    ["Odpowiem w narzędziu", "pass"],
+  ])("blocks an accidental click, then sends %s", (label, choice) => {
+    expect(button(label).disabled).toBe(true);
+    act(() => vi.advanceTimersByTime(600));
+    act(() => button(label).click());
+    expect(api.decide).toHaveBeenCalledWith("1", choice);
+  });
+});
+
 describe("whip sound", () => {
   it.each([
     [true, 1],
