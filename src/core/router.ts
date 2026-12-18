@@ -139,7 +139,8 @@ export class Router {
 
   onStop(session: Session, lastMessage: string, waitsForUser: boolean): string | null {
     const current = this.current(session.id);
-    if (current !== undefined && waitsForUser) {
+    const message = lastMessage.trimEnd();
+    if (current !== undefined && waitsForUser && (message === "" || message.endsWith("?") || session.state === "waiting")) {
       this.asking.add(current.id);
     } else if (current !== undefined && !this.hasOpenChildren(session.id)) {
       this.close(current, null, lastMessage);

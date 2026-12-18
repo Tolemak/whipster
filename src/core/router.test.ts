@@ -206,6 +206,23 @@ describe("Router", () => {
     expect(router.snapshot()[0]).toMatchObject({ state: "done", result: "Tested the small cart." });
   });
 
+  it("keeps the task open when the agent stops with a form awaiting the user's choice", async () => {
+    await send(lead);
+    await router.call(codex, "wait_for_task", {});
+    router.onStop({ ...codex, state: "waiting" }, "Select the cart to test.", true);
+    expect(router.snapshot()[0]).toMatchObject({ state: "working", result: "" });
+    expect((await router.call(lead, "wait_for_result", { id: "1" })).text).toContain("waits for the user in the codex session");
+  });
+
+  it("delivers the final report when a plan mode agent stops after wait_for_task without calling finish_task", async () => {
+    await send(lead);
+    expect((await router.call(codex, "wait_for_task", {})).text).toContain("Test the cart");
+    const result = router.call(lead, "wait_for_result", { id: "1" });
+    expect(router.onStop(codex, "All 12 cart tests pass.", true)).toBeNull();
+    expect(router.snapshot()[0]).toMatchObject({ state: "done", result: "All 12 cart tests pass." });
+    expect((await result).text).toContain("All 12 cart tests pass.");
+  });
+
   it("lets agents wait for tasks and reports", async () => {
     const task = router.call(codex, "wait_for_task", {});
     await send(lead);
