@@ -72,6 +72,7 @@ function status(path: string, headers: Record<string, string>, method = "POST", 
 }
 
 beforeEach(async () => {
+  vi.stubEnv("WHIPSTER_RUN", undefined);
   listProcesses.mockImplementation(() => Promise.resolve(""));
   home = makeHome("bridge");
   places = { home, data: home, bridge: resolve("bridge") };
@@ -108,6 +109,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   server.closeAllConnections();
   server.close();
   await removeHome(home);
@@ -371,6 +373,5 @@ describe("OpenCode plugin", () => {
     await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3));
     expect(JSON.parse(fetcher.mock.calls[2]?.[1].body ?? "")).toMatchObject({ from_whipster: true });
     vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
   });
 });

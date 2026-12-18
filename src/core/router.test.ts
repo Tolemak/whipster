@@ -18,7 +18,7 @@ const using = (extra: object = {}, rest: object = {}) =>
   parseRouting({ flows: [{ id: "f", name: "Team", main: "claude-desktop", pools: [pool(extra)] }], active: "f", ...rest });
 const left = (remaining: number): Reading => typedReading(remaining, Date.now());
 const confirm = vi.fn<(session: Session, request: Request) => Promise<Answer>>();
-const ended = (report: string, failure: JobResult["failure"] = null): JobResult => ({ failure, report, tokens: null, place: "" });
+const ended = (report: string, failure: JobResult["failure"] = null): JobResult => ({ failure, stopReason: null, report, tokens: null, place: "" });
 const stop = vi.fn<() => void>();
 const launch = vi.fn<RouterOptions["launch"]>();
 let routing: Routing;

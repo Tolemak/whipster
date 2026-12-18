@@ -41,7 +41,7 @@ Bicz jest potwierdzony w prawdziwej sesji Claude Code w aplikacji desktopowej, r
 
 ## Router i zużycie
 
-Zakładka **Router** rozdziela pracę między agentów: tworzysz zbiorniki, np. na testy albo przegląd, a zadanie bierze wolny agent z dużym zapasem limitu, w tle albo w swojej otwartej sesji. Agenci łączą się z nią przez MCP. Szczegóły: [router i ustawienia](docs/router.pl.md).
+Zakładka **Router** rozdziela pracę między agentów: tworzysz zbiorniki, np. na testy albo przegląd, a zadanie bierze wolny agent z dużym zapasem limitu, w tle albo w swojej otwartej sesji. Agenci łączą się z nią przez MCP. Szczegóły: [router i ustawienia](docs/router.pl.md) oraz [komendy w tle](docs/runners.pl.md).
 
 Zakładka **Zużycie** pokazuje, ile zostało z każdego abonamentu, i szacuje koszt według cennika API: [zużycie](docs/usage.pl.md).
 

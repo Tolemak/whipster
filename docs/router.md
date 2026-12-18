@@ -48,4 +48,4 @@ Everything you set in the app is in `~/.whipster/config.json`. Open it from the 
 }
 ```
 
-If the file has a mistake, the previous settings stay in use and the app shows what is wrong. With `commands` you can replace the built-in way of starting an agent in the background with your own command. It then makes the worktree and runs the check itself. If it prints one JSON object, Whipster reads `worktree`, `tokens`, `limit`, `tests` and `removed` from it.
+If the file has a mistake, the previous settings stay in use and the app shows what is wrong. With [`commands`](runners.md) you can replace the built-in way of starting an agent in the background with your own command. It then makes the worktree and runs the check itself. If it prints one JSON object, Whipster reads `worktree`, `tokens`, `stopReason`, `limit`, `tests` and `removed` from it.

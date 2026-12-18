@@ -4,8 +4,8 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as schedule } from "node:timers";
-import type { Failure } from "../src/core/history.ts";
-import { asObject, asString, type JsonObject } from "../src/core/json.ts";
+import { amount, oneOf, STOP_REASONS, type Failure, type StopReason } from "../src/core/history.ts";
+import { asArray, asObject, asString, isObject, type JsonObject } from "../src/core/json.ts";
 import { canonical, isInside } from "../src/core/policy.ts";
 import { briefOf, defaultCommand, judgeBrief, ownCommand, retryOf, type Job, type JobResult, type Runners } from "../src/core/runners.ts";
 
@@ -81,6 +81,7 @@ function execute(
   signal: AbortSignal,
   temp?: string,
   extra: NodeJS.ProcessEnv = {},
+  onOutput?: (part: string) => void,
 ): Promise<Outcome> {
   if (signal.aborted) {
     return Promise.resolve({ ok: false, stdout: "", stderr: "" });
@@ -100,6 +101,7 @@ function execute(
     };
     signal.addEventListener("abort", stop, { once: true });
     child.stdout.setEncoding("utf8").on("data", (part: string) => {
+      onOutput?.(part);
       stdout = (stdout + part).slice(-OUTPUT_LIMIT);
     });
     child.stderr.setEncoding("utf8").on("data", (part: string) => {
@@ -121,26 +123,151 @@ function tokensOf({ stdout, stderr }: Outcome): number | null {
   return found === undefined ? null : Number(found.replace(/\D/gu, ""));
 }
 
-function failureOf(outcome: Outcome): Failure | null {
-  if (outcome.ok) {
-    return null;
+function failureOf(ok: boolean, reason: StopReason | null): Failure | null {
+  if (reason === "limit" || reason === "timeout") {
+    return reason;
   }
-  return LIMIT_WORDS.test(`${outcome.stdout.slice(-TAIL)}\n${outcome.stderr}`) ? "limit" : "agent";
+  return ok && reason === null ? null : "agent";
 }
 
-function summaryOf(stdout: string): JsonObject {
+function diagnostic(text: string): StopReason | null {
+  return /permission required/iu.test(text) ? "permission" : LIMIT_WORDS.test(text) ? "limit" : null;
+}
+
+function sum(a: number | null, b: number | null): number | null {
+  return b === null ? a : (a ?? 0) + b;
+}
+
+function usageOf(value: unknown): number | null {
+  const usage = asObject(value);
+  return [usage.input_tokens, usage.output_tokens, usage.cache_creation_input_tokens].map(amount).reduce(sum, null);
+}
+
+function summaryOf(stdout: string): JsonObject | null {
   try {
-    return asObject(JSON.parse(stdout));
+    const value: unknown = JSON.parse(stdout);
+    return isObject(value) ? value : null;
   } catch {
-    return {};
+    return null;
   }
+}
+
+function claudeResult(parts: readonly string[]): JsonObject {
+  for (const line of parts.join("").split("\n").reverse()) {
+    const result = summaryOf(line);
+    if (result !== null) {
+      return result;
+    }
+  }
+  return {};
+}
+
+class GrokStream {
+  private pending = "";
+  text = "";
+  plain = "";
+  problem = "";
+  failed = false;
+  session = "";
+  turns = false;
+  tokens: number | null = null;
+
+  push(part: string): void {
+    const lines = (this.pending + part).split("\n");
+    this.pending = lines.pop() ?? "";
+    for (const raw of lines) {
+      const line = raw.replace(/\r$/u, "");
+      if (line === "") {
+        continue;
+      }
+      const event = summaryOf(line);
+      if (event === null) {
+        this.plain = `${this.plain}\n${line}`.slice(-OUTPUT_LIMIT);
+        continue;
+      }
+      this.session = asString(event.sessionId) || this.session;
+      switch (event.type) {
+        case "usage":
+          this.tokens = sum(this.tokens, usageOf(event.usage));
+          break;
+        case "text":
+          this.text = (this.text + asString(event.data)).slice(-OUTPUT_LIMIT);
+          break;
+        case "max_turns_reached":
+          this.turns = true;
+          break;
+        case "end":
+          this.turns ||= event.stopReason === "max_turn_requests";
+          this.tokens = usageOf(event.usage) ?? this.tokens;
+          break;
+        case "diagnostic":
+        case "error":
+          this.failed ||= event.type === "error";
+          this.problem = [this.problem, asString(event.message) || asString(event.data)].join("\n").trim().slice(-TAIL);
+          break;
+      }
+    }
+  }
+}
+
+async function builtIn(run: Run, cwd: string, text: string, session = ""): Promise<JobResult> {
+  const { job, brief, signal, temp } = run;
+  writeFileSync(brief, text, { mode: 0o600 });
+  const stream = job.client === "grok" ? new GrokStream() : null;
+  const parts: string[] = [];
+  const outcome = await execute(defaultCommand(job, brief, session), cwd, text, signal, temp, {}, (part) => {
+    stream?.push(part);
+    if (job.client === "claude") {
+      parts.push(part);
+    }
+  });
+  let { ok } = outcome;
+  let report = reportOf(outcome);
+  let tokens: number | null;
+  let id = "";
+  let stopReason: StopReason | null = null;
+  if (stream !== null) {
+    stream.push("\n");
+    ok &&= !stream.failed;
+    id = stream.session;
+    tokens = stream.tokens;
+    report = stream.text.trim() || stream.plain.trim() || stream.problem || outcome.stderr.trim();
+    stopReason = stream.turns ? "max-turns" : diagnostic(`${stream.problem}\n${outcome.stderr}`);
+  } else if (job.client === "claude") {
+    const result = claudeResult(parts);
+    id = asString(result.session_id);
+    tokens = usageOf(result.usage);
+    report = asString(result.result).trim() || outcome.stderr.trim() || (Object.keys(result).length === 0 ? outcome.stdout.trim() : "");
+    ok &&= result.is_error !== true && typeof result.result === "string";
+    if (result.subtype === "error_max_turns" || result.stop_reason === "max_turns") {
+      stopReason = "max-turns";
+    } else if (!ok && asArray(result.permission_denials).length > 0) {
+      stopReason = "permission";
+    } else if (!ok) {
+      stopReason = diagnostic([result.subtype, result.stop_reason, result.error, ...asArray(result.errors)].map(asString).join("\n"));
+    }
+  } else {
+    tokens = tokensOf(outcome);
+  }
+  if (!ok) {
+    stopReason ??= diagnostic(outcome.stderr);
+  }
+  if (stopReason === "max-turns" && session === "" && /^[a-z0-9][a-z0-9_-]*$/iu.test(id) && !signal.aborted) {
+    const prompt = "Turn limit reached. Finish only what is needed, then write the final report.";
+    const resumed = await builtIn(run, cwd, prompt, id);
+    return { ...resumed, tokens: sum(tokens, resumed.tokens) };
+  }
+  return { failure: failureOf(ok && !signal.aborted, stopReason), stopReason, report, tokens, place: "" };
 }
 
 function ownResult(outcome: Outcome, fields: readonly string[]): JobResult {
-  const summary = summaryOf(outcome.stdout);
+  const summary = summaryOf(outcome.stdout) ?? {};
   const path = fields.map((field) => asString(summary[field])).find((value) => value !== "") ?? "";
-  const isChecked = !outcome.ok && summary.tests === "fail" && asString(summary.limit) === "";
-  const failure = !outcome.ok && asString(summary.limit) !== "" ? "limit" : failureOf(outcome);
+  let stopReason = oneOf(STOP_REASONS, summary.stopReason);
+  if (!outcome.ok && stopReason === null) {
+    stopReason = asString(summary.limit) !== "" ? "limit" : diagnostic(outcome.stderr);
+  }
+  const isChecked = !outcome.ok && summary.tests === "fail" && stopReason === null;
   let report = reportOf(outcome);
   try {
     report = readFileSync(path, "utf8").trim() || report;
@@ -148,9 +275,10 @@ function ownResult(outcome: Outcome, fields: readonly string[]): JobResult {
     report = reportOf(outcome);
   }
   return {
-    failure: isChecked ? "check" : failure,
+    failure: isChecked ? "check" : failureOf(outcome.ok, stopReason),
+    stopReason,
     report,
-    tokens: typeof summary.tokens === "number" ? summary.tokens : tokensOf(outcome),
+    tokens: amount(summary.tokens) ?? tokensOf(outcome),
     place: summary.removed === true ? "" : asString(summary.worktree),
   };
 }
@@ -324,20 +452,18 @@ async function change(run: Run): Promise<JobResult> {
   }
 }
 
-async function changeIn(copy: string, root: string, isAgain: boolean, { job, options, brief, temp, signal }: Run): Promise<JobResult> {
+async function changeIn(copy: string, root: string, isAgain: boolean, run: Run): Promise<JobResult> {
+  const { job, options, temp, signal } = run;
   const inside = await git(job.cwd, ["rev-parse", "--show-prefix"]);
   const base = await baseOf(root, copy);
   const cwd = join(copy, inside);
   let tokens: number | null = null;
 
-  const attempt = async (round: number, text: string): Promise<Pick<JobResult, "failure" | "report">> => {
-    writeFileSync(brief, text);
-    const outcome = await execute(defaultCommand(job, brief), cwd, text, signal, temp);
-    const spent = tokensOf(outcome);
-    tokens = spent === null ? tokens : (tokens ?? 0) + spent;
-    const report = reportOf(outcome);
-    if (!outcome.ok || signal.aborted) {
-      return { failure: failureOf(outcome) ?? "agent", report };
+  const attempt = async (round: number, text: string): Promise<Pick<JobResult, "failure" | "stopReason" | "report">> => {
+    const result = await builtIn(run, cwd, text);
+    tokens = sum(tokens, result.tokens);
+    if (result.failure !== null) {
+      return result;
     }
     const check = await execute(job.check, cwd, "", signal, temp);
     const tail = `${check.stdout}\n${check.stderr}`.trim().slice(-TAIL);
@@ -345,20 +471,20 @@ async function changeIn(copy: string, root: string, isAgain: boolean, { job, opt
       return attempt(round + 1, retryOf(job, tail));
     }
     const verdict = check.ok ? "passed" : `failed:\n${tail}`;
-    return { failure: check.ok ? null : "check", report: `${report}\n\nCheck "${job.check}", attempt ${round}: ${verdict}` };
+    return { failure: check.ok ? null : "check", stopReason: null, report: `${result.report}\n\nCheck "${job.check}", attempt ${round}: ${verdict}` };
   };
 
-  const { failure, report } = await attempt(1, briefOf(job, isAgain));
+  const { failure, stopReason, report } = await attempt(1, briefOf(job, isAgain));
   const head = await headOf(copy);
   const tracked = await git(copy, ["diff", "--name-status", base]);
   const added = await git(copy, ["ls-files", "--others", "--exclude-standard"]);
   if (head === base && tracked === "" && added === "") {
     const isGone = !(isAgain && failure !== null) && (await removeCopy(options.folder, root, copy));
-    return { failure, tokens, report: `${report}\n\nNo files were changed.`, place: isGone ? "" : copy };
+    return { failure, stopReason, tokens, report: `${report}\n\nNo files were changed.`, place: isGone ? "" : copy };
   }
   const commits = head === base ? [] : [`The agent committed its work in the worktree, up to ${head.slice(0, 12)}.`];
   const files = listed(`${tracked}\n${added.replace(/^(?=.)/gmu, "A\t")}`);
-  return { failure, tokens, report: [report, "", ...commits, "Changed files:", files].join("\n"), place: copy };
+  return { failure, stopReason, tokens, report: [report, "", ...commits, "Changed files:", files].join("\n"), place: copy };
 }
 
 async function judge({ job, options, name, brief, temp, signal }: Run): Promise<JobResult> {
@@ -367,7 +493,7 @@ async function judge({ job, options, name, brief, temp, signal }: Run): Promise<
     const seal = await writePatch(await rootOf(job.cwd), job.cwd, job.place, file);
     const patch = readFileSync(file, "utf8");
     if (patch.length > PATCH_LIMIT) {
-      return { failure: "setup", report: "The change is too long to be judged in one piece.", tokens: null, place: job.place };
+      return { failure: "setup", stopReason: null, report: "The change is too long to be judged in one piece.", tokens: null, place: job.place };
     }
     return { ...(await read({ job, options, name, brief, temp, signal, onPlace: () => {} }, judgeBrief(job, patch))), seal };
   } finally {
@@ -375,15 +501,15 @@ async function judge({ job, options, name, brief, temp, signal }: Run): Promise<
   }
 }
 
-async function read({ job, options, name, brief, temp, signal }: Run, text: string): Promise<JobResult> {
-  writeFileSync(brief, text, { mode: 0o600 });
+async function read(run: Run, text: string): Promise<JobResult> {
+  const { job, options, name, brief, signal } = run;
   const own = options.runners[job.client];
   if (own !== undefined) {
+    writeFileSync(brief, text, { mode: 0o600 });
     const result = ownResult(await execute(ownCommand(own, job, brief, name), job.cwd, "", signal), own.report);
     return signal.aborted ? { ...result, report: `${result.report}\n\nThe stopped run was called ${name}.` } : result;
   }
-  const outcome = await execute(defaultCommand(job, brief), job.cwd, text, signal, temp);
-  return { failure: failureOf(outcome), report: reportOf(outcome), tokens: tokensOf(outcome), place: "" };
+  return builtIn(run, job.cwd, text);
 }
 
 async function perform(run: Run): Promise<JobResult> {
@@ -422,9 +548,11 @@ export function startJob(
       onPlace(next);
     },
   };
+  const complete = (result: JobResult) =>
+    finish(late.aborted ? { ...result, failure: "timeout", stopReason: "timeout", report: `It ran out of time.\n\n${result.report}` } : result);
   perform(run).then(
-    (result) => finish(late.aborted ? { ...result, failure: "timeout", report: `It ran out of time.\n\n${result.report}` } : result),
-    (error: unknown) => finish({ failure: "setup", report: String(error), tokens: null, place }),
+    complete,
+    (error: unknown) => complete({ failure: "setup", stopReason: null, report: String(error), tokens: null, place }),
   );
   return () => stopped.abort();
 }

@@ -1,0 +1,52 @@
+# Komendy w tle
+
+[English version](runners.md) · [Router i ustawienia](router.pl.md)
+
+Bez komendy sprawdzającej agent tylko czyta. Jeśli ją podasz, Whipster tworzy osobny worktree Git i daje agentowi drugą próbę, gdy sprawdzenie się nie uda. Claude Code i Grok mają 80 tur na czytanie albo 200 na zmiany. Jeśli wyczerpią tury i zwrócą identyfikator sesji, Whipster wznawia ją raz na 40 tur, żeby agent dokończył pracę i napisał raport.
+
+Odpowiedź widzisz jako zwykły tekst. Whipster sumuje tokeny z obu prób i wznowień. Dla Claude Code i Groka liczy wejście, wyjście i zapis do pamięci podręcznej, pomija odczyty z niej. Dla Codexa odczytuje `tokens used`. Jeśli agent nie podał zużycia, pozostaje ono nieznane.
+
+## Własna komenda
+
+W `~/.whipster/config.json` możesz zastąpić wbudowaną komendę dla `claude`, `codex`, `grok` lub `opencode`. Tak wygląda przykład z własnym skryptem.
+
+```json
+{
+  "commands": {
+    "codex": {
+      "read": ["node", "/tools/worker.mjs", "read", "{folder}", "{run}", "{brief}"],
+      "edit": ["node", "/tools/worker.mjs", "edit", "{folder}", "{run}", "{brief}", "{check}"],
+      "report": ["summary", "log"]
+    }
+  }
+}
+```
+
+Podaj zarówno `read`, jak i `edit`. Pierwszy element to program, kolejne to jego argumenty. Whipster uruchamia program w folderze zadania bez powłoki. Każdy z poniższych zapisów zajmuje cały argument.
+
+- `{folder}` to folder zadania.
+- `{run}` to unikalna nazwa uruchomienia, np. `whipster-1a2b3c4d`.
+- `{brief}` to ścieżka do tymczasowego pliku z zadaniem. Odczytaj go przed zakończeniem programu.
+- `{check}` to cała komenda sprawdzająca zmiany. Twój program sam tworzy osobny worktree, sprawdza zmiany i w razie potrzeby ponawia próbę. Zostaw tam zmiany do decyzji.
+
+## Co wypisać
+
+Na standardowe wyjście wypisz zwykły raport albo jeden obiekt JSON. Logi kieruj na wyjście błędów. Po sukcesie zwróć kod zero, po błędzie kod różny od zera.
+
+```json
+{
+  "tokens": 1234,
+  "stopReason": null,
+  "tests": "pass",
+  "limit": "",
+  "worktree": "/runs/whipster-1a2b3c4d",
+  "removed": false,
+  "summary": "/runs/cart.md"
+}
+```
+
+- `tokens` to suma tokenów z tego uruchomienia. Jeśli jej nie znasz, pomiń pole.
+- `stopReason` ma wartość `null`, gdy agent skończył normalnie. Użyj `max-turns`, gdy zabrakło tur, `permission`, gdy zabrakło zgody, `limit`, gdy wyczerpał się limit konta, lub `timeout`, gdy minął czas. Zakładka Router i raport MCP pokażą tę przyczynę także wtedy, gdy sprawdzenie się nie udało.
+- `tests` mówi, czy sprawdzenie się udało (`pass`), nie udało (`fail`), zostało pominięte (`not run`), czy go nie było (`none`). Przy błędzie niepusty tekst w `limit`, np. `do 17:00`, oznacza wyczerpanie limitu konta i ma pierwszeństwo przed `tests`.
+- `worktree` to pełna ścieżka do osobnego worktree. Przy samym czytaniu pomiń to pole. Jeśli program usunął worktree, ustaw `removed` na `true`.
+- `report` w konfiguracji podaje kolejność pól. Tu Whipster bierze pierwszą niepustą ścieżkę z `summary` lub `log`. Podawaj pełne ścieżki do plików UTF-8. Gdy pliku brakuje, jest pusty albo nie da się go odczytać, Whipster pokazuje to, co wypisał program.

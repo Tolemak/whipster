@@ -1,4 +1,4 @@
-import { oneOf, VERDICTS, type Failure, type Verdict } from "./history.ts";
+import { oneOf, VERDICTS, type Failure, type StopReason, type Verdict } from "./history.ts";
 import { asArray, asObject, asString } from "./json.ts";
 import { CLIENTS, type Client } from "./types.ts";
 
@@ -15,6 +15,7 @@ export interface Job {
 
 export interface JobResult {
   readonly failure: Failure | null;
+  readonly stopReason: StopReason | null;
   readonly report: string;
   readonly tokens: number | null;
   readonly place: string;
@@ -31,16 +32,16 @@ export type Runners = Readonly<Partial<Record<Client, Runner>>>;
 
 const DEFAULTS: Readonly<Record<Client, Readonly<Record<"read" | "edit", string>>>> = {
   claude: {
-    read: "claude -p --tools Read,Glob,Grep",
-    edit: "claude -p --permission-mode acceptEdits",
+    read: "claude -p --output-format json --tools Read,Glob,Grep",
+    edit: "claude -p --output-format json --permission-mode acceptEdits",
   },
   codex: {
     read: "codex exec --skip-git-repo-check -c approval_policy=never --sandbox read-only -",
     edit: "codex exec --skip-git-repo-check -c approval_policy=never --sandbox workspace-write -",
   },
   grok: {
-    read: "grok --sandbox read-only --permission-mode dontAsk --allow Read --allow Grep --prompt-file",
-    edit: "grok --sandbox workspace --permission-mode acceptEdits --prompt-file",
+    read: "grok --sandbox read-only --permission-mode dontAsk --allow Read --allow Grep --deny Edit --deny Write --deny \"mcp__*\" --output-format streaming-json",
+    edit: "grok --sandbox workspace --permission-mode acceptEdits --output-format streaming-json",
   },
   opencode: {
     read: "opencode run --agent plan",
@@ -63,9 +64,15 @@ export function parseRunners(value: unknown): Runners {
   );
 }
 
-export function defaultCommand(job: Job, brief: string): string {
+export function defaultCommand(job: Job, brief: string, session = ""): string {
   const command = DEFAULTS[job.client][job.check === "" ? "read" : "edit"];
-  return job.client === "grok" ? `${command} "${brief}"` : command;
+  if (job.client !== "grok" && job.client !== "claude") {
+    return command;
+  }
+  const turns = session !== "" ? 40 : job.check === "" ? 80 : 200;
+  const resume = session === "" ? "" : ` ${job.client === "grok" ? "-r" : "--resume"} ${session}`;
+  const prompt = job.client === "grok" ? ` --prompt-file "${brief}"` : "";
+  return `${command} --max-turns ${turns}${resume}${prompt}`;
 }
 
 export function ownCommand(runner: Runner, job: Job, brief: string, run: string): readonly string[] {
@@ -82,10 +89,12 @@ export function briefOf(job: Job, isHere = false): string {
   const rule =
     job.check === ""
       ? "Only read and analyse. Do not change any files."
-      : `Change files only in the current folder. Do not commit. Your work is then checked with: ${job.check}`;
+      : `Your work is then checked with: ${job.check}`;
   const where = isHere ? "is already in this folder" : `is in ${job.place}; read it there and start from it`;
   const notes = job.notes === "" ? "" : `\n\nAn earlier attempt ${where}. It was sent back with these notes:\n${job.notes}`;
-  return `${job.text}${notes}\n\n${rule}\nEnd with a short report: what you did, what you could not check and what is left.\n`;
+  return `${job.text}${notes}\n\nWork only in the current folder. Never commit or change branches. ${rule}
+Run each shell command alone. Do not use cd or Set-Location or chain commands with ; or &&. Headless runs cannot ask for approval.
+End with a short report: what you did, what you could not check and what is left.\n`;
 }
 
 export function judgeBrief(job: Job, patch: string): string {

@@ -1,4 +1,4 @@
-import { amount, FAILURES, oneOf, VERDICTS, type Failure, type Verdict } from "./history.ts";
+import { amount, FAILURES, oneOf, STOP_REASONS, VERDICTS, type Failure, type StopReason, type Verdict } from "./history.ts";
 import { asArray, asObject, asString } from "./json.ts";
 import { SOURCES, type Source } from "./types.ts";
 
@@ -21,6 +21,7 @@ export interface RouterTask {
   readonly notes: string;
   readonly state: TaskState;
   readonly failure: Failure | null;
+  readonly stopReason: StopReason | null;
   readonly result: string;
   readonly earlier: string;
   readonly failed: readonly Source[];
@@ -85,6 +86,7 @@ function parseTask(value: unknown): RouterTask | null {
     notes: asString(raw.notes),
     state,
     failure: oneOf(FAILURES, raw.failure),
+    stopReason: oneOf(STOP_REASONS, raw.stopReason),
     result: asString(raw.result),
     earlier: asString(raw.earlier),
     failed: SOURCES.filter((source) => asArray(raw.failed).includes(source)),

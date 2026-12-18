@@ -48,4 +48,4 @@ Wszystko, co ustawiasz w apce, jest w `~/.whipster/config.json`. Otworzysz go z 
 }
 ```
 
-Gdy w pliku jest błąd, działają poprzednie ustawienia, a apka pokazuje, co jest nie tak. W `commands` możesz zastąpić wbudowany sposób uruchamiania agenta w tle własną komendą. Wtedy to ona robi worktree i sprawdzenie. Jeśli wypisze jeden obiekt JSON, Whipster odczyta z niego `worktree`, `tokens`, `limit`, `tests` i `removed`.
+Gdy w pliku jest błąd, działają poprzednie ustawienia, a apka pokazuje, co jest nie tak. W [`commands`](runners.pl.md) możesz zastąpić wbudowany sposób uruchamiania agenta w tle własną komendą. Wtedy to ona robi worktree i sprawdzenie. Jeśli wypisze jeden obiekt JSON, Whipster odczyta z niego `worktree`, `tokens`, `stopReason`, `limit`, `tests` i `removed`.

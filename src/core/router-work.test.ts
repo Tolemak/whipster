@@ -18,7 +18,7 @@ const flow = (extra: object = {}): Routing =>
     active: "f",
     flows: [{ id: "f", main: "claude-desktop", pools: [{ name: "code", providers: ["codex", "grok"], ask: false, background: true, ...extra }] }],
   });
-const result = (extra: Partial<JobResult> = {}): JobResult => ({ failure: null, report: "done", tokens: null, place: "", ...extra });
+const result = (extra: Partial<JobResult> = {}): JobResult => ({ failure: null, stopReason: null, report: "done", tokens: null, place: "", ...extra });
 const confirm = vi.fn<(session: Session, request: Request) => Promise<Answer>>();
 const launch = vi.fn<RouterOptions["launch"]>();
 const settle = vi.fn<RouterOptions["settle"]>();
@@ -97,6 +97,14 @@ describe("a task that its agent does not finish", () => {
     expect(text).toContain("codex did not finish (limit): out of limit\nIts changes are in C:/runs/a");
     expect(router.snapshot()[0]).toMatchObject({ tokens: 15, failed: ["codex"] });
     expect(router.past().runs).toMatchObject([{ source: "codex", failure: "limit", moved: true, ms: 60_000, tokens: 10 }, { source: "grok", failure: null, moved: false }]);
+  });
+
+  it("keeps the reason in the MCP report when a stopped task is reopened after a restart", async () => {
+    await send({ to: "codex" });
+    end(0, { failure: "agent", stopReason: "permission", report: "Cannot write cart.txt" });
+    router = open(JSON.parse(JSON.stringify(router.saved())));
+    expect(await read()).toContain("Stop reason: permission.");
+    expect(router.snapshot()[0]).toMatchObject({ state: "failed", stopReason: "permission", result: "Cannot write cart.txt" });
   });
 
   it("stays failed when nobody else may take it", async () => {

@@ -14,11 +14,15 @@ const JOB: Job = { id: "1", client: "codex", cwd: "", text: "Fix the cart", chec
 const git = (...args: string[]) => execFileSync("git", ["-C", shop, ...args], { encoding: "utf8" });
 
 function fakeCodex(code: string): void {
+  fakeAgent("codex", code);
+}
+
+function fakeAgent(client: Job["client"], code: string): void {
   const bin = join(home, "bin");
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "codex.mjs"), code);
-  writeFileSync(join(bin, "codex.cmd"), '@node "%~dp0codex.mjs" %*\r\n');
-  writeFileSync(join(bin, "codex"), '#!/bin/sh\nexec node "$(dirname "$0")/codex.mjs" "$@"\n', { mode: 0o755 });
+  writeFileSync(join(bin, `${client}.mjs`), code);
+  writeFileSync(join(bin, `${client}.cmd`), `@node "%~dp0${client}.mjs" %*\r\n`);
+  writeFileSync(join(bin, client), `#!/bin/sh\nexec node "$(dirname "$0")/${client}.mjs" "$@"\n`, { mode: 0o755 });
   vi.stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
 }
 
@@ -53,8 +57,148 @@ afterEach(async () => {
 describe("background jobs", { timeout: SLOW_MS }, () => {
   it("reads without a check and cleans up its notes", async () => {
     fakeCodex('process.stdin.on("data", (d) => console.log("asked:", String(d).split("\\n")[0], process.env.WHIPSTER_RUN));');
-    expect(await perform({})).toEqual({ failure: null, report: "asked: Fix the cart 1", tokens: null, place: "" });
+    expect(await perform({})).toEqual({ failure: null, stopReason: null, report: "asked: Fix the cart 1", tokens: null, place: "" });
     expect(readdirSync(join(home, "runs"))).toEqual([]);
+  });
+
+  it.each(["codex", "opencode"] as const)("finishes a %s review and edit without turn or resume flags", async (client) => {
+    fakeAgent(client, `
+      if (process.argv.some(arg => ["--max-turns", "--resume", "-r"].includes(arg))) process.exit(1);
+      console.log("Cart reviewed");
+    `);
+    expect(await perform({ client })).toMatchObject({ failure: null, report: "Cart reviewed" });
+    const check = 'node -e "process.exit(0)"';
+    expect(await perform({ client, check })).toMatchObject({
+      failure: null, report: `Cart reviewed\n\nCheck "${check}", attempt 1: passed\n\nNo files were changed.`,
+    });
+  });
+
+  it("checks the finished Claude edit after resuming and charges both turns without cache reads", async () => {
+    fakeAgent("claude", `
+      import { readFileSync, writeFileSync } from "node:fs";
+      const args = process.argv.join(" ");
+      const prompt = readFileSync(0, "utf8");
+      if (!args.includes("-p --output-format json")) process.exit(1);
+      console.log("Starting Claude");
+      const metadata = "x".repeat(210000);
+      if (args.includes("--max-turns 200")) {
+        writeFileSync("cart.txt", "started");
+        console.log(JSON.stringify({ subtype: "error_max_turns", is_error: true, session_id: "cart-1", metadata,
+          usage: { input_tokens: 9, output_tokens: 3, cache_creation_input_tokens: 4, cache_read_input_tokens: 200 } }));
+        process.exitCode = 1;
+      } else if (args.includes("--max-turns 40 --resume cart-1") && prompt.includes("Finish only what is needed")
+        && readFileSync("cart.txt", "utf8") === "started") {
+        writeFileSync("cart.txt", "ready");
+        console.log(JSON.stringify({ result: "Fixed the cart", metadata, usage: { input_tokens: 5, output_tokens: 2 } }));
+      } else process.exit(1);
+    `);
+    const check = "node -e \"process.exit(require('fs').readFileSync('cart.txt','utf8')==='ready'?0:1)\"";
+    const result = await perform({ client: "claude", check });
+    expect(result).toMatchObject({ failure: null, stopReason: null, tokens: 23 });
+    expect(result.report).toBe(`Fixed the cart\n\nCheck "${check}", attempt 1: passed\n\nChanged files:\nM\tcart.txt`);
+    expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("old");
+  });
+
+  it("keeps a finished Claude review successful when one command was denied on the way", async () => {
+    fakeAgent("claude", `
+      console.log(JSON.stringify({ result: "Read the cart; could not run the tests", permission_denials: [{ tool_name: "Bash" }] }));
+    `);
+    expect(await perform({ client: "claude" })).toMatchObject({
+      failure: null, stopReason: null, report: "Read the cart; could not run the tests",
+    });
+  });
+
+  it("stops a failed Claude review on denied access", async () => {
+    fakeAgent("claude", `
+      console.log(JSON.stringify({ is_error: true, result: "Could not read the cart", permission_denials: [{ tool_name: "Read" }] }));
+    `);
+    expect(await perform({ client: "claude" })).toMatchObject({
+      failure: "agent", stopReason: "permission", report: "Could not read the cart",
+    });
+  });
+
+  it.each(["claude", "grok", "codex"] as const)("treats a failed %s review about quotas as an agent error", async (client) => {
+    const answer = "Review the rate limit and permission required for checkout";
+    const output = { claude: JSON.stringify({ result: answer }), grok: JSON.stringify({ type: "text", data: answer }), codex: answer };
+    fakeAgent(client, `console.log(${JSON.stringify(output[client])}); process.exitCode = 1;`);
+    expect(await perform({ client })).toMatchObject({ failure: "agent", stopReason: null, report: answer });
+  });
+
+  it.each([{}, { usage: { input_tokens: 10, output_tokens: 5 } }])("returns Grok's answer and total after large tool output with end fields %j", async (fields) => {
+    fakeAgent("grok", `
+      const args = process.argv.join(" ");
+      if (!args.includes("--permission-mode dontAsk --allow Read --allow Grep --deny Edit --deny Write --deny mcp__*")
+        || !args.includes("--output-format streaming-json --max-turns 80")) process.exit(1);
+      const send = event => console.log(JSON.stringify(event));
+      send({ type: "usage", usage: { input_tokens: 7, output_tokens: 4, cache_read_input_tokens: 100 } });
+      send({ type: "tool_call_update", rawOutput: "x".repeat(210000) });
+      send({ type: "thought", data: "private" });
+      send({ type: "text", data: "No " });
+      send({ type: "text", data: "issues" });
+      send({ type: "usage", usage: { input_tokens: 3, output_tokens: 1 } });
+      send({ type: "end", stopReason: "end_turn", ...${JSON.stringify(fields)} });
+    `);
+    expect(await perform({ client: "grok" })).toEqual({ failure: null, stopReason: null, report: "No issues", tokens: 15, place: "" });
+  });
+
+  it.each([false, true])("charges Grok's final CRLF usage once when earlier usage was reported: %s", async (earlier) => {
+    fakeAgent("grok", `
+      const send = event => process.stdout.write(JSON.stringify(event) + "\\r\\n");
+      if (${earlier}) send({ type: "usage", usage: { input_tokens: 2 } });
+      send({ type: "text", data: "No issues" });
+      send({ type: "end", usage: { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 3, cache_read_input_tokens: 100 } });
+    `);
+    expect(await perform({ client: "grok" })).toMatchObject({ failure: null, report: "No issues", tokens: 18 });
+  });
+
+  it("shows Grok's plain stdout error when the stream ends without an answer", async () => {
+    fakeAgent("grok", `
+      console.log(JSON.stringify({ type: "usage", usage: { output_tokens: 2 } }));
+      process.stdout.write("Worker failed\\r\\nConnection closed");
+      process.exitCode = 1;
+    `);
+    expect(await perform({ client: "grok" })).toMatchObject({
+      failure: "agent", stopReason: null, report: "Worker failed\nConnection closed", tokens: 2,
+    });
+  });
+
+  it("keeps the unfinished Grok edit without running its check when the extra turns run out", async () => {
+    fakeAgent("grok", `
+      import { readFileSync, writeFileSync } from "node:fs";
+      const args = process.argv.join(" ");
+      const send = event => console.log(JSON.stringify(event));
+      send({ type: "usage", usage: { input_tokens: 6, output_tokens: 2 } });
+      if (args.includes("--max-turns 200")) {
+        writeFileSync("cart.txt", "partial");
+        send({ type: "end", stopReason: "max_turn_requests", sessionId: "cart-2" });
+      } else if (args.includes("--max-turns 40 -r cart-2") && readFileSync(process.argv.at(-1), "utf8").includes("final report")) {
+        writeFileSync("resumed", "", { flag: "wx" });
+        send({ type: "text", data: "Still unfinished" });
+        send({ type: "max_turns_reached", sessionId: "cart-2" });
+      } else process.exit(1);
+    `);
+    const result = await perform({ client: "grok", check: "node -e \"require('fs').writeFileSync('checked','')\"" });
+    expect(result).toMatchObject({ failure: "agent", stopReason: "max-turns", tokens: 16 });
+    expect(result.report).toContain("Still unfinished");
+    expect(readFileSync(join(result.place, "cart.txt"), "utf8")).toBe("partial");
+    expect(existsSync(join(result.place, "checked"))).toBe(false);
+  });
+
+  it("stops a Claude review without resuming when the turn limit has no session ID", async () => {
+    fakeAgent("claude", `
+      if (!process.argv.join(" ").includes("--max-turns 80")) process.exit(1);
+      console.log(JSON.stringify({ subtype: "error_max_turns", result: "Only reviewed the cart", usage: { output_tokens: 9 } }));
+    `);
+    expect(await perform({ client: "claude" })).toEqual({
+      failure: "agent", stopReason: "max-turns", tokens: 9, report: "Only reviewed the cart", place: "",
+    });
+  });
+
+  it.each(["error", "diagnostic"])("reports a permission stop when Grok cannot ask for access and sends an %s event", async (type) => {
+    fakeAgent("grok", `console.log(JSON.stringify({ type: "${type}", message: "Permission required for Read" }));process.exitCode = 1;`);
+    expect(await perform({ client: "grok" })).toMatchObject({
+      failure: "agent", stopReason: "permission", report: "Permission required for Read",
+    });
   });
 
   it("changes files in a separate worktree and tries again when the check fails", async () => {
@@ -85,7 +229,7 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
 
   it("fails clearly when the agent fails or the folder is not a repository", async () => {
     fakeCodex('console.error("You hit your limit\\ntokens used\\n26 386");process.exit(3);');
-    expect(await perform({})).toMatchObject({ failure: "limit", tokens: 26_386 });
+    expect(await perform({})).toMatchObject({ failure: "limit", stopReason: "limit", tokens: 26_386 });
     expect((await perform({ check: "npm test" })).report).toContain("hit your limit");
     expect(await perform({ check: "npm test", cwd: home })).toMatchObject({ failure: "setup", report: expect.stringContaining("not a git repository") });
   });
@@ -107,13 +251,20 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     expect(await summary({ tokens: 12, worktree: "C:/copy" })).toMatchObject({ failure: null, tokens: 12, place: "C:/copy" });
     expect(await summary({ worktree: "C:/copy", removed: true })).toMatchObject({ place: "" });
     expect(await summary({ limit: "until 5pm", tests: "fail" }, 3)).toMatchObject({ failure: "limit" });
-    expect(await summary({ tests: "fail" }, 2)).toMatchObject({ failure: "check" });
+    expect(await summary({ tests: "fail" }, 2)).toMatchObject({ failure: "check", stopReason: null });
+    expect(await summary({ report: "Review rate limit handling" }, 2)).toMatchObject({ failure: "agent", stopReason: null });
+    expect(await summary({ tests: "fail", stopReason: "permission", tokens: 8 }, 2)).toMatchObject({
+      failure: "agent", stopReason: "permission", tokens: 8,
+    });
+    expect(await summary({ stopReason: "timeout" }, 2)).toMatchObject({ failure: "timeout", stopReason: "timeout" });
   });
 
   it("stops the agent on request and after the time limit", async () => {
     const mark = join(home, "survived");
     fakeCodex(`setTimeout(() => (await import("node:fs")).writeFileSync(${JSON.stringify(mark)}, ""), 2500);`.replace("() =>", "async () =>"));
-    expect((await perform({}, {}, 600)).report).toContain("ran out of time");
+    const late = await perform({}, {}, 600);
+    expect(late.report).toContain("ran out of time");
+    expect(late).toMatchObject({ failure: "timeout", stopReason: "timeout" });
     const finish = vi.fn<(result: JobResult) => void>();
     const stop = startJob(
       { ...JOB, cwd: shop },

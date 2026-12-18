@@ -425,7 +425,7 @@ describe("App", () => {
       const task = {
         id: "1", from: "a", fromSource: "claude-desktop", to: "b", toSource: "codex", kind: "tests",
         text: "Test the cart", state: "working", result: "Half done", returned: true, hops: 1, background: true, cwd: "",
-        wanted: null, flow: "f", pool: "tests", brief: "", check: "", notes: "", failure: null, earlier: "", failed: [], place: "", decision: null, rounds: 0,
+        wanted: null, flow: "f", pool: "tests", brief: "", check: "", notes: "", failure: null, stopReason: null, earlier: "", failed: [], place: "", decision: null, rounds: 0,
         tokens: null, sentAt: 1000, startedAt: 1000, endedAt: null,
       } as const;
       act(() => push({ ...STATE, tasks: [task] }));
@@ -452,6 +452,9 @@ describe("App", () => {
       expect(container.querySelectorAll(".decide")).toHaveLength(1);
       act(() => push({ ...STATE, tasks: [{ ...task, state: "failed", failure: "limit", endedAt: 305_000 }] }));
       expect(container.querySelector(".tasks")?.textContent).toContain("5 min 4 s · koniec limitu");
+      act(() => push({ ...STATE, tasks: [{ ...task, state: "failed", failure: "check", stopReason: "max-turns", endedAt: 305_000 }] }));
+      expect(container.querySelector(".tasks")?.textContent).toContain("5 min 4 s · limit tur");
+      expect(container.querySelector(".tasks")?.textContent).not.toContain("nieudane sprawdzenie");
     });
 
     it("shows how agents and pools did", () => {
