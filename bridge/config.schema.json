@@ -115,7 +115,7 @@
           "items": {
             "type": "string"
           },
-          "description": "Check commands you have allowed, each as: folder $ command."
+          "description": "Check commands you have allowed, each as: folder $ command. The command (run: commands and network) allows tasks with output in that folder."
         },
         "whipMode": {
           "enum": [
@@ -219,7 +219,7 @@
                           "opencode"
                         ]
                       },
-                      "description": "Agents in order."
+                      "description": "Agents in order. A pool named any is the default route: it takes any work and every kind no other pool fits. Without it, every flow has one made of the agents of its background pools, which starts without asking."
                     },
                     "pick": {
                       "enum": [
@@ -284,6 +284,13 @@
               },
               "description": "Command for tasks that only read. {folder}, {run} and {brief} are filled in."
             },
+            "run": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Command for tasks with output, which may run commands and use the network in the project folder. {output} is also filled in. Without it, the built-in command is used."
+            },
             "edit": {
               "type": "array",
               "items": {
@@ -313,6 +320,13 @@
                 "type": "string"
               },
               "description": "Command for tasks that only read. {folder}, {run} and {brief} are filled in."
+            },
+            "run": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Command for tasks with output, which may run commands and use the network in the project folder. {output} is also filled in. Without it, the built-in command is used."
             },
             "edit": {
               "type": "array",
@@ -344,6 +358,13 @@
               },
               "description": "Command for tasks that only read. {folder}, {run} and {brief} are filled in."
             },
+            "run": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Command for tasks with output, which may run commands and use the network in the project folder. {output} is also filled in. Without it, the built-in command is used."
+            },
             "edit": {
               "type": "array",
               "items": {
@@ -373,6 +394,13 @@
                 "type": "string"
               },
               "description": "Command for tasks that only read. {folder}, {run} and {brief} are filled in."
+            },
+            "run": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Command for tasks with output, which may run commands and use the network in the project folder. {output} is also filled in. Without it, the built-in command is used."
             },
             "edit": {
               "type": "array",

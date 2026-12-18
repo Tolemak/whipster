@@ -18,6 +18,8 @@ export interface RouterTask {
   readonly text: string;
   readonly brief: string;
   readonly check: string;
+  readonly output: string;
+  readonly share: readonly string[];
   readonly notes: string;
   readonly state: TaskState;
   readonly failure: Failure | null;
@@ -82,6 +84,8 @@ function parseTask(value: unknown): RouterTask | null {
     text: asString(raw.text),
     brief: asString(raw.brief),
     check: asString(raw.check),
+    output: asString(raw.output),
+    share: asArray(raw.share).map(asString).filter((path) => path !== ""),
     notes: asString(raw.notes),
     state,
     failure: oneOf(FAILURES, raw.failure),

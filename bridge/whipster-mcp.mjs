@@ -14,7 +14,8 @@ const INSTRUCTIONS = [
   "Whipster passes work to the other AI agents that the user connected.",
   "When a request has a part that another agent can do alone, such as code, tests, a review or research, call list_agents before you start and pass the parts that fit a pool with send_task.",
   "Check the reports yourself before you rely on them. When a report says that you decide about a change, read the change and call decide_change.",
-  "If the router is off or nobody can take the work, do it yourself and say so in one line. The user's own rules come first.",
+  "If the router is off or nobody can take the work, do it yourself and say so in one line. When no pool can do it, for example because it needs data, tools or access that only you have, a subagent may still start if its prompt has a line \"whipster:local: <why>\"; the user sees the reason.",
+  "The user's own rules come first.",
 ].join(" ");
 
 const tool = (name, description, properties = {}, required = []) => ({
@@ -29,12 +30,23 @@ const TOOLS = [
     "send_task",
     "Passes a self-contained task to another AI agent: one with an open session in this folder, or one started in the background. The user may have to approve it. Whipster picks the first suitable agent in the user's order unless you name one.",
     {
-      kind: { type: "string", description: "The name of the pool from list_agents that fits the work." },
+      kind: { type: "string", description: "The name of the pool from list_agents that fits the work. Leave it out, or give one no pool has, to use the default route any, which takes any work." },
       task: { type: "string", maxLength: 2000, description: "Goal, files and what done looks like." },
       check: {
         type: "string",
         maxLength: 200,
-        description: "Command that proves the change works, such as npm test. Required when a background agent should change files; without it that agent only reads and reports. It runs in a fresh worktree made from the last commit, so install dependencies first, for example npm ci && npm test.",
+        description: "Command that proves the change works, such as npm test. Required when a background agent should change files; without it that agent only reads and reports. It runs in a fresh worktree made from the last commit, so install dependencies first, for example npm ci && npm test, or link them with share.",
+      },
+      output: {
+        type: "string",
+        maxLength: 200,
+        description: "Instead of check: a folder inside the project that Git ignores, such as var/research. The background agent then works in the real project folder, may run commands and scripts and use the network, and writes its results only there. The user approves this once per folder.",
+      },
+      share: {
+        type: "array",
+        maxItems: 8,
+        items: { type: "string", maxLength: 200 },
+        description: "With check: folders of the project that Git ignores and the worktree lacks, such as var, .venv or node_modules. They are linked, not copied: the agent reads the real data, and what it writes there changes it. They never become part of the change and are never deleted.",
       },
       folder: {
         type: "string",
@@ -42,7 +54,7 @@ const TOOLS = [
       },
       to: { type: "string", description: "Optional agent name from list_agents." },
     },
-    ["kind", "task"],
+    ["task"],
   ),
   tool(
     "wait_for_result",

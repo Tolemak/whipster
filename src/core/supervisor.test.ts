@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { normalize } from "./normalize.ts";
 import { parseSettings } from "./settings.ts";
-import { Supervisor, WHIP_PREFIX } from "./supervisor.ts";
+import { localReason, Supervisor, WHIP_PREFIX } from "./supervisor.ts";
 import type { Reply, Settings } from "./types.ts";
 
 const WAIT_MS = 50;
@@ -199,9 +199,28 @@ describe("subagents", () => {
   const spawn = (extra: object = {}, type = "Explore") =>
     fire("PreToolUse", { tool_name: "Agent", tool_input: { prompt: "look", subagent_type: type }, ...extra });
 
+  const keepLocal = vi.fn<(session: unknown, reason: string) => void>();
+
   beforeEach(() => {
     screen.mockReset().mockResolvedValue("use send_task");
-    supervisor = new Supervisor({ settings: () => settings, onChange: vi.fn<() => void>(), onCount, now: () => now, waitMs: WAIT_MS, screen });
+    keepLocal.mockReset();
+    supervisor = new Supervisor({ settings: () => settings, onChange: vi.fn<() => void>(), onCount, now: () => now, waitMs: WAIT_MS, screen, keepLocal });
+  });
+
+  it("lets one start that says why it stays local, and records the reason", async () => {
+    const prompt = "Backtest the grid.\nWHIPSTER:LOCAL:  needs var/ data and the project venv\nThen report.";
+    expect(await spawn({ tool_input: { prompt, subagent_type: "Explore" } })).toEqual({ type: "none" });
+    expect(keepLocal).toHaveBeenCalledWith(expect.objectContaining({ id: ID }), "needs var/ data and the project venv");
+    expect(await spawn({ tool_input: { prompt: "whipster:local:   \nlook" } })).toEqual({ type: "block", reason: `${WHIP_PREFIX} use send_task` });
+    screen.mockResolvedValue(null);
+    expect(await spawn({ tool_input: { prompt: "whipster:local: no need" } })).toEqual({ type: "none" });
+    expect(keepLocal).toHaveBeenCalledTimes(1);
+  });
+
+  it("finds the reason anywhere in the request", () => {
+    expect(localReason({ script: "x", args: [{ note: "whipster:local: shell and network" }] })).toBe("shell and network");
+    expect(localReason({ prompt: "plain" })).toBeNull();
+    expect(localReason(null)).toBeNull();
   });
 
   it("asks the router before one starts", async () => {

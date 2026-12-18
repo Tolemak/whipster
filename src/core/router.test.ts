@@ -29,6 +29,23 @@ let router: Router;
 const send = (from: Session, extra: object = {}) =>
   router.call(from, "send_task", { kind: "Tests", task: "Test the cart", ...extra });
 
+const options = (): RouterOptions => ({
+  routing: () => routing,
+  limits: () => currentLimits(readings, routing.typed, Date.now()),
+  sessions: () => sessions,
+  inScope: ({ cwd }) => cwd !== "C:/secret",
+  realPath: (path) => (path.endsWith("/link") ? "C:/private" : path.endsWith("/gone") ? null : path),
+  confirm,
+  onChange: vi.fn<() => void>(),
+  canLaunch: (client) => client !== "opencode",
+  launch,
+  waitMs: () => 30,
+  isKnownCheck: () => false,
+  rememberCheck: vi.fn<RouterOptions["rememberCheck"]>(),
+  settle: vi.fn<RouterOptions["settle"]>(),
+  now: Date.now,
+});
+
 beforeEach(() => {
   routing = using();
   readings = {};
@@ -36,22 +53,7 @@ beforeEach(() => {
   confirm.mockReset().mockResolvedValue("allow");
   stop.mockReset();
   launch.mockReset().mockReturnValue(stop);
-  router = new Router({
-    routing: () => routing,
-    limits: () => currentLimits(readings, routing.typed, Date.now()),
-    sessions: () => sessions,
-    inScope: ({ cwd }) => cwd !== "C:/secret",
-    realPath: (path) => (path.endsWith("/link") ? "C:/private" : path.endsWith("/gone") ? null : path),
-    confirm,
-    onChange: vi.fn<() => void>(),
-    canLaunch: (client) => client !== "opencode",
-    launch,
-    waitMs: () => 30,
-    isKnownCheck: () => false,
-    rememberCheck: vi.fn<RouterOptions["rememberCheck"]>(),
-    settle: vi.fn<RouterOptions["settle"]>(),
-    now: Date.now,
-  });
+  router = new Router(options());
 });
 
 describe("subagents of the lead", () => {
@@ -64,6 +66,16 @@ describe("subagents of the lead", () => {
     expect(router.screen(lead)).toContain("- tests: grok");
     routing = using();
     expect(router.screen(lead)).toContain("- tests: grok");
+    expect(router.screen(lead)).toContain('"whipster:local: <why>"');
+  });
+
+  it("remembers why a subagent stayed local", () => {
+    const onChange = vi.fn<() => void>();
+    const local = new Router({ ...options(), onChange, now: () => 5 });
+    local.keepLocal(lead, `needs the venv ${"x".repeat(400)}`);
+    expect(local.past().kept).toEqual([{ at: 5, source: "claude-desktop", reason: expect.stringMatching(/^needs the venv x+/u) }]);
+    expect(local.past().kept[0]?.reason.length).toBeLessThanOrEqual(300);
+    expect(onChange).toHaveBeenCalled();
   });
 
   it("lets them start when the router is off, or the session is outside the flow", () => {
@@ -394,6 +406,7 @@ describe("suggestFlow", () => {
     const flow = suggestFlow({ ...connected, claude: true, codex: true, grok: true }, ["claude-other"], "S");
     expect(flow?.main).toBe("claude-other");
     expect(flow?.pools.map(({ name, providers }) => [name, ...providers])).toEqual([
+      ["any", "codex", "grok"],
       ["code", "codex", "grok"],
       ["tests", "codex", "grok"],
       ["review", "codex", "grok"],
@@ -405,7 +418,7 @@ describe("suggestFlow", () => {
   it("copes with one tool and with none", () => {
     expect(suggestFlow({ ...connected, claude: true }, [], "S")).toMatchObject({
       main: "claude-desktop",
-      pools: [{ providers: ["claude-cli"] }, {}, {}, {}],
+      pools: [{ name: "any", providers: ["claude-cli"], ask: false }, {}, {}, {}, {}],
     });
     expect(suggestFlow({ ...connected, codex: true }, [], "S")).toBeNull();
     expect(suggestFlow(connected, [], "S")).toBeNull();

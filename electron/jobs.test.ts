@@ -75,6 +75,64 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     expect(readdirSync(join(home, "runs"))).toEqual([]);
   });
 
+  it("links ignored folders into the worktree and never takes or removes them", async () => {
+    writeFileSync(join(shop, ".gitignore"), "var/\n.venv/\n");
+    git("add", "-A");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "ignore");
+    mkdirSync(join(shop, "var", "prices"), { recursive: true });
+    writeFileSync(join(shop, "var", "prices", "btc.csv"), "1,2");
+    mkdirSync(join(shop, ".venv"));
+    fakeCodex(`
+      import { readFileSync, writeFileSync } from "node:fs";
+      writeFileSync("cart.txt", readFileSync("var/prices/btc.csv", "utf8"));
+      writeFileSync("var/prices/note.txt", "seen");
+      console.log("done");
+    `);
+    const check = "node -e \"process.exit(require('fs').existsSync('.venv')?0:1)\"";
+    const { failure, report, place } = await perform({ check, share: ["var", ".venv/"] });
+    expect(failure).toBeNull();
+    expect(report).toMatch(/Changed files:\nM\tcart\.txt$/u);
+    expect(await settleChange(join(home, "runs"), shop, place, "accept")).toContain("not committed");
+    expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("1,2");
+    expect(readdirSync(join(shop, "var", "prices")).toSorted()).toEqual(["btc.csv", "note.txt"]);
+    expect(existsSync(place)).toBe(false);
+    git("status", "--porcelain").split("\n").forEach((line) => expect(line).not.toMatch(/var|venv/u));
+    fakeCodex('console.log("nothing");');
+    expect(await perform({ check: "node -e 0", share: ["var"] })).toMatchObject({ failure: null, place: "" });
+    expect(readFileSync(join(shop, "var", "prices", "btc.csv"), "utf8")).toBe("1,2");
+  });
+
+  it("links only folders that Git ignores", async () => {
+    mkdirSync(join(shop, "src"));
+    fakeCodex('console.log("nothing");');
+    const [inside, missing] = await Promise.all(["src", "missing"].map((path) => perform({ check: "node -e 0", share: [path] })));
+    expect(inside).toMatchObject({ failure: "setup", report: expect.stringContaining("share: src must be") });
+    expect(missing).toMatchObject({ failure: "setup", report: expect.stringContaining("share: missing must be") });
+    expect(readdirSync(join(home, "runs"))).toEqual([]);
+  });
+
+  it("runs commands in the real folder and writes results only where it may", async () => {
+    writeFileSync(join(shop, ".gitignore"), "var/\nresults/\n");
+    git("add", "-A");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "ignore");
+    fakeCodex(`
+      import { mkdirSync, writeFileSync } from "node:fs";
+      mkdirSync("var/out/deep", { recursive: true });
+      writeFileSync("var/out/deep/result.json", "{}");
+      writeFileSync("cart.txt", "touched");
+      console.log(process.argv.includes("sandbox_workspace_write.network_access=true") ? "with network" : "no network");
+    `);
+    const { failure, report, place } = await perform({ output: "var/out" });
+    expect([failure, place]).toEqual([null, ""]);
+    expect(report).toMatch(/^with network\n\nResults are in .+out:\ndeep\/result\.json\n\nProject files changed .+:\ncart\.txt$/su);
+    fakeCodex('console.log("calm");');
+    expect((await perform({ output: "var/out" })).report).not.toContain("Project files changed");
+    const fresh = await Promise.all(["results", "results/"].map((output) => perform({ output })));
+    expect(fresh.map(({ failure: reason }) => reason)).toEqual([null, null]);
+    expect(await perform({ output: "src" })).toMatchObject({ failure: "setup", report: expect.stringContaining("output: src must be") });
+    expect((await perform({ output: "res", cwd: home })).report).toMatch(/calm\n\nResults are in .+res:\n\(no files\)/su);
+  });
+
   it("fails clearly when the agent fails or the folder is not a repository", async () => {
     fakeCodex('console.error("You hit your limit\\ntokens used\\n26 386");process.exit(3);');
     expect(await perform({})).toMatchObject({ failure: "limit", tokens: 26_386 });
@@ -88,13 +146,15 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     writeFileSync(file, "From a file");
     writeFileSync(tool, 'console.log(JSON.stringify({ file: process.argv[2] }));');
     const command = [process.execPath, tool, file];
-    expect((await perform({}, { codex: { read: command, edit: command, report: ["nope", "file"] } })).report).toBe("From a file");
-    expect((await perform({}, { codex: { read: command, edit: command, report: ["nope"] } })).report).toContain("report.md");
+    expect((await perform({}, { codex: { read: command, run: [], edit: command, report: ["nope", "file"] } })).report).toBe("From a file");
+    expect((await perform({}, { codex: { read: command, run: [], edit: command, report: ["nope"] } })).report).toContain("report.md");
+    const own = { codex: { read: command, run: [], edit: command, report: [] } };
+    expect(await perform({ check: "npm test", share: ["var"] }, own)).toMatchObject({ failure: "setup", report: expect.stringContaining("share: codex has its own command") });
     const missing = ["whipster-no-such-tool"];
-    expect((await perform({}, { codex: { read: missing, edit: missing, report: [] } })).failure).toBe("agent");
+    expect((await perform({}, { codex: { read: missing, run: [], edit: missing, report: [] } })).failure).toBe("agent");
     const summary = (value: object, code = 0) => {
       writeFileSync(tool, `console.log(${JSON.stringify(JSON.stringify(value))});process.exit(${code});`);
-      return perform({}, { codex: { read: command, edit: command, report: [] } });
+      return perform({}, { codex: { read: command, run: [], edit: command, report: [] } });
     };
     expect(await summary({ tokens: 12, worktree: "C:/copy" })).toMatchObject({ failure: null, tokens: 12, place: "C:/copy" });
     expect(await summary({ worktree: "C:/copy", removed: true })).toMatchObject({ place: "" });
