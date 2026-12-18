@@ -2,7 +2,7 @@
   display: block;
   flex: none;
   width: 200px;
-  height: 130px;
+  height: 180px;
   shape-rendering: crispEdges;
 }
 
@@ -20,8 +20,8 @@
 }
 
 .whipster .arm {
-  stroke: #39415f;
-  stroke-width: 1.4;
+  stroke: #ffe3cf;
+  stroke-width: 1;
 }
 
 .whipster .lash {
@@ -31,7 +31,7 @@
 .whipster .tail {
   stroke: #f5a3c7;
   stroke-width: 1.6;
-  transform-origin: 3px 15px;
+  transform-origin: 3px 19px;
   animation: wag 0.8s steps(2) infinite alternate;
 }
 
@@ -62,6 +62,27 @@
   animation: strike 0.9s step-end;
 }
 
+.whipster .wink {
+  opacity: 0;
+  animation: wink 4s step-end infinite;
+}
+
+.whipster .heart {
+  animation: float 4s linear infinite;
+}
+
+.whipster .crack .wink {
+  visibility: hidden;
+}
+
+.whipster.walking .hair-tips {
+  animation: sway 0.4s step-end infinite;
+}
+
+.whipster.walking .hem {
+  animation: flutter 0.4s step-end -0.2s infinite;
+}
+
 .whipster.walking .leg-left {
   animation: step 0.4s step-end infinite;
 }
@@ -73,6 +94,43 @@
 @keyframes wag {
   to {
     transform: rotate(14deg);
+  }
+}
+
+@keyframes wink {
+  0% {
+    opacity: 0;
+  }
+
+  87.5%,
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes float {
+  87.5% {
+    transform: translate(0, 0);
+  }
+
+  100% {
+    transform: translate(-1px, -3px);
+  }
+}
+
+@keyframes sway {
+  0% {
+    transform: translateX(-0.5px);
+  }
+
+  50% {
+    transform: translateX(-1px);
+  }
+}
+
+@keyframes flutter {
+  50% {
+    transform: translateX(0.5px);
   }
 }
 

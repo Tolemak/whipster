@@ -33,7 +33,7 @@ function newFlow(name: string, connected: AppState["connected"]): Flow {
     id: crypto.randomUUID(),
     name,
     main,
-    pools: [{ id: crypto.randomUUID(), name: "tests", providers, pick: "smart", ask: true, background: true, shared: false, decider: "lead" }],
+    pools: [{ id: crypto.randomUUID(), name: "tests", providers, pick: "smart", ask: true, background: true, shared: false, decider: "lead", models: {} }],
   };
 }
 

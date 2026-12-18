@@ -1,8 +1,8 @@
 import { BrowserWindow, screen } from "electron";
 import type { PetPose } from "../src/ui/api.ts";
 
-const SMALL = { width: 200, height: 130 };
-const LARGE = { width: 360, height: 400 };
+const SMALL = { width: 200, height: 180 };
+const LARGE = { width: 360, height: 450 };
 const STEP = 2;
 const TICK_MS = 40;
 

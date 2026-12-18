@@ -17,6 +17,7 @@ import {
   routerCommand,
   routerConnections,
   runCommand,
+  upgradeHooks,
   type Places,
 } from "./integrations.ts";
 import { createBridgeServer, forgetClosed, listen, screenSpawn } from "./server.ts";
@@ -89,6 +90,7 @@ beforeEach(async () => {
     limits: () => currentLimits({}, {}, 0),
     sessions: () => supervisor.snapshot().sessions,
     inScope: () => true,
+    repoOf: () => null,
     realPath: (path) => path,
     confirm: (session, { title, detail, remembers }, signal) => supervisor.confirm(session, { toolName: title, detail, remembers }, 20_000, signal),
     isKnownCheck: () => false,
@@ -251,6 +253,7 @@ describe("router over MCP", () => {
     await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
     expect(await runHook("claude", start)).toContain("deny");
     expect(await runHook("claude", { ...start, subagentType: "explore" })).toBe("");
+    expect(await runHook("claude", { ...start, tool_name: "Workflow", tool_input: { script: "x" } })).toContain("deny");
     await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home, session_id: "twin" });
     expect(JSON.stringify(await speak("claude", [call("send_task", { kind: "menu work", task: "x" })]))).toContain("cannot tell");
     expect(await runHook("claude", start)).toBe("");
@@ -328,6 +331,20 @@ describe("integrations", () => {
     }
     expect(Object.values(connections(home))).toEqual([false, false, false, false]);
     expect(readJson(claude)).toEqual(original);
+  });
+
+  it("brings hooks of connected tools up to date on start", () => {
+    connect("claude", places);
+    const path = configPath("claude", home);
+    const current = readJson(path);
+    expect(upgradeHooks(places)).toEqual([]);
+    writeJson(path, JSON.parse(JSON.stringify(current).replace("Workflow|", "")));
+    expect(upgradeHooks(places)).toEqual(["claude"]);
+    expect(readJson(path)).toEqual(current);
+    writeJson(path, JSON.parse(JSON.stringify(current).replace("Workflow|", "")));
+    rmSync(`${path}.whipster.bak`);
+    mkdirSync(`${path}.whipster.bak`);
+    expect(upgradeHooks(places)).toEqual([]);
   });
 
   it("refuses to touch a config it cannot read", () => {

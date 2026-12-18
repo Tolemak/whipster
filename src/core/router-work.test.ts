@@ -34,6 +34,7 @@ const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}) =
     routing: () => routing,
     limits: () => currentLimits(Object.fromEntries(Object.entries(limits).map(([client, left]) => [client, typedReading(left, now)])), {}, now),
     sessions: () => sessions,
+    repoOf: () => null,
     inScope: () => true,
     realPath: (path) => path,
     confirm,

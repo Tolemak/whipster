@@ -1,4 +1,18 @@
-import { activeFlow, isNamed, isUsable, ranked, recipients, type Flow, type Pool, type Routing } from "./flow.ts";
+import {
+  activeFlow,
+  describeTiers,
+  DIFFICULTIES,
+  isNamed,
+  isUsable,
+  pickChoice,
+  ranked,
+  recipients,
+  type Choice,
+  type Difficulty,
+  type Flow,
+  type Pool,
+  type Routing,
+} from "./flow.ts";
 import { oneOf, parseHistory, recent, trustIn, VERDICTS, type Answer, type Failure, type History, type Verdict } from "./history.ts";
 import { asObject, asString, type JsonObject } from "./json.ts";
 import { isOpen, parseTasks, shorten, trimmed, type RouterTask } from "./ledger.ts";
@@ -22,6 +36,7 @@ export interface RouterOptions {
   readonly confirm: (session: Session, request: Request, signal?: AbortSignal) => Promise<Answer>;
   readonly isKnownCheck: (folder: string, check: string) => boolean;
   readonly rememberCheck: (folder: string, check: string) => void;
+  readonly repoOf: (folder: string) => string | null;
   readonly canLaunch: (client: Client) => boolean;
   readonly launch: (job: Job, finish: (result: JobResult) => void, onPlace: (place: string) => void) => () => void;
   readonly settle: (cwd: string, place: string, verdict: "accept" | "reject", seal?: string) => Promise<string>;
@@ -32,7 +47,7 @@ export interface RouterOptions {
 }
 
 const MAX_HOPS = 3;
-const MAX_OPEN = 5;
+const MAX_OPEN = 8;
 const MAX_ROUNDS = 2;
 const TEXT_LIMIT = 2000;
 const CHECK_LIMIT = 200;
@@ -57,6 +72,25 @@ function assignment(task: RouterTask): string {
   ].join("\n");
 }
 
+function difficultyOf(value: string, reason: string): { level: Difficulty; reason: string } | null {
+  if (value === "") {
+    return null;
+  }
+  const level = DIFFICULTIES.find((item) => item === value);
+  if (level === undefined) {
+    throw new BadCall("Give difficulty as light, standard or hard.");
+  }
+  if (level === "hard" && reason === "") {
+    throw new BadCall("Say in reason why this task needs the hard tier.");
+  }
+  return { level, reason: level === "hard" ? reason : "" };
+}
+
+function choiceFor(pool: Pool, source: Source, level: Difficulty | null): Choice {
+  const picked = pickChoice(pool, source, level);
+  return clientOf(source) === "opencode" ? { ...picked, effort: null } : picked;
+}
+
 export class Router {
   private tasks: readonly RouterTask[];
   private history: History;
@@ -65,7 +99,10 @@ export class Router {
   private readonly running = new Map<string, () => void>();
   private readonly settling = new Set<string>();
   private readonly judges = new Map<string, Client>();
+  private stopping = false;
   private readonly released = new Set<string>();
+  private readonly asking = new Set<string>();
+  private held = false;
   private readonly options: RouterOptions;
 
   constructor(options: RouterOptions) {
@@ -120,9 +157,9 @@ export class Router {
       return null;
     }
     return [
-      "the user's router decides who takes this work, so this subagent was not started. Pass the task on with send_task from the whipster MCP server. Pools that can take it now:",
+      "the user's router decides who takes this work, so this subagent or workflow was not started. Pass the task on with send_task from the whipster MCP server. Pools that can take it now:",
       ...open,
-      "Give check when files should change, and folder when the project is not your current folder. If no pool fits, do the work yourself. If send_task fails or the user refuses, you may start the subagent.",
+      "Give check when files should change, and folder when the project is not your current folder. If no pool fits, do the work yourself. If send_task fails or the user refuses, you may start the subagent or workflow.",
     ].join("\n");
   }
 
@@ -132,20 +169,29 @@ export class Router {
 
   renew(sessionId: string): void {
     this.released.delete(sessionId);
+    this.asking.delete(this.current(sessionId)?.id ?? "");
   }
 
   onStop(session: Session, lastMessage: string, waitsForUser: boolean): string | null {
     const current = this.current(session.id);
-    if (current !== undefined && !waitsForUser && !this.hasOpenChildren(session.id)) {
+    if (current !== undefined && waitsForUser) {
+      this.asking.add(current.id);
+    } else if (current !== undefined && !this.hasOpenChildren(session.id)) {
       this.close(current, null, lastMessage);
     }
     return waitsForUser ? null : (this.takeReport(session.id) ?? this.takeTask(session.id));
   }
 
   drop(sessionId: string): void {
-    this.failAll(sessionId, "closed", "The session was closed.");
-    this.abandon(sessionId);
+    this.held = true;
+    try {
+      this.failAll(sessionId, "closed", "The session was closed.");
+      this.abandon(sessionId);
+    } finally {
+      this.held = false;
+    }
     this.renew(sessionId);
+    this.dispatch();
   }
 
   limitHit(sessionId: string): void {
@@ -170,11 +216,15 @@ export class Router {
   }
 
   stopAll(): void {
+    this.stopping = true;
     this.running.forEach((stop) => stop());
     this.running.clear();
   }
 
   dispatch(): void {
+    if (this.stopping || this.held) {
+      return;
+    }
     for (const { id } of this.tasks.filter((task) => task.background && task.state === "queued")) {
       const task = this.find(id);
       if (task?.state === "queued") {
@@ -224,9 +274,11 @@ export class Router {
     const isMain = flow.main === session.source;
     const describe = (source: Source, pool: Pool) => {
       const left = remainingOf(limits, clientOf(source));
+      const tiers = pool.background ? describeTiers(pool, source) : "";
       const notes = [
         left === null ? "limit unknown" : `${left}% of the limit left`,
         this.readiness(session, source, pool),
+        ...(tiers === "" ? [] : [tiers]),
         ...(isUsable(source, routing, limits) ? [] : ["skipped now"]),
       ];
       return `${source} (${notes.join(", ")})`;
@@ -284,20 +336,35 @@ export class Router {
     if (pool === undefined) {
       throw new BadCall("The flow has no pool with this name. Call list_agents to see the pools.");
     }
+    const difficulty = difficultyOf(asString(args.difficulty), asString(args.reason).trim());
     const parent = this.mayStart(session, flow, pool);
     const place = this.placeOf(session, asString(args.folder).trim());
     const able = this.able(pool, session.source, asString(args.to));
     const target = pool.background ? null : this.openSession(place, able);
     const takers = target === null ? this.launchable(able) : [target.source];
-    const detail = [text, ...(place.cwd === session.cwd ? [] : [place.cwd]), ...(check === "" ? [] : [`$ ${check}`])].join("\n\n");
+    const [first] = takers;
+    const choice = target === null && first !== undefined ? choiceFor(pool, first, difficulty?.level ?? null) : { model: "", effort: null };
+    const tier = [choice.model, choice.effort].filter(Boolean).join(" ");
+    const why = difficulty?.reason ?? "";
+    const level = tier === "" || why === "" ? `${tier}${why}` : `${tier} (${why})`;
+    const detail = [
+      text,
+      ...(place.cwd === session.cwd ? [] : [place.cwd]),
+      ...(check === "" ? [] : [`$ ${check}`]),
+      ...(level === "" ? [] : [level]),
+    ].join("\n\n");
     const leadDecides = pool.decider !== "user" && flow.main === session.source && isPlainCheck(check);
     const remembers = pool.background && check !== "" && !leadDecides && !this.options.isKnownCheck(place.cwd, check);
     if (pool.ask || remembers) {
       await this.ask(session, { title: `→ ${takers.join(" / ")} (${pool.name})`, detail, remembers }, signal);
+      if (!this.options.sessions().some(({ id }) => id === session.id)) {
+        throw new RouterError("The session that sent this task was closed in the meantime.");
+      }
     }
     if (remembers) {
       this.options.rememberCheck(place.cwd, check);
     }
+    this.checkOpen(session);
     if (target !== null && !this.options.sessions().some(({ id }) => id === target.id)) {
       throw new RouterError("The chosen session was closed in the meantime. Send the task again.");
     }
@@ -317,6 +384,7 @@ export class Router {
       brief: text,
       check,
       notes: "",
+      difficulty: difficulty?.level ?? null,
       state: "queued",
       failure: null,
       result: "",
@@ -364,27 +432,34 @@ export class Router {
       return session;
     }
     const place = { ...session, cwd: folder };
-    const { inScope, realPath } = this.options;
+    const { inScope, realPath, repoOf } = this.options;
     const real = realPath(folder);
     const root = session.root ?? session.cwd;
-    const isWithin = (base: string) => {
+    const isWithin = (path: string, base: string) => {
       const home = realPath(base);
-      return isInside(folder, base) && real !== null && home !== null && isInside(real, home);
+      const found = realPath(path);
+      return isInside(path, base) && found !== null && home !== null && isInside(found, home);
     };
-    if (![session.cwd, root].some(isWithin) || !inScope(place)) {
-      throw new RouterError(`Give the full path of a folder inside ${root}.`);
+    const repo = real === null ? null : repoOf(real);
+    const isOwnWorktree = repo !== null && [session.cwd, root].some((base) => isWithin(repo, base)) && inScope({ ...session, cwd: repo });
+    if (isOwnWorktree || ([session.cwd, root].some((base) => isWithin(folder, base)) && inScope(place))) {
+      return place;
     }
-    return place;
+    throw new BadCall(`Give the full path of a folder inside ${root}, or of a Git worktree of a repository there.`);
   }
 
   private start(task: RouterTask, source: Source): void {
     this.replace({ ...task, state: "working", toSource: source, startedAt: this.options.now() });
+    const pool = this.poolOf(task);
+    const choice = pool === undefined ? { model: "", effort: null } : choiceFor(pool, source, task.difficulty);
     const job: Job = {
       id: task.id,
       client: clientOf(source),
       cwd: task.cwd,
       text: task.brief,
       check: task.check,
+      ...(choice.model === "" ? {} : { model: choice.model }),
+      ...(choice.effort === null ? {} : { effort: choice.effort }),
       place: task.place,
       notes: task.notes,
       judges: false,
@@ -560,10 +635,14 @@ export class Router {
     if ((parent?.hops ?? 0) >= MAX_HOPS) {
       throw new RouterError("This task has already been passed on the maximum number of times. Do it yourself.");
     }
+    this.checkOpen(session);
+    return parent;
+  }
+
+  private checkOpen(session: Session): void {
     if (this.tasks.filter((task) => task.from === session.id && isOpen(task)).length >= MAX_OPEN) {
       throw new RouterError("Too many open tasks. Wait for a report first.");
     }
-    return parent;
   }
 
   private able(pool: Pool, from: Source, wanted: string): readonly Source[] {
@@ -625,9 +704,7 @@ export class Router {
   private progress(id: string): string {
     const task = this.find(id);
     const minutes = Math.floor((this.options.now() - (task?.startedAt ?? task?.sentAt ?? 0)) / MINUTE_MS);
-    const worker = this.options.sessions().find((session) => session.id === task?.to);
-    const isAsking = worker !== undefined && worker.state !== "working";
-    const place = isAsking ? `waits for the user in the ${worker.source} session` : `is in progress at ${task?.toSource}`;
+    const place = this.asking.has(id) ? `waits for the user in the ${task?.toSource} session` : `is in progress at ${task?.toSource}`;
     const where = task?.state === "queued" ? "waits in the queue" : place;
     return `Task ${id} is not finished yet: it ${where}, ${minutes} min so far. Call wait_for_result again, or carry on with other work.`;
   }
@@ -729,6 +806,7 @@ export class Router {
     }
     const stop = this.running.get(task.id);
     this.running.delete(task.id);
+    this.asking.delete(task.id);
     const state = failure === null ? "done" : "failed";
     const decision = failure === null ? task.decision : null;
     this.replace({ ...task, state, failure, decision, result: shorten(result), endedAt: this.options.now() });

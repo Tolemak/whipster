@@ -13,7 +13,7 @@ const EVENTS: Readonly<Record<HookClient, readonly string[]>> = {
   grok: [...COMMON, "Notification"],
 };
 const MATCHERS: Readonly<Record<string, string>> = {
-  PreToolUse: "Agent|Task|spawn_agent|spawn_subagent",
+  PreToolUse: "Agent|Task|Workflow|spawn_agent|spawn_subagent",
   PostToolUse: TASK_TOOLS,
   Notification: "permission_prompt",
   StopFailure: "rate_limit",

@@ -363,6 +363,22 @@ describe("App", () => {
       expect(saved().flows).toEqual([]);
     });
 
+    it("sets a model and effort per agent and difficulty in a background pool", () => {
+      blur('[aria-label="model: Codex, trudne"]', "gpt-big");
+      expect(pool()?.models).toEqual({ codex: { hard: { model: "gpt-big", effort: null } } });
+      change('[aria-label="Wysiłek: Codex, trudne"]', "xhigh", "change");
+      apply();
+      change('[aria-label="Wysiłek: Grok, lekkie"]', "low", "change");
+      apply();
+      expect(pool()?.models).toEqual({ codex: { hard: { model: "gpt-big", effort: "xhigh" } }, grok: { light: { model: "", effort: "low" } } });
+      blur('[aria-label="model: Codex, trudne"]', "bad model;");
+      change('[aria-label="Wysiłek: Codex, trudne"]', "", "change");
+      apply();
+      expect(pool()?.models).toEqual({ grok: { light: { model: "", effort: "low" } } });
+      press("w tle");
+      expect(container.querySelector(".models")).toBeNull();
+    });
+
     it("takes typed limits, a reserve and pauses", async () => {
       openTab("Zużycie");
       blur('[aria-label="Ile % zostało: Grok"]', "30");
@@ -404,6 +420,7 @@ describe("App", () => {
           { ...row, day, client: "claude", model: "claude-x", cost: 2 },
           { ...row, day, client: "codex", model: "gpt-y", cost: null },
           { ...row, day: dayOf(Date.now() - 10 * 86_400_000), client: "claude", model: "claude-old", cost: 40 },
+          { ...row, day: dayOf(Date.now() - 80 * 86_400_000), client: "claude", model: "claude-ancient", cost: 1 },
         ],
       });
       await act(async () => button("Zużycie").click());
@@ -413,6 +430,11 @@ describe("App", () => {
       expect(container.querySelectorAll(".chart li")).toHaveLength(7);
       act(() => button("30 dni").click());
       expect(spent()).toContain("claude-old");
+      expect(spent()).not.toContain("claude-ancient");
+      act(() => button("całość").click());
+      expect(spent()).toContain("claude-ancient");
+      expect(container.querySelectorAll(".chart li")).toHaveLength(81);
+      act(() => button("30 dni").click());
       act(() => container.querySelectorAll<HTMLButtonElement>(".spent dl button")[1]?.click());
       expect(container.querySelector(".chart li:last-child")?.getAttribute("aria-label")).toMatch(/2\s?(tys|000)/u);
       act(() => container.querySelectorAll<HTMLButtonElement>(".spent dl button")[0]?.click());
@@ -425,7 +447,7 @@ describe("App", () => {
       const task = {
         id: "1", from: "a", fromSource: "claude-desktop", to: "b", toSource: "codex", kind: "tests",
         text: "Test the cart", state: "working", result: "Half done", returned: true, hops: 1, background: true, cwd: "",
-        wanted: null, flow: "f", pool: "tests", brief: "", check: "", notes: "", failure: null, earlier: "", failed: [], place: "", decision: null, rounds: 0,
+        wanted: null, flow: "f", pool: "tests", brief: "", check: "", notes: "", difficulty: null, failure: null, earlier: "", failed: [], place: "", decision: null, rounds: 0,
         tokens: null, sentAt: 1000, startedAt: 1000, endedAt: null,
       } as const;
       act(() => push({ ...STATE, tasks: [task] }));
@@ -433,6 +455,9 @@ describe("App", () => {
       expect(container.querySelector(".tasks details")?.textContent).toContain("Half done");
       click(".tasks button");
       expect(api.cancelTask).toHaveBeenCalledWith("1");
+      act(() => push({ ...STATE, tasks: [{ ...task, id: "2", state: "queued" }] }));
+      click(".tasks button");
+      expect(api.cancelTask).toHaveBeenCalledWith("2");
       act(() => push({ ...STATE, tasks: [{ ...task, state: "done", decision: "wait", place: "C:/copy", tokens: 26_386, endedAt: 60_000 }] }));
       expect(container.querySelector(".tasks")?.textContent).toMatch(/testy · 59 s · 26.+tokeny · zmiana czeka na decyzję/u);
       act(() => button("Przyjmij").click());

@@ -5,6 +5,18 @@ import { CLIENTS, SOURCES, type Client, type Source } from "./types.ts";
 
 export const PRESETS = ["code", "tests", "review", "research", "docs"] as const;
 export type Preset = (typeof PRESETS)[number];
+export const DIFFICULTIES = ["light", "standard", "hard"] as const;
+export type Difficulty = (typeof DIFFICULTIES)[number];
+export const EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+export type Effort = (typeof EFFORTS)[number];
+
+export interface Choice {
+  readonly model: string;
+  readonly effort: Effort | null;
+}
+
+export type Tiers = Readonly<Partial<Record<Difficulty, Choice>>>;
+export type Models = Readonly<Partial<Record<Source, Tiers>>>;
 
 export const PICKS = ["smart", "limit", "order"] as const;
 export type Pick = (typeof PICKS)[number];
@@ -21,6 +33,7 @@ export interface Pool {
   readonly ask: boolean;
   readonly background: boolean;
   readonly shared: boolean;
+  readonly models: Models;
 }
 
 export interface Flow {
@@ -41,6 +54,42 @@ export interface Routing {
 const NAME_LIMIT = 40;
 const RESERVE = 10;
 const UNKNOWN_LEFT = 50;
+const MODEL = /^[\w.:/[\]-]{1,80}$/u;
+const DEFAULT_EFFORT: Readonly<Record<Difficulty, Effort>> = { light: "low", standard: "medium", hard: "high" };
+
+export function choiceOf(value: unknown): Choice | null {
+  const raw = asObject(value);
+  const model = asString(raw.model).trim();
+  const choice = { model: MODEL.test(model) ? model : "", effort: pickKnown(EFFORTS, [raw.effort])[0] ?? null };
+  return choice.model === "" && choice.effort === null ? null : choice;
+}
+
+function parseModels(value: unknown, providers: readonly Source[]): Models {
+  const raw = asObject(value);
+  return Object.fromEntries(
+    providers.flatMap((source) => {
+      const levels = asObject(raw[source]);
+      const tiers = DIFFICULTIES.flatMap((level) => {
+        const choice = choiceOf(levels[level]);
+        return choice === null ? [] : [[level, choice] as const];
+      });
+      return tiers.length === 0 ? [] : [[source, Object.fromEntries(tiers)] as const];
+    }),
+  );
+}
+
+export function pickChoice(pool: Pool, source: Source, difficulty: Difficulty | null): Choice {
+  const tier = pool.models[source]?.[difficulty ?? "standard"];
+  return { model: tier?.model ?? "", effort: tier?.effort ?? (difficulty === null ? null : DEFAULT_EFFORT[difficulty]) };
+}
+
+export function describeTiers(pool: Pool, source: Source): string {
+  const tiers = pool.models[source] ?? {};
+  return DIFFICULTIES.flatMap((level) => {
+    const choice = tiers[level];
+    return choice === undefined ? [] : [`${[choice.model, choice.effort].filter(Boolean).join(" ")} when ${level}`];
+  }).join(", ");
+}
 
 function pickKnown<T extends string>(all: readonly T[], value: unknown): readonly T[] {
   const seen = new Set(asArray(value));
@@ -87,16 +136,20 @@ function parseFlow(value: unknown, order: unknown): Flow | null {
     main: pickKnown(SOURCES, [raw.main])[0] ?? "claude-desktop",
     pools: pools
       .map(asObject)
-      .map((pool): Pool => ({
-        id: asString(pool.id) || cleanName(asString(pool.name)),
-        name: cleanName(asString(pool.name)),
-        providers: pickKnown(SOURCES, pool.providers),
-        pick: oneOf(PICKS, pool.pick) ?? "smart",
-        decider: oneOf(DECIDERS, pool.decider) ?? "lead",
-        ask: pool.ask !== false,
-        background: pool.background === true,
-        shared: pool.shared === true,
-      }))
+      .map((pool): Pool => {
+        const providers = pickKnown(SOURCES, pool.providers);
+        return {
+          id: asString(pool.id) || cleanName(asString(pool.name)),
+          name: cleanName(asString(pool.name)),
+          providers,
+          pick: oneOf(PICKS, pool.pick) ?? "smart",
+          decider: oneOf(DECIDERS, pool.decider) ?? "lead",
+          ask: pool.ask !== false,
+          background: pool.background === true,
+          shared: pool.shared === true,
+          models: parseModels(pool.models, providers),
+        };
+      })
       .filter((pool) => pool.id !== "" && pool.name !== "")
       .filter((pool, index, all) => all.findIndex((other) => other.id === pool.id || isNamed(other, pool.name)) === index),
   };
@@ -144,7 +197,7 @@ export function suggestFlow(connected: Readonly<Record<Client, boolean>>, seen: 
   const pools = SUGGESTED.map(({ name: kind, clients, ask }): Pool => {
     const helpers = clients.filter((client) => client !== lead).flatMap(worker);
     const providers = helpers.length > 0 ? helpers : worker(lead);
-    return { id: kind, name: kind, providers, pick: "smart", ask, background: true, shared: false, decider: "lead" };
+    return { id: kind, name: kind, providers, pick: "smart", ask, background: true, shared: false, decider: "lead", models: {} };
   }).filter(({ providers }) => providers.length > 0);
   return main === undefined || pools.length === 0 ? null : { id: "suggested", name, main, pools };
 }

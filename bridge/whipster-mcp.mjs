@@ -38,9 +38,14 @@ const TOOLS = [
       },
       folder: {
         type: "string",
-        description: "Full path of the project folder when it is not your current folder, such as one project in a folder of many. It must be inside your session's folder. Work that changes files needs a Git project.",
+        description: "Full path of the project folder when it is not your current folder, such as one project in a folder of many. It must be inside your session's folder, or be a Git worktree of a repository there. Work that changes files needs a Git project.",
       },
       to: { type: "string", description: "Optional agent name from list_agents." },
+      difficulty: {
+        enum: ["light", "standard", "hard"],
+        description: "How hard the task is. It picks the model and effort the user set for the agent: light for lookups and small edits, standard by default, hard only for work that needs the strongest setup.",
+      },
+      reason: { type: "string", maxLength: 200, description: "Why the task needs difficulty hard. Required with hard." },
     },
     ["kind", "task"],
   ),

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { asObject, asString } from "../src/core/json.ts";
@@ -130,4 +131,27 @@ export async function readGrokLimit(cwd: string, command = "grok agent --no-lead
     ask: { method: "_x.ai/billing", params: {} },
   });
   return grokReading(result, Date.now());
+}
+
+const CC_SWITCH_GROUPS = `
+  SELECT date(created_at, 'unixepoch', 'localtime') AS day, app_type AS app, model, input_token_semantics AS cacheInside,
+    count(*) AS requests, sum(input_tokens) AS input, sum(output_tokens) AS output, sum(cache_read_tokens) AS cacheRead,
+    sum(cache_creation_tokens) AS cacheWrite, sum(CAST(total_cost_usd AS REAL) * CAST(cost_multiplier AS REAL)) AS cost
+  FROM proxy_request_logs WHERE status_code < 400 GROUP BY 1, 2, 3, 4
+  UNION ALL
+  SELECT date AS day, app_type AS app, model, input_token_semantics AS cacheInside, request_count AS requests, input_tokens AS input,
+    output_tokens AS output, cache_read_tokens AS cacheRead, cache_creation_tokens AS cacheWrite, CAST(total_cost_usd AS REAL) AS cost
+  FROM usage_daily_rollups`;
+
+export function readCcSwitch(home: string): readonly unknown[] {
+  try {
+    const db = new DatabaseSync(join(home, ".cc-switch", "cc-switch.db"), { readOnly: true });
+    try {
+      return db.prepare(CC_SWITCH_GROUPS).all();
+    } finally {
+      db.close();
+    }
+  } catch {
+    return [];
+  }
 }

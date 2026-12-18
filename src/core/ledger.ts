@@ -1,4 +1,5 @@
 import { amount, FAILURES, oneOf, VERDICTS, type Failure, type Verdict } from "./history.ts";
+import { DIFFICULTIES, type Difficulty } from "./flow.ts";
 import { asArray, asObject, asString } from "./json.ts";
 import { SOURCES, type Source } from "./types.ts";
 
@@ -19,6 +20,7 @@ export interface RouterTask {
   readonly brief: string;
   readonly check: string;
   readonly notes: string;
+  readonly difficulty: Difficulty | null;
   readonly state: TaskState;
   readonly failure: Failure | null;
   readonly result: string;
@@ -83,6 +85,7 @@ function parseTask(value: unknown): RouterTask | null {
     brief: asString(raw.brief),
     check: asString(raw.check),
     notes: asString(raw.notes),
+    difficulty: oneOf(DIFFICULTIES, raw.difficulty),
     state,
     failure: oneOf(FAILURES, raw.failure),
     result: asString(raw.result),

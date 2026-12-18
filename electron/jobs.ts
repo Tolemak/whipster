@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as schedule } from "node:timers";
@@ -207,7 +207,8 @@ async function deleteCopy(root: string, place: string, ...flags: readonly string
     await git(root, ["worktree", "remove", ...flags, place]);
     return true;
   } catch {
-    if (record === "" || existsSync(record)) {
+    const isLeft = record === "" || existsSync(record) || readdirSync(place, { recursive: true, withFileTypes: true }).some((entry) => !entry.isDirectory());
+    if (isLeft) {
       return false;
     }
     return rm(place, REMOVAL).then(
@@ -218,13 +219,15 @@ async function deleteCopy(root: string, place: string, ...flags: readonly string
 }
 
 async function makeCopy(root: string, copy: string): Promise<void> {
+  if (existsSync(copy)) {
+    throw new Error(`${copy} already exists`);
+  }
   try {
     await git(root, ["worktree", "add", "--detach", copy, "HEAD"]);
   } catch (error) {
-    const force = ["--force", "--force"];
-    if (!(await deleteCopy(root, copy, ...force))) {
+    if (!(await git(root, ["worktree", "remove", "--force", copy]).then(() => true, () => false))) {
       await rm(copy, REMOVAL).catch(() => {});
-      await deleteCopy(root, copy, ...force);
+      await git(root, ["worktree", "prune"]).catch(() => {});
     }
     throw error;
   }

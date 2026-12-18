@@ -2,6 +2,15 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Whipster",
   "type": "object",
+  "definitions": {
+    "choice": {
+      "type": "object",
+      "properties": {
+        "model": { "type": "string", "pattern": "^([\\w.:/\\[\\]-]{1,80})?$" },
+        "effort": { "enum": ["low", "medium", "high", "xhigh", null] }
+      }
+    }
+  },
   "properties": {
     "settings": {
       "type": "object",
@@ -257,6 +266,18 @@
                       "type": "boolean",
                       "default": false,
                       "description": "Workers may pass on parts of a task."
+                    },
+                    "models": {
+                      "type": "object",
+                      "description": "Model and effort per agent for light, standard and hard tasks in the background.",
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "light": { "$ref": "#/definitions/choice" },
+                          "standard": { "$ref": "#/definitions/choice" },
+                          "hard": { "$ref": "#/definitions/choice" }
+                        }
+                      }
                     }
                   }
                 }
@@ -268,7 +289,7 @@
     },
     "commands": {
       "type": "object",
-      "description": "Your own commands for background work, used in place of the built-in ones.",
+      "description": "Your own commands for background work, used in place of the built-in ones. Words {folder}, {run}, {brief}, {check}, {model} and {effort} are filled in; an empty {model} or {effort} is left out with the flag before it.",
       "properties": {
         "claude": {
           "type": "object",

@@ -16,6 +16,7 @@ import {
   connections,
   disconnect,
   refreshHook,
+  upgradeHooks,
   routerCommand,
   routerConnections,
   runCommand,
@@ -27,16 +28,17 @@ import { settleChange, startJob } from "./jobs.ts";
 import { PetWindow } from "./pet-window.ts";
 import { createBridgeServer, forgetClosed, listen, screenSpawn } from "./server.ts";
 import { keeper, readJson, writeJson } from "./store.ts";
-import { mergeRows, parsePrices, parseRows, summarize, type Prices, type UsageReport } from "../src/core/usage.ts";
-import { readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs, type LoggedClient } from "./usage.ts";
+import { foreignRows, parseLedger, parsePrices, recordUsage, reportOf, type Prices, type UsageReport } from "../src/core/usage.ts";
+import { readCcSwitch, readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs, type LoggedClient } from "./usage.ts";
 import { loginPath } from "./shell-path.ts";
 import { SessionWindows } from "./windows.ts";
+import { repoOfWorktree } from "./worktree.ts";
 
 const APPROVAL_WAIT_MS = 60_000;
 const ROUTER_WAIT_MS = 45_000;
 const LONG_WAIT_MS = 4 * 60_000;
 const JOB_LIMIT_MS = 90 * 60_000;
-const USAGE_EVERY_MS = 60 * 60_000;
+const USAGE_EVERY_MS = 10 * 60_000;
 const LIMITS_EVERY_MS = 5 * 60_000;
 const USAGE_FOR_MS = 31 * 24 * 60 * 60_000;
 const PRICES_FOR_MS = 24 * 60 * 60_000;
@@ -83,6 +85,7 @@ const router: Router = new Router({
   sessions: () => supervisor.snapshot().sessions,
   inScope: (session) => supervisor.inScope(session),
   realPath,
+  repoOf: repoOfWorktree,
   confirm: (session, { title, detail, remembers }, signal) =>
     supervisor.confirm(session, { toolName: title, detail, remembers }, waitMs(session.source), signal),
   isKnownCheck: (folder, check) => isKnownCheck(config.settings.checks, folder, check),
@@ -164,10 +167,9 @@ async function usage(): Promise<UsageReport> {
   const since = Date.now() - USAGE_FOR_MS;
   const clients = (["claude", "codex"] as const satisfies readonly LoggedClient[]).filter((client) => connected[client]);
   const [entries] = await Promise.all([usageLogs.read(clients, since), loadPrices()]);
-  const { rows: saved } = readStored(usageFile) as { rows?: unknown };
-  const rows = mergeRows(parseRows(saved), summarize(entries, prices, since));
-  writeJson(usageFile, { rows });
-  return { rows, at: Date.now() };
+  const ledger = recordUsage(parseLedger(readStored(usageFile)), entries, prices, since);
+  writeJson(usageFile, ledger);
+  return { rows: reportOf(ledger, prices, foreignRows(readCcSwitch(places.home), prices)), at: Date.now() };
 }
 
 function realPath(path: string): string | null {
@@ -353,6 +355,7 @@ async function start(): Promise<void> {
   app.setAppUserModelId("pl.tolemak.whipster");
   await app.whenReady();
   refreshHook(places);
+  upgradeHooks(places);
   const token = randomBytes(32).toString("hex");
   const port = await listen(createBridgeServer({ supervisor, windows, router, token, onTurnEnd }));
   writeJson(join(places.data, "bridge.json"), { port, token });
@@ -373,6 +376,7 @@ async function start(): Promise<void> {
   }
   await applyLoginPath();
   void refreshLimits();
+  void usage().catch(() => {});
 }
 
 app.on("web-contents-created", (_event, contents) => {

@@ -8,6 +8,8 @@ export interface Job {
   readonly cwd: string;
   readonly text: string;
   readonly check: string;
+  readonly model?: string;
+  readonly effort?: string;
   readonly place: string;
   readonly notes: string;
   readonly judges: boolean;
@@ -63,8 +65,19 @@ export function parseRunners(value: unknown): Runners {
   );
 }
 
+const MODEL_FLAG: Readonly<Record<Client, string>> = { claude: "--model", codex: "-m", grok: "-m", opencode: "--model" };
+
+function flagsOf(job: Job): readonly string[] {
+  const model = job.model === undefined ? [] : [MODEL_FLAG[job.client], `"${job.model}"`];
+  if (job.effort === undefined || job.client === "opencode") {
+    return model;
+  }
+  return [...model, ...(job.client === "codex" ? ["-c", `model_reasoning_effort=${job.effort}`] : ["--effort", job.effort])];
+}
+
 export function defaultCommand(job: Job, brief: string): string {
-  const command = DEFAULTS[job.client][job.check === "" ? "read" : "edit"];
+  const words = DEFAULTS[job.client][job.check === "" ? "read" : "edit"].split(" ");
+  const command = words.toSpliced(job.client === "codex" || job.client === "opencode" ? 2 : 1, 0, ...flagsOf(job)).join(" ");
   return job.client === "grok" ? `${command} "${brief}"` : command;
 }
 
@@ -74,8 +87,15 @@ export function ownCommand(runner: Runner, job: Job, brief: string, run: string)
     ["{run}", run],
     ["{brief}", brief],
     ["{check}", job.check],
+    ["{model}", job.model ?? ""],
+    ["{effort}", job.effort ?? ""],
   ]);
-  return (job.check === "" ? runner.read : runner.edit).map((word) => values.get(word) ?? word);
+  const words = job.check === "" ? runner.read : runner.edit;
+  const unset = (word: string | undefined) => (word === "{model}" || word === "{effort}") && values.get(word) === "";
+  return words.flatMap((word, index) => {
+    const isFlag = word.startsWith("-") && unset(words[index + 1]);
+    return isFlag || unset(word) ? [] : [values.get(word) ?? word];
+  });
 }
 
 export function briefOf(job: Job, isHere = false): string {

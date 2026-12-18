@@ -41,7 +41,7 @@ const HIT_AT_S = 0.34;
 const STRIKE_LASTS_S = 0.8;
 const REST_S = 0.9;
 
-export const HEAD_HEIGHT = 84;
+export const HEAD_HEIGHT = 124;
 export const REACH = 92;
 
 export class Roamer {
@@ -62,7 +62,7 @@ export class Roamer {
   private rest = 0;
   private readonly random: () => number;
 
-  constructor(random: () => number = Math.random) {
+  constructor(random: () => number = () => Math.random()) {
     this.random = random;
     this.rope = Array.from({ length: ROPE_POINTS }, () => ({ x: this.x, y: this.y, px: this.x, py: this.y }));
   }
@@ -70,12 +70,12 @@ export class Roamer {
   get hand(): Point {
     const swing = this.strikeTime;
     if (swing === null) {
-      return { x: this.x + this.facing * 26, y: this.y - 24 + Math.sin(this.stride) * 2 };
+      return { x: this.x + this.facing * 24, y: this.y - 46 + Math.sin(this.stride) * 2 };
     }
     if (swing < HIT_AT_S * 0.75) {
-      return { x: this.x - this.facing * 8, y: this.y - 88 };
+      return { x: this.x - this.facing * 6, y: this.y - 122 };
     }
-    return { x: this.x + this.facing * 34, y: this.y - 34 };
+    return { x: this.x + this.facing * 40, y: this.y - 66 };
   }
 
   send(goal: Goal): void {
