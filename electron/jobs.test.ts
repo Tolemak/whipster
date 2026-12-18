@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Job, JobResult, Runners } from "../src/core/runners.ts";
@@ -188,6 +188,19 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
       expect(worktrees()).toBe(1);
     });
 
+    it("removes only the failed checkout when another worktree is temporarily missing", async () => {
+      const other = join(home, "other");
+      git("worktree", "add", "-q", "--detach", other, "HEAD");
+      renameSync(other, join(home, "offline"));
+      const before = git("worktree", "list", "--porcelain");
+      const hook = join(shop, ".git", "hooks", "post-checkout");
+      mkdirSync(join(shop, ".git", "hooks"), { recursive: true });
+      writeFileSync(hook, "#!/bin/sh\nmv .git broken\necho broken checkout >&2\nexit 1\n", { mode: 0o755 });
+      expect(await perform({ check: "npm test" })).toMatchObject({ failure: "setup", place: "", report: expect.stringContaining("broken checkout") });
+      expect(readdirSync(join(home, "runs"))).toEqual([]);
+      expect(git("worktree", "list", "--porcelain")).toBe(before);
+    });
+
     it("is removed when Git could not finish making it", async () => {
       const hook = join(shop, ".git", "hooks", "post-checkout");
       mkdirSync(join(shop, ".git", "hooks"), { recursive: true });
@@ -254,6 +267,29 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
       expect(readFileSync(join(result.place, "cart.txt"), "utf8")).toBe("old");
       expect(readFileSync(join(result.place, "late.txt"), "utf8")).toBe("late work");
       expect(worktrees()).toBe(2);
+    });
+
+    it("keeps and reports a late result when a child writes after the folder looked empty", async () => {
+      fakeCodex('console.log("nothing to do");');
+      const folder = join(home, "runs");
+      let copy = "";
+      const result = await new Promise<JobResult>((resolve) => {
+        startJob({ ...JOB, cwd: shop, check: "node --version" }, { folder, runners: {}, timeoutMs: 50_000 }, resolve, (next) => {
+          if (next !== "") {
+            copy = next;
+            git("worktree", "lock", next);
+            vi.mocked(existsSync).mockReturnValueOnce(false);
+            vi.mocked(readdirSync).mockImplementationOnce(() => {
+              renameSync(next, join(home, "checkout"));
+              mkdirSync(next);
+              writeFileSync(join(next, "late.txt"), "late work");
+              return [];
+            });
+          }
+        });
+      });
+      expect(result).toMatchObject({ failure: null, place: copy, report: expect.stringContaining("No files were changed.") });
+      expect(readFileSync(join(copy, "late.txt"), "utf8")).toBe("late work");
     });
 
     it("is removed when a program still holds its folder for a moment", async () => {

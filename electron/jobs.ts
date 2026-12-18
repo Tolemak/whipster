@@ -1,9 +1,10 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as schedule } from "node:timers";
+import { setTimeout as delay } from "node:timers/promises";
 import type { Failure } from "../src/core/history.ts";
 import { asObject, asString, type JsonObject } from "../src/core/json.ts";
 import { canonical, isInside } from "../src/core/policy.ts";
@@ -201,6 +202,29 @@ async function writePatch(root: string, cwd: string, place: string, file: string
   return tree;
 }
 
+async function removeEmptyFolders(place: string, attempt = 0): Promise<boolean> {
+  try {
+    const entries = readdirSync(place, { recursive: true, withFileTypes: true });
+    if (entries.some((entry) => !entry.isDirectory())) {
+      return false;
+    }
+    let pending = Promise.resolve();
+    for (const entry of entries.reverse()) {
+      pending = pending.then(() => rmdir(join(entry.parentPath, entry.name)));
+    }
+    await pending;
+    await rmdir(place);
+    return true;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (attempt >= REMOVAL.maxRetries || (code !== "EBUSY" && code !== "EPERM" && code !== "ENOTEMPTY")) {
+      return false;
+    }
+    await delay((attempt + 1) * REMOVAL.retryDelay);
+    return removeEmptyFolders(place, attempt + 1);
+  }
+}
+
 async function deleteCopy(root: string, place: string, ...flags: readonly string[]): Promise<boolean> {
   const record = await git(place, ["rev-parse", "--absolute-git-dir"]).catch(() => "");
   try {
@@ -210,17 +234,7 @@ async function deleteCopy(root: string, place: string, ...flags: readonly string
     if (record === "" || existsSync(record)) {
       return false;
     }
-    try {
-      if (readdirSync(place, { recursive: true, withFileTypes: true }).some((entry) => !entry.isDirectory())) {
-        return false;
-      }
-    } catch {
-      return false;
-    }
-    return rm(place, REMOVAL).then(
-      () => true,
-      () => false,
-    );
+    return removeEmptyFolders(place);
   }
 }
 
@@ -231,9 +245,12 @@ async function makeCopy(root: string, copy: string): Promise<void> {
   try {
     await git(root, ["worktree", "add", "--detach", copy, "HEAD"]);
   } catch (error) {
-    if (!(await git(root, ["worktree", "remove", "--force", copy]).then(() => true, () => false))) {
+    const remove = () => git(root, ["worktree", "remove", "--force", copy]);
+    try {
+      await remove();
+    } catch {
       await rm(copy, REMOVAL).catch(() => {});
-      await git(root, ["worktree", "prune"]).catch(() => {});
+      await remove().catch(() => {});
     }
     throw error;
   }
