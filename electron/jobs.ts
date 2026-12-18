@@ -207,8 +207,14 @@ async function deleteCopy(root: string, place: string, ...flags: readonly string
     await git(root, ["worktree", "remove", ...flags, place]);
     return true;
   } catch {
-    const isLeft = record === "" || existsSync(record) || readdirSync(place, { recursive: true, withFileTypes: true }).some((entry) => !entry.isDirectory());
-    if (isLeft) {
+    if (record === "" || existsSync(record)) {
+      return false;
+    }
+    try {
+      if (readdirSync(place, { recursive: true, withFileTypes: true }).some((entry) => !entry.isDirectory())) {
+        return false;
+      }
+    } catch {
       return false;
     }
     return rm(place, REMOVAL).then(

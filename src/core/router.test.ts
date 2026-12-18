@@ -420,7 +420,7 @@ describe("background work", () => {
 
   it("starts nothing for a closed sender, neither from its queue nor after a late approval", async () => {
     routing = using({ background: true, providers: ["codex"] });
-    const [first, second, third] = [`${FOLDER}/a`, `${FOLDER}/b`, `${FOLDER}/c`];
+    const [first, second] = [`${FOLDER}/a`, `${FOLDER}/b`];
     await send(lead, { folder: first });
     await send(lead, { folder: first });
     await send(lead, { folder: first });
@@ -437,7 +437,6 @@ describe("background work", () => {
     const { text, error } = await send(lead, { folder: second, check: "make it" });
     expect([error, text]).toEqual([true, "The session that sent this task was closed in the meantime."]);
     expect(router.snapshot()).toHaveLength(3);
-    expect(third).toBe(`${FOLDER}/c`);
   });
 
   it("lets an open session finish what it started when the sender closes, but takes back what waits", async () => {

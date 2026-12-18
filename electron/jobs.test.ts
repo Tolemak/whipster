@@ -6,6 +6,15 @@ import type { Job, JobResult, Runners } from "../src/core/runners.ts";
 import { settleChange, startJob } from "./jobs.ts";
 import { makeHome, removeHome } from "./test-home.ts";
 
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    existsSync: vi.fn<typeof fs.existsSync>(fs.existsSync),
+    readdirSync: vi.fn<typeof fs.readdirSync>(fs.readdirSync),
+  };
+});
+
 let home: string;
 let shop: string;
 const SLOW_MS = 120_000;
@@ -46,6 +55,8 @@ beforeEach(() => {
 }, SLOW_MS);
 
 afterEach(async () => {
+  vi.mocked(existsSync).mockReset();
+  vi.mocked(readdirSync).mockReset();
   vi.unstubAllEnvs();
   await removeHome(home);
 }, SLOW_MS);
@@ -156,6 +167,27 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
   describe("a worktree after an error", () => {
     const worktrees = () => git("worktree", "list", "--porcelain").match(/^worktree /gmu)?.length;
 
+    it("refuses an existing destination and preserves its files", async () => {
+      const runs = join(home, "runs");
+      const result = perform({ check: "npm test" });
+      const [temp = ""] = readdirSync(runs);
+      const copy = join(runs, temp.replace(/-temp$/u, ""));
+      mkdirSync(copy);
+      writeFileSync(join(copy, "mine.txt"), "mine");
+      expect(await result).toMatchObject({ failure: "setup", place: "", report: expect.stringContaining(`${copy} already exists`) });
+      expect(readFileSync(join(copy, "mine.txt"), "utf8")).toBe("mine");
+      expect(worktrees()).toBe(1);
+    });
+
+    it("cleans up a partial checkout when Git loses its worktree registration during setup", async () => {
+      const hook = join(shop, ".git", "hooks", "post-checkout");
+      mkdirSync(join(shop, ".git", "hooks"), { recursive: true });
+      writeFileSync(hook, '#!/bin/sh\nmv "$(git rev-parse --absolute-git-dir)" ./registration || exit 1\necho lost registration >&2\nexit 1\n', { mode: 0o755 });
+      expect(await perform({ check: "npm test" })).toMatchObject({ failure: "setup", place: "", report: expect.stringContaining("lost registration") });
+      expect(readdirSync(join(home, "runs"))).toEqual([]);
+      expect(worktrees()).toBe(1);
+    });
+
     it("is removed when Git could not finish making it", async () => {
       const hook = join(shop, ".git", "hooks", "post-checkout");
       mkdirSync(join(shop, ".git", "hooks"), { recursive: true });
@@ -188,16 +220,40 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
       expect(readFileSync(join(place, "menu.txt"), "utf8")).toBe("menu");
     });
 
-    it("is kept with what a late program wrote there", async () => {
-      fakeCodex(`
-        import { spawn } from "node:child_process";
-        const late = 'setTimeout(() => require("fs").writeFileSync("late.txt", "late work"), 1500); setTimeout(() => {}, 3000)';
-        spawn(process.execPath, ["-e", late], { detached: true, stdio: "ignore" }).unref();
-      `);
-      const { place } = await perform({ check: "node --version" });
-      const late = place === "" ? null : readFileSync(join(place, "late.txt"), "utf8");
-      expect([null, "late work"]).toContain(late);
-      expect(worktrees()).toBe(late === null ? 1 : 2);
+    it("keeps a file written before cleanup when the agent cannot start", async () => {
+      const folder = join(home, "runs");
+      const { failure, place } = await new Promise<JobResult>((resolve) => {
+        startJob({ ...JOB, cwd: shop, check: "npm test" }, { folder, runners: {}, timeoutMs: 50_000 }, resolve, (next) => {
+          if (next !== "") {
+            writeFileSync(join(next, "late.txt"), "late work");
+            mkdirSync(`${next}.md`);
+          }
+        });
+      });
+      expect(failure).toBe("setup");
+      expect(readFileSync(join(place, "late.txt"), "utf8")).toBe("late work");
+      expect(worktrees()).toBe(2);
+    });
+
+    it("reports the retained folder without failing the job when its contents cannot be listed after Git removal fails", async () => {
+      fakeCodex('console.log("nothing to do");');
+      const folder = join(home, "runs");
+      const result = await new Promise<JobResult>((resolve) => {
+        startJob({ ...JOB, cwd: shop, check: "node --version" }, { folder, runners: {}, timeoutMs: 50_000 }, resolve, (next) => {
+          if (next !== "") {
+            git("worktree", "lock", next);
+            vi.mocked(existsSync).mockReturnValueOnce(false);
+            vi.mocked(readdirSync).mockImplementationOnce(() => {
+              writeFileSync(join(next, "late.txt"), "late work");
+              throw new Error("EPERM");
+            });
+          }
+        });
+      });
+      expect(result).toMatchObject({ failure: null, report: expect.stringContaining("No files were changed.") });
+      expect(readFileSync(join(result.place, "cart.txt"), "utf8")).toBe("old");
+      expect(readFileSync(join(result.place, "late.txt"), "utf8")).toBe("late work");
+      expect(worktrees()).toBe(2);
     });
 
     it("is removed when a program still holds its folder for a moment", async () => {
