@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
 import { currentLimits, type Readings } from "../src/core/limits.ts";
 import { Router } from "../src/core/router.ts";
 import { addToShift, currentShift, type Counter } from "../src/core/shift.ts";
@@ -25,7 +25,6 @@ import {
 import { loginStart, startsHidden, writeEntry } from "./autostart.ts";
 import { ConfigFile } from "./config.ts";
 import { settleChange, startJob } from "./jobs.ts";
-import { PetWindow } from "./pet-window.ts";
 import { createBridgeServer, forgetClosed, listen, screenSpawn } from "./server.ts";
 import { keeper, readJson, writeJson } from "./store.ts";
 import { foreignRows, parseLedger, parsePrices, recordUsage, reportOf, type Prices, type UsageReport } from "../src/core/usage.ts";
@@ -63,7 +62,7 @@ let readings: Readings = {};
 let prices: Prices = {};
 let pricesAt = 0;
 let routerConnected = routerConnections(places.home);
-let pet: PetWindow | null = null;
+const announced = new Set<string>();
 let panel: BrowserWindow | null = null;
 let tray: Tray | null = null;
 
@@ -204,8 +203,30 @@ function broadcast(): void {
   for (const window of BrowserWindow.getAllWindows()) {
     window.webContents.send("state", current);
   }
-  const working = current.sessions.some((session) => session.state === "working");
-  pet?.update(config.settings.walking && working, current.approvals.length > 0);
+  announce(current.approvals);
+}
+
+function announce(approvals: AppState["approvals"]): void {
+  const open = new Set(approvals.map(({ id }) => id));
+  for (const id of announced) {
+    if (!open.has(id)) {
+      announced.delete(id);
+    }
+  }
+  const fresh = approvals.filter(({ id }) => !announced.has(id));
+  for (const { id } of fresh) {
+    announced.add(id);
+  }
+  if (fresh.length === 0 || (panel?.isVisible() === true && panel.isFocused())) {
+    return;
+  }
+  panel?.flashFrame(true);
+  if (Notification.isSupported()) {
+    const [first] = fresh;
+    const note = new Notification({ title: `Whipster · ${first?.source ?? ""}`, body: `${first?.toolName ?? ""}: ${first?.detail ?? ""}`.slice(0, 160) });
+    note.on("click", openPanel);
+    note.show();
+  }
 }
 
 function openPanel(): void {
@@ -312,7 +333,6 @@ function registerIpc(): void {
   ipcMain.handle("decide", (_event, id: string, choice: Choice) => supervisor.decide(id, choice));
   ipcMain.handle("whip", (_event, id: string) => supervisor.whip(id));
   ipcMain.handle("show-session", (_event, id: string) => windows.show(id));
-  ipcMain.handle("open-panel", openPanel);
   ipcMain.handle("save-settings", (_event, value: unknown) => {
     config.saveSettings(value);
     applyLoginStart();
@@ -361,7 +381,6 @@ async function start(): Promise<void> {
   writeJson(join(places.data, "bridge.json"), { port, token });
   registerIpc();
   createTray();
-  pet = new PetWindow(preload, join(root, "dist", "pet.html"));
   broadcast();
   config.watch(broadcast);
   setInterval(() => {

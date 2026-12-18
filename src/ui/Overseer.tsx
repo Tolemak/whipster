@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import type { AppState } from "../core/types.ts";
 import type { Messages } from "../i18n.ts";
+import { playCrack } from "./crack-sound.ts";
 import { draw } from "./draw.ts";
 import { Effects } from "./effects.ts";
 import { HEAD_HEIGHT, Roamer, type Platform } from "./roamer.ts";
@@ -126,11 +127,14 @@ export function Overseer({ state, text, onHit }: Props) {
   useEffect(() => {
     const struck = state.cracks > seenCracks.current;
     seenCracks.current = state.cracks;
+    if (struck && state.settings.sound) {
+      playCrack();
+    }
     if (struck && state.whipped !== null) {
       const visible = measure().some(({ id }) => id === state.whipped);
       roamerRef.current?.send({ platform: visible ? state.whipped : "tabs", ratio: 0.4, strike: true, real: true });
     }
-  }, [state.cracks, state.whipped]);
+  }, [state.cracks, state.whipped, state.settings.sound]);
 
   return <canvas ref={canvasRef} className="overseer" aria-hidden="true" />;
 }

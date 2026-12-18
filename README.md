@@ -1,6 +1,6 @@
 # Whipster
 
-A pixel catgirl with a whip that walks across your desktop, watches your AI coding agents, answers simple approvals and pushes agents on when they stop early. For people who run several agents at once.
+A pixel catgirl with a whip that lives in the Whipster window, watches your AI coding agents, answers simple approvals and pushes agents on when they stop early. For people who run several agents at once.
 
 [Polska wersja](README.pl.md)
 
@@ -25,7 +25,7 @@ Installers are on the [latest release](https://github.com/Tolemak/whipster/relea
 ## What it does
 
 - Collects sessions from Claude Code, Codex, Grok and OpenCode in one panel.
-- Approves listed commands such as `npm test` and `git status`. Everything else waits in a speech bubble for your click.
+- Approves listed commands such as `npm test` and `git status`. Everything else waits in the panel for your click, with a system notification when the panel is hidden.
 - Cracks the whip when an agent ends its turn with planned steps still open, and sends it back to work. Patrol cracks are only for show.
 - Counts each shift (approvals, cracks, tasks finished after a crack) and flags an agent silent for ten minutes.
 - Brings the window of a session to the front (Windows; macOS untested, Linux not supported).
@@ -52,7 +52,7 @@ npm ci
 npm start
 ```
 
-Click the character to open the panel and press **Connect** next to a tool. Whipster shows the file it will change and keeps a `.whipster.bak` copy. Codex asks you to trust the new hooks in `/hooks`; Grok runs hooks only in trusted folders. `npm run demo` in a second terminal shows it without any agent.
+Open the panel from the tray icon and press **Connect** next to a tool. Whipster shows the file it will change and keeps a `.whipster.bak` copy. Codex asks you to trust the new hooks in `/hooks`; Grok runs hooks only in trusted folders. `npm run demo` in a second terminal shows it without any agent.
 
 Checks: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`.
 

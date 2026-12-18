@@ -9,8 +9,7 @@ import { currentShift } from "./core/shift.ts";
 import { dayOf } from "./core/usage.ts";
 import type { AppState } from "./core/types.ts";
 import { AUTHOR_URL, LANG_KEY, REPO_URL, THEME_KEY } from "./keys.ts";
-import type { PetPose, WhipsterApi } from "./ui/api.ts";
-import { Pet } from "./ui/Pet.tsx";
+import type { WhipsterApi } from "./ui/api.ts";
 
 const approval = {
   id: "1",
@@ -56,15 +55,10 @@ const STATE: AppState = {
 let container: HTMLDivElement;
 let root: Root;
 let push: (state: AppState) => void;
-let pose: (pose: PetPose) => void;
 const api = {
   getState: vi.fn<WhipsterApi["getState"]>(() => Promise.resolve(STATE)),
   onState: vi.fn<WhipsterApi["onState"]>((listener) => {
     push = listener;
-    return () => {};
-  }),
-  onPose: vi.fn<WhipsterApi["onPose"]>((listener) => {
-    pose = listener;
     return () => {};
   }),
   decide: vi.fn<WhipsterApi["decide"]>(() => Promise.resolve()),
@@ -79,7 +73,6 @@ const api = {
   openConfig: vi.fn<WhipsterApi["openConfig"]>(() => Promise.resolve()),
   refreshLimits: vi.fn<WhipsterApi["refreshLimits"]>(() => Promise.resolve()),
   getUsage: vi.fn<WhipsterApi["getUsage"]>(() => Promise.resolve({ rows: [], at: 0 })),
-  openPanel: vi.fn<WhipsterApi["openPanel"]>(() => Promise.resolve()),
 } satisfies WhipsterApi;
 
 async function mount(node: ReactNode): Promise<void> {
@@ -566,35 +559,9 @@ describe("whip sound", () => {
     for (const name of ["AudioBufferSourceNode", "BiquadFilterNode", "GainNode"]) {
       vi.stubGlobal(name, FakeNode);
     }
-    await mount(<Pet />);
+    await mount(<App />);
     start.mockClear();
     act(() => push({ ...STATE, cracks: 2, settings: { ...STATE.settings, sound } }));
     expect(start).toHaveBeenCalledTimes(times);
-  });
-});
-
-describe("Pet", () => {
-  beforeEach(() => mount(<Pet />));
-
-  it.each([
-    ["Zgoda", "allow"],
-    ["Odmowa", "deny"],
-    ["Odpowiem w narzędziu", "pass"],
-  ])("blocks an accidental click, then sends %s", (label, choice) => {
-    expect(button(label).disabled).toBe(true);
-    act(() => vi.advanceTimersByTime(600));
-    act(() => button(label).click());
-    expect(api.decide).toHaveBeenCalledWith("1", choice);
-    expect(container.textContent).toContain("Kolejne w kolejce: 1");
-  });
-
-  it("walks, turns, cracks the whip and opens the panel", () => {
-    act(() => pose({ moving: true, facing: "left" }));
-    expect(container.querySelector(".whipster.walking.left.alert")).not.toBeNull();
-    expect(container.querySelector(".crack")).not.toBeNull();
-    act(() => push({ ...STATE, sessions: [], approvals: [], cracks: 0 }));
-    expect(container.querySelector(".approval, .alert, .crack")).toBeNull();
-    act(() => container.querySelector<HTMLButtonElement>(".figure")?.click());
-    expect(api.openPanel).toHaveBeenCalled();
   });
 });

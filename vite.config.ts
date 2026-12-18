@@ -31,5 +31,5 @@ function contentSecurityPolicy(): Plugin {
 export default defineConfig({
   base: "./",
   plugins: [react(), contentSecurityPolicy()],
-  build: { rolldownOptions: { input: ["index.html", "pet.html"] } },
+  build: { rolldownOptions: { input: ["index.html"] } },
 });

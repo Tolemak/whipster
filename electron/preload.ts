@@ -10,7 +10,6 @@ function subscribe<T>(channel: string, listener: (value: T) => void): () => void
 const api: WhipsterApi = {
   getState: () => ipcRenderer.invoke("get-state"),
   onState: (listener) => subscribe("state", listener),
-  onPose: (listener) => subscribe("pose", listener),
   decide: (id, choice) => ipcRenderer.invoke("decide", id, choice),
   whip: (sessionId) => ipcRenderer.invoke("whip", sessionId),
   showSession: (sessionId) => ipcRenderer.invoke("show-session", sessionId),
@@ -23,7 +22,6 @@ const api: WhipsterApi = {
   openConfig: () => ipcRenderer.invoke("open-config"),
   refreshLimits: () => ipcRenderer.invoke("refresh-limits"),
   getUsage: () => ipcRenderer.invoke("get-usage"),
-  openPanel: () => ipcRenderer.invoke("open-panel"),
 };
 
 contextBridge.exposeInMainWorld("whipster", api);
