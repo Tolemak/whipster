@@ -199,9 +199,8 @@ describe("Router", () => {
     router.onStop(codex, "", false);
     expect(router.onStop(codex, "Which cart do you mean?", true)).toBeNull();
     expect(router.snapshot()[0]).toMatchObject({ state: "working", result: "" });
-    sessions = [lead, { ...codex, state: "idle" }];
     expect((await router.call(lead, "wait_for_result", { id: "1" })).text).toContain("waits for the user in the codex session");
-    sessions = [lead, codex];
+    router.renew(codex.id);
     expect((await router.call(lead, "wait_for_result", { id: "1" })).text).toContain("is in progress at codex");
     router.onStop(codex, "Tested the small cart.", false);
     expect(router.snapshot()[0]).toMatchObject({ state: "done", result: "Tested the small cart." });
@@ -417,6 +416,28 @@ describe("background work", () => {
       { state: "working", from: other.id },
     ]);
     expect(launch.mock.calls.map(([job]) => job.id)).toEqual(["1", "3"]);
+  });
+
+  it("starts nothing for a closed sender, neither from its queue nor after a late approval", async () => {
+    routing = using({ background: true, providers: ["codex"] });
+    const [first, second, third] = [`${FOLDER}/a`, `${FOLDER}/b`, `${FOLDER}/c`];
+    await send(lead, { folder: first });
+    await send(lead, { folder: first });
+    await send(lead, { folder: first });
+    routing = using({ background: true, providers: ["codex", "grok"] });
+    router.drop(lead.id);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(router.snapshot().map(({ failure }) => failure)).toEqual(["closed", "closed", "closed"]);
+    routing = using({ background: true, ask: true });
+    confirm.mockImplementationOnce(() => {
+      sessions = [];
+      router.drop(lead.id);
+      return Promise.resolve("allow");
+    });
+    const { text, error } = await send(lead, { folder: second, check: "make it" });
+    expect([error, text]).toEqual([true, "The session that sent this task was closed in the meantime."]);
+    expect(router.snapshot()).toHaveLength(3);
+    expect(third).toBe(`${FOLDER}/c`);
   });
 
   it("lets an open session finish what it started when the sender closes, but takes back what waits", async () => {

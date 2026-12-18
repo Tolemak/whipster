@@ -62,7 +62,7 @@ export class Roamer {
   private rest = 0;
   private readonly random: () => number;
 
-  constructor(random: () => number = Math.random) {
+  constructor(random: () => number = () => Math.random()) {
     this.random = random;
     this.rope = Array.from({ length: ROPE_POINTS }, () => ({ x: this.x, y: this.y, px: this.x, py: this.y }));
   }

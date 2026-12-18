@@ -66,6 +66,8 @@ export class Router {
   private readonly settling = new Set<string>();
   private readonly judges = new Map<string, Client>();
   private readonly released = new Set<string>();
+  private readonly asking = new Set<string>();
+  private held = false;
   private readonly options: RouterOptions;
 
   constructor(options: RouterOptions) {
@@ -132,20 +134,29 @@ export class Router {
 
   renew(sessionId: string): void {
     this.released.delete(sessionId);
+    this.asking.delete(this.current(sessionId)?.id ?? "");
   }
 
   onStop(session: Session, lastMessage: string, waitsForUser: boolean): string | null {
     const current = this.current(session.id);
-    if (current !== undefined && !waitsForUser && !this.hasOpenChildren(session.id)) {
+    if (current !== undefined && waitsForUser) {
+      this.asking.add(current.id);
+    } else if (current !== undefined && !this.hasOpenChildren(session.id)) {
       this.close(current, null, lastMessage);
     }
     return waitsForUser ? null : (this.takeReport(session.id) ?? this.takeTask(session.id));
   }
 
   drop(sessionId: string): void {
-    this.failAll(sessionId, "closed", "The session was closed.");
-    this.abandon(sessionId);
+    this.held = true;
+    try {
+      this.failAll(sessionId, "closed", "The session was closed.");
+      this.abandon(sessionId);
+    } finally {
+      this.held = false;
+    }
     this.renew(sessionId);
+    this.dispatch();
   }
 
   limitHit(sessionId: string): void {
@@ -175,6 +186,9 @@ export class Router {
   }
 
   dispatch(): void {
+    if (this.held) {
+      return;
+    }
     for (const { id } of this.tasks.filter((task) => task.background && task.state === "queued")) {
       const task = this.find(id);
       if (task?.state === "queued") {
@@ -294,6 +308,9 @@ export class Router {
     const remembers = pool.background && check !== "" && !leadDecides && !this.options.isKnownCheck(place.cwd, check);
     if (pool.ask || remembers) {
       await this.ask(session, { title: `→ ${takers.join(" / ")} (${pool.name})`, detail, remembers }, signal);
+      if (!this.options.sessions().some(({ id }) => id === session.id)) {
+        throw new RouterError("The session that sent this task was closed in the meantime.");
+      }
     }
     if (remembers) {
       this.options.rememberCheck(place.cwd, check);
@@ -625,9 +642,7 @@ export class Router {
   private progress(id: string): string {
     const task = this.find(id);
     const minutes = Math.floor((this.options.now() - (task?.startedAt ?? task?.sentAt ?? 0)) / MINUTE_MS);
-    const worker = this.options.sessions().find((session) => session.id === task?.to);
-    const isAsking = worker !== undefined && worker.state !== "working";
-    const place = isAsking ? `waits for the user in the ${worker.source} session` : `is in progress at ${task?.toSource}`;
+    const place = this.asking.has(id) ? `waits for the user in the ${task?.toSource} session` : `is in progress at ${task?.toSource}`;
     const where = task?.state === "queued" ? "waits in the queue" : place;
     return `Task ${id} is not finished yet: it ${where}, ${minutes} min so far. Call wait_for_result again, or carry on with other work.`;
   }
@@ -729,6 +744,7 @@ export class Router {
     }
     const stop = this.running.get(task.id);
     this.running.delete(task.id);
+    this.asking.delete(task.id);
     const state = failure === null ? "done" : "failed";
     const decision = failure === null ? task.decision : null;
     this.replace({ ...task, state, failure, decision, result: shorten(result), endedAt: this.options.now() });

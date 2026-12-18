@@ -79,6 +79,17 @@ describe("isPlainCheck", () => {
     "python -m pip install left-pad",
     "python3 -mpip install left-pad",
     "uv pip install left-pad",
+    "python -m uv add left-pad",
+    "uv run pip install left-pad",
+    "php composer.phar require some/pkg",
+    "php vendor/bin/composer require some/pkg",
+    "uv run npm install left-pad",
+    "go run -mod=mod golang.org/x/tools/cmd/stringer",
+    "python -m pip.__main__ install left-pad",
+    "uv run pip.exe install left-pad",
+    "npm pack left-pad",
+    "dotnet new install Some.Template",
+    "mvn dependency:get -Dartifact=junit:junit:4.13.2",
     "uv add left-pad",
     "go run example.com/tool@latest",
     "go install ./cmd/tool",
@@ -96,7 +107,7 @@ describe("isPlainCheck", () => {
     expect(isPlainCheck(check)).toBe(false);
   });
 
-  it.each(["npm test", "npm run lint", "vitest run", "pytest", "npm ci && npm test", "uv run pytest", "npm install && npm test", "npm install --no-audit", "go test", "cargo test", "composer install", "bundle install", "mvn surefire:test"])(
+  it.each(["npm test", "npm run lint", "vitest run", "pytest", "npm ci && npm test", "uv run pytest", "npm install && npm test", "npm install --no-audit", "go test", "cargo test", "composer install", "bundle install", "mvn surefire:test", "php composer.phar install", "python -m pytest", "uv run npm test"])(
     "lets the lead approve %s without prompting the user",
     (check) => {
       expect(isPlainCheck(check)).toBe(true);

@@ -188,6 +188,18 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
       expect(readFileSync(join(place, "menu.txt"), "utf8")).toBe("menu");
     });
 
+    it("is kept with what a late program wrote there", async () => {
+      fakeCodex(`
+        import { spawn } from "node:child_process";
+        const late = 'setTimeout(() => require("fs").writeFileSync("late.txt", "late work"), 1500); setTimeout(() => {}, 3000)';
+        spawn(process.execPath, ["-e", late], { detached: true, stdio: "ignore" }).unref();
+      `);
+      const { place } = await perform({ check: "node --version" });
+      const late = place === "" ? null : readFileSync(join(place, "late.txt"), "utf8");
+      expect([null, "late work"]).toContain(late);
+      expect(worktrees()).toBe(late === null ? 1 : 2);
+    });
+
     it("is removed when a program still holds its folder for a moment", async () => {
       fakeCodex(`
         import { spawn } from "node:child_process";
