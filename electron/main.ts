@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
 import { currentLimits, type Readings } from "../src/core/limits.ts";
 import { Router } from "../src/core/router.ts";
 import { addToShift, currentShift, type Counter } from "../src/core/shift.ts";
@@ -16,6 +16,7 @@ import {
   connections,
   disconnect,
   refreshHook,
+  upgradeHooks,
   routerCommand,
   routerConnections,
   runCommand,
@@ -24,19 +25,19 @@ import {
 import { loginStart, startsHidden, writeEntry } from "./autostart.ts";
 import { ConfigFile } from "./config.ts";
 import { settleChange, startJob } from "./jobs.ts";
-import { PetWindow } from "./pet-window.ts";
 import { createBridgeServer, forgetClosed, listen, screenSpawn } from "./server.ts";
 import { keeper, readJson, writeJson } from "./store.ts";
-import { mergeRows, parsePrices, parseRows, summarize, type Prices, type UsageReport } from "../src/core/usage.ts";
-import { readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs, type LoggedClient } from "./usage.ts";
+import { foreignRows, parseLedger, parsePrices, recordUsage, reportOf, type Prices, type UsageReport } from "../src/core/usage.ts";
+import { readCcSwitch, readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs, type LoggedClient } from "./usage.ts";
 import { loginPath } from "./shell-path.ts";
 import { SessionWindows } from "./windows.ts";
+import { repoOfWorktree } from "./worktree.ts";
 
 const APPROVAL_WAIT_MS = 60_000;
 const ROUTER_WAIT_MS = 45_000;
 const LONG_WAIT_MS = 4 * 60_000;
 const JOB_LIMIT_MS = 90 * 60_000;
-const USAGE_EVERY_MS = 60 * 60_000;
+const USAGE_EVERY_MS = 10 * 60_000;
 const LIMITS_EVERY_MS = 5 * 60_000;
 const USAGE_FOR_MS = 31 * 24 * 60 * 60_000;
 const PRICES_FOR_MS = 24 * 60 * 60_000;
@@ -61,7 +62,9 @@ let readings: Readings = {};
 let prices: Prices = {};
 let pricesAt = 0;
 let routerConnected = routerConnections(places.home);
-let pet: PetWindow | null = null;
+const announced = new Set<string>();
+let notice: Notification | null = null;
+let quitting = false;
 let panel: BrowserWindow | null = null;
 let tray: Tray | null = null;
 
@@ -84,6 +87,7 @@ const router: Router = new Router({
   sessions: () => supervisor.snapshot().sessions,
   inScope: (session) => supervisor.inScope(session),
   realPath,
+  repoOf: repoOfWorktree,
   confirm: (session, { title, detail, remembers }, signal) =>
     supervisor.confirm(session, { toolName: title, detail, remembers }, waitMs(session.source), signal),
   isKnownCheck: (folder, check) => isKnownCheck(config.settings.checks, folder, check),
@@ -165,10 +169,9 @@ async function usage(): Promise<UsageReport> {
   const since = Date.now() - USAGE_FOR_MS;
   const clients = (["claude", "codex"] as const satisfies readonly LoggedClient[]).filter((client) => connected[client]);
   const [entries] = await Promise.all([usageLogs.read(clients, since), loadPrices()]);
-  const { rows: saved } = readStored(usageFile) as { rows?: unknown };
-  const rows = mergeRows(parseRows(saved), summarize(entries, prices, since));
-  writeJson(usageFile, { rows });
-  return { rows, at: Date.now() };
+  const ledger = recordUsage(parseLedger(readStored(usageFile)), entries, prices, since);
+  writeJson(usageFile, ledger);
+  return { rows: reportOf(ledger, prices, foreignRows(readCcSwitch(places.home), prices)), at: Date.now() };
 }
 
 function realPath(path: string): string | null {
@@ -203,28 +206,64 @@ function broadcast(): void {
   for (const window of BrowserWindow.getAllWindows()) {
     window.webContents.send("state", current);
   }
-  const working = current.sessions.some((session) => session.state === "working");
-  pet?.update(config.settings.walking && working, current.approvals.length > 0);
+  announce(current.approvals);
+}
+
+function announce(approvals: AppState["approvals"]): void {
+  const open = new Set(approvals.map(({ id }) => id));
+  for (const id of announced) {
+    if (!open.has(id)) {
+      announced.delete(id);
+    }
+  }
+  const fresh = approvals.filter(({ id }) => !announced.has(id));
+  for (const { id } of fresh) {
+    announced.add(id);
+  }
+  if (approvals.length === 0) {
+    panel?.flashFrame(false);
+  }
+  if (fresh.length === 0 || (panel?.isVisible() === true && panel.isFocused())) {
+    return;
+  }
+  panel?.flashFrame(true);
+  const [first] = fresh;
+  if (first !== undefined && Notification.isSupported()) {
+    notice = new Notification({ title: `Whipster · ${first.source}`, body: first.toolName });
+    notice.on("click", openPanel);
+    notice.show();
+  }
 }
 
 function openPanel(): void {
-  if (panel !== null) {
-    panel.show();
-    panel.focus();
-    return;
-  }
-  panel = new BrowserWindow({
+  const shown = panel ?? createPanel();
+  shown.show();
+  shown.focus();
+}
+
+function createPanel(): BrowserWindow {
+  const created = new BrowserWindow({
     width: 980,
     height: 820,
     title: "Whipster",
     icon: join(root, "dist", "icon.png"),
     autoHideMenuBar: true,
-    webPreferences: { preload },
+    show: false,
+    webPreferences: { preload, autoplayPolicy: "no-user-gesture-required" },
   });
-  panel.on("closed", () => {
+  created.on("focus", () => created.flashFrame(false));
+  created.on("close", (event) => {
+    if (!quitting) {
+      event.preventDefault();
+      created.hide();
+    }
+  });
+  created.on("closed", () => {
     panel = null;
   });
-  void panel.loadFile(join(root, "dist", "index.html"));
+  void created.loadFile(join(root, "dist", "index.html"));
+  panel = created;
+  return created;
 }
 
 function applyLoginStart(): void {
@@ -311,7 +350,6 @@ function registerIpc(): void {
   ipcMain.handle("decide", (_event, id: string, choice: Choice) => supervisor.decide(id, choice));
   ipcMain.handle("whip", (_event, id: string) => supervisor.whip(id));
   ipcMain.handle("show-session", (_event, id: string) => windows.show(id));
-  ipcMain.handle("open-panel", openPanel);
   ipcMain.handle("save-settings", (_event, value: unknown) => {
     config.saveSettings(value);
     applyLoginStart();
@@ -354,12 +392,12 @@ async function start(): Promise<void> {
   app.setAppUserModelId("pl.tolemak.whipster");
   await app.whenReady();
   refreshHook(places);
+  upgradeHooks(places);
   const token = randomBytes(32).toString("hex");
   const port = await listen(createBridgeServer({ supervisor, windows, router, token, onTurnEnd }));
   writeJson(join(places.data, "bridge.json"), { port, token });
   registerIpc();
   createTray();
-  pet = new PetWindow(preload, join(root, "dist", "pet.html"));
   broadcast();
   config.watch(broadcast);
   setInterval(() => {
@@ -369,11 +407,13 @@ async function start(): Promise<void> {
   setInterval(() => void refreshLimits(), LIMITS_EVERY_MS);
   setInterval(() => void usage().catch(() => {}), USAGE_EVERY_MS);
   applyLoginStart();
+  createPanel();
   if (!startsHidden(process.argv, app.getLoginItemSettings().wasOpenedAtLogin, config.settings.hideAtLogin)) {
     openPanel();
   }
   await applyLoginPath();
   void refreshLimits();
+  void usage().catch(() => {});
 }
 
 app.on("web-contents-created", (_event, contents) => {
@@ -386,7 +426,10 @@ app.on("web-contents-created", (_event, contents) => {
   contents.on("will-navigate", (event) => event.preventDefault());
 });
 app.on("second-instance", openPanel);
-app.on("before-quit", () => router.stopAll());
+app.on("before-quit", () => {
+  quitting = true;
+  router.stopAll();
+});
 app.on("window-all-closed", () => {});
 
 if (app.requestSingleInstanceLock()) {

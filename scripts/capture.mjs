@@ -159,10 +159,9 @@ async function main() {
   const safe = await steps.safe();
   const answer = steps.ask();
   await sleep(1500);
-  await shoot("pet.html", "approval");
-  await click("pet.html", ".figure");
+  await shoot("index.html", "approval");
   await sleep(1500);
-  await click("pet.html", ".allow");
+  await click("index.html", ".allow");
   const asked = await answer;
   const recording = record("demo", 480);
   await sleep(1200);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_RULES, isInside, isPlainCheck, isSafeCall, isSafeCommand } from "./policy.ts";
+import { DEFAULT_RULES, isInside, isPlainCheck, isSafeCall, isSafeCommand, mainRepoOf } from "./policy.ts";
 
 const CWD = "C:\\work\\app";
 
@@ -68,6 +68,48 @@ describe("isPlainCheck", () => {
     "deno run npm:some-pkg",
     "pipx run some-pkg",
     "python -m pipx run some-pkg",
+    "npm install left-pad",
+    "npm i --save-dev left-pad && npm test",
+    "npm add left-pad",
+    "npm update left-pad",
+    "npm install https://example.com/a.tgz",
+    "pnpm add left-pad",
+    "yarn global left-pad",
+    "bun a left-pad",
+    "python -m pip install left-pad",
+    "python3 -mpip install left-pad",
+    "python -m pip",
+    "python -mpip",
+    "python3 -m pip3.12",
+    "python3 -mpip3.12",
+    "python -m easy_install left-pad",
+    "python -measy_install left-pad",
+    "python -m ensurepip",
+    "py -mensurepip",
+    "uv run easy_install left-pad",
+    "uv run pip download left-pad",
+    "uv run pip3.12 wheel left-pad",
+    "uv pip install left-pad",
+    "python -m uv add left-pad",
+    "uv run pip install left-pad",
+    "php composer.phar require some/pkg",
+    "php vendor/bin/composer require some/pkg",
+    "uv run npm install left-pad",
+    "go run -mod=mod golang.org/x/tools/cmd/stringer",
+    "python -m pip.__main__ install left-pad",
+    "uv run pip.exe install left-pad",
+    "npm pack left-pad",
+    "dotnet new install Some.Template",
+    "mvn dependency:get -Dartifact=junit:junit:4.13.2",
+    "uv add left-pad",
+    "go run example.com/tool@latest",
+    "go install ./cmd/tool",
+    "cargo install tool",
+    "composer require some/pkg",
+    "bundle add rails",
+    "dotnet tool install some-tool",
+    "deno add jsr:@std/assert",
+    "mvn org.example:some-plugin:1.0:run",
     "npm test --yes",
     "npm test -y",
     "npm test --yes=true",
@@ -76,7 +118,7 @@ describe("isPlainCheck", () => {
     expect(isPlainCheck(check)).toBe(false);
   });
 
-  it.each(["npm test", "npm run lint", "vitest run", "pytest", "npm ci && npm test", "uv run pytest"])(
+  it.each(["npm test", "npm run lint", "vitest run", "pytest", "npm ci && npm test", "uv run pytest", "npm install && npm test", "npm install --no-audit", "go test", "cargo test", "composer install", "bundle install", "mvn surefire:test", "php composer.phar install", "python -m pytest", "uv run npm test"])(
     "lets the lead approve %s without prompting the user",
     (check) => {
       expect(isPlainCheck(check)).toBe(true);
@@ -92,6 +134,15 @@ describe("isInside", () => {
     expect(isInside("C:/work/app/../secret", CWD)).toBe(false);
     expect(isInside("/Home/a", "/home")).toBe(false);
     expect(isInside("/home/a", "")).toBe(false);
+  });
+});
+
+describe("mainRepoOf", () => {
+  it("finds the repository of a linked Git worktree", () => {
+    expect(mainRepoOf("gitdir: C:\\Git\\shop\\.git\\worktrees\\fix\n")).toBe("C:/Git/shop");
+    expect(mainRepoOf("gitdir: /home/a/shop/.git/worktrees/fix")).toBe("/home/a/shop");
+    expect(mainRepoOf("gitdir: /home/a/shop/.git/modules/sub")).toBeNull();
+    expect(mainRepoOf("junk")).toBeNull();
   });
 });
 

@@ -45,7 +45,7 @@ describe("Roamer", () => {
     roamer.send({ platform: "floor", ratio: 0.05, strike: false, real: false });
     roamer.step(0.016, WORLD, 800);
     expect(roamer).toMatchObject({ moving: true, facing: -1 });
-    expect(run(roamer, 3)).toEqual([]);
+    expect(run(roamer, 6)).toEqual([]);
   });
 
   it("wanders to working sessions first and waits for its turn", () => {
@@ -57,6 +57,34 @@ describe("Roamer", () => {
     idle.wander(WORLD, new Set());
     expect(run(idle, 8).some((event) => event.type === "hit")).toBe(false);
     idle.wander([], new Set());
+  });
+
+  it("strolls on its own card and rests for seconds before wandering again", () => {
+    let chance = 0.5;
+    const roamer = landed(() => chance);
+    roamer.wander(WORLD, new Set());
+    expect(run(roamer, 4)).toEqual([]);
+    expect(roamer.y).toBe(600);
+    roamer.wander(WORLD, new Set());
+    roamer.step(0.016, WORLD, 800);
+    expect(roamer.moving).toBe(false);
+    run(roamer, 4);
+    chance = 0.6;
+    roamer.wander(WORLD, new Set());
+    roamer.step(0.016, WORLD, 800);
+    expect(roamer.moving).toBe(true);
+  });
+
+  it("asks the current source of chance each time it chooses", () => {
+    const roamer = new Roamer();
+    run(roamer, 2);
+    const chance = vi.spyOn(Math, "random").mockReturnValue(0.99);
+    roamer.wander(WORLD, new Set(["s"]));
+    expect(run(roamer, 14)).toEqual([]);
+    chance.mockReturnValue(0);
+    roamer.wander(WORLD, new Set(["s"]));
+    expect(run(roamer, 3)).toMatchObject([{ type: "land" }, { type: "hit", platform: "card" }]);
+    chance.mockRestore();
   });
 
   it("falls when its card disappears and forgets a missing goal", () => {

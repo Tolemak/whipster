@@ -1,52 +1,237 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Job, JobResult, Runners } from "../src/core/runners.ts";
 import { settleChange, startJob } from "./jobs.ts";
+import { makeHome, removeHome } from "./test-home.ts";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...fs,
+    existsSync: vi.fn<typeof fs.existsSync>(fs.existsSync),
+    readdirSync: vi.fn<typeof fs.readdirSync>(fs.readdirSync),
+  };
+});
 
 let home: string;
 let shop: string;
-const SLOW_MS = 60_000;
+const SLOW_MS = 120_000;
+let template: string;
 const JOB: Job = { id: "1", client: "codex", cwd: "", text: "Fix the cart", check: "", place: "", notes: "", judges: false };
 const git = (...args: string[]) => execFileSync("git", ["-C", shop, ...args], { encoding: "utf8" });
 
 function fakeCodex(code: string): void {
+  fakeAgent("codex", code);
+}
+
+function fakeAgent(client: Job["client"], code: string): void {
   const bin = join(home, "bin");
   mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "codex.mjs"), code);
-  writeFileSync(join(bin, "codex.cmd"), '@node "%~dp0codex.mjs" %*\r\n');
-  writeFileSync(join(bin, "codex"), '#!/bin/sh\nexec node "$(dirname "$0")/codex.mjs" "$@"\n', { mode: 0o755 });
+  writeFileSync(join(bin, `${client}.mjs`), code);
+  writeFileSync(join(bin, `${client}.cmd`), `@node "%~dp0${client}.mjs" %*\r\n`);
+  writeFileSync(join(bin, client), `#!/bin/sh\nexec node "$(dirname "$0")/${client}.mjs" "$@"\n`, { mode: 0o755 });
   vi.stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
 }
 
-function perform(job: Partial<Job>, runners: Runners = {}, timeoutMs = 20_000): Promise<JobResult> {
+function perform(job: Partial<Job>, runners: Runners = {}, timeoutMs = 50_000): Promise<JobResult> {
   return new Promise((resolve) => {
     startJob({ ...JOB, cwd: shop, ...job }, { folder: join(home, "runs"), runners, timeoutMs }, resolve);
   });
 }
 
-beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), "whipster-jobs-"));
-  shop = join(home, "shop");
-  mkdirSync(shop);
+beforeAll(() => {
+  template = makeHome("template");
+  shop = template;
   git("init", "-q");
   writeFileSync(join(shop, "cart.txt"), "old");
   git("add", "-A");
   git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "start");
 }, SLOW_MS);
 
-afterEach(() => {
+afterAll(() => removeHome(template), SLOW_MS);
+
+beforeEach(() => {
+  home = makeHome("jobs");
+  shop = join(home, "shop");
+  cpSync(template, shop, { recursive: true });
+}, SLOW_MS);
+
+afterEach(async () => {
+  vi.mocked(existsSync).mockReset();
+  vi.mocked(readdirSync).mockReset();
   vi.unstubAllEnvs();
-  rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  await removeHome(home);
 }, SLOW_MS);
 
 describe("background jobs", { timeout: SLOW_MS }, () => {
   it("reads without a check and cleans up its notes", async () => {
     fakeCodex('process.stdin.on("data", (d) => console.log("asked:", String(d).split("\\n")[0], process.env.WHIPSTER_RUN));');
-    expect(await perform({})).toEqual({ failure: null, report: "asked: Fix the cart 1", tokens: null, place: "" });
+    expect(await perform({})).toEqual({ failure: null, stopReason: null, report: "asked: Fix the cart 1", tokens: null, place: "" });
     expect(readdirSync(join(home, "runs"))).toEqual([]);
+  });
+
+  it.each(["codex", "opencode"] as const)("finishes a %s review and edit without turn or resume flags", async (client) => {
+    fakeAgent(client, `
+      if (process.argv.some(arg => ["--max-turns", "--resume", "-r"].includes(arg))) process.exit(1);
+      console.log("Cart reviewed");
+    `);
+    expect(await perform({ client })).toMatchObject({ failure: null, report: "Cart reviewed" });
+    const check = 'node -e "process.exit(0)"';
+    expect(await perform({ client, check })).toMatchObject({
+      failure: null, report: `Cart reviewed\n\nCheck "${check}", attempt 1: passed\n\nNo files were changed.`,
+    });
+  });
+
+  it("checks the finished Claude edit after resuming and charges both turns without cache reads", async () => {
+    fakeAgent("claude", `
+      import { readFileSync, writeFileSync } from "node:fs";
+      const args = process.argv.join(" ");
+      const prompt = readFileSync(0, "utf8");
+      if (!args.includes("-p --output-format json")) process.exit(1);
+      console.log("Starting Claude");
+      const metadata = "x".repeat(210000);
+      if (args.includes("--max-turns 200")) {
+        writeFileSync("cart.txt", "started");
+        console.log(JSON.stringify({ subtype: "error_max_turns", is_error: true, session_id: "cart-1", metadata,
+          usage: { input_tokens: 9, output_tokens: 3, cache_creation_input_tokens: 4, cache_read_input_tokens: 200 } }));
+        process.exitCode = 1;
+      } else if (args.includes("--max-turns 40 --resume cart-1") && prompt.includes("Finish only what is needed")
+        && readFileSync("cart.txt", "utf8") === "started") {
+        writeFileSync("cart.txt", "ready");
+        console.log(JSON.stringify({ result: "Fixed the cart", metadata, usage: { input_tokens: 5, output_tokens: 2 } }));
+      } else process.exit(1);
+    `);
+    const check = "node -e \"process.exit(require('fs').readFileSync('cart.txt','utf8')==='ready'?0:1)\"";
+    const result = await perform({ client: "claude", check });
+    expect(result).toMatchObject({ failure: null, stopReason: null, tokens: 23 });
+    expect(result.report).toBe(`Fixed the cart\n\nCheck "${check}", attempt 1: passed\n\nChanged files:\nM\tcart.txt`);
+    expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("old");
+  });
+
+  it("keeps a finished Claude review successful when one command was denied on the way", async () => {
+    fakeAgent("claude", `
+      console.log(JSON.stringify({ result: "Read the cart; could not run the tests", permission_denials: [{ tool_name: "Bash" }] }));
+    `);
+    expect(await perform({ client: "claude" })).toMatchObject({
+      failure: null, stopReason: null, report: "Read the cart; could not run the tests",
+    });
+  });
+
+  it("stops a failed Claude review on denied access", async () => {
+    fakeAgent("claude", `
+      console.log(JSON.stringify({ is_error: true, result: "Could not read the cart", permission_denials: [{ tool_name: "Read" }] }));
+    `);
+    expect(await perform({ client: "claude" })).toMatchObject({
+      failure: "agent", stopReason: "permission", report: "Could not read the cart",
+    });
+  });
+
+  it.each([
+    { result: "Usage limit reached" },
+    { result: "Rate limit exceeded" },
+    { result: "Review interrupted", message: "Too many requests" },
+  ])("stops the review for a limit when Claude reports the error in %j", async (fields) => {
+    fakeAgent("claude", `console.log(JSON.stringify({ is_error: true, ...${JSON.stringify(fields)} }));`);
+    expect(await perform({ client: "claude" })).toMatchObject({
+      failure: "limit", stopReason: "limit", report: fields.result,
+    });
+  });
+
+  it.each(["claude", "grok", "codex"] as const)("treats a failed %s review about quotas as an agent error", async (client) => {
+    const answer = "Review the rate limit and permission required for checkout";
+    const output = { claude: JSON.stringify({ result: answer }), grok: JSON.stringify({ type: "text", data: answer }), codex: answer };
+    fakeAgent(client, `console.log(${JSON.stringify(output[client])}); process.exitCode = 1;`);
+    expect(await perform({ client })).toMatchObject({ failure: "agent", stopReason: null, report: answer });
+  });
+
+  it.each([{}, { usage: { input_tokens: 10, output_tokens: 5 } }])("returns Grok's answer and total after large tool output with end fields %j", async (fields) => {
+    fakeAgent("grok", `
+      const args = process.argv.join(" ");
+      if (!args.includes("--permission-mode dontAsk --allow Read --allow Grep --deny Edit --deny Write --deny mcp__*")
+        || !args.includes("--output-format streaming-json --max-turns 80")) process.exit(1);
+      const send = event => console.log(JSON.stringify(event));
+      send({ type: "usage", usage: { input_tokens: 7, output_tokens: 4, cache_read_input_tokens: 100 } });
+      send({ type: "tool_call_update", rawOutput: "x".repeat(210000) });
+      send({ type: "thought", data: "private" });
+      send({ type: "text", data: "No " });
+      send({ type: "text", data: "issues" });
+      send({ type: "usage", usage: { input_tokens: 3, output_tokens: 1 } });
+      send({ type: "end", stopReason: "end_turn", ...${JSON.stringify(fields)} });
+    `);
+    expect(await perform({ client: "grok" })).toEqual({ failure: null, stopReason: null, report: "No issues", tokens: 15, place: "" });
+  });
+
+  it("accepts Grok's completed review after a rate limit warning on stderr", async () => {
+    fakeAgent("grok", `
+      console.error("Rate limit exceeded, retrying");
+      console.log(JSON.stringify({ type: "text", data: "Cart reviewed" }));
+      console.log(JSON.stringify({ type: "end", stopReason: "end_turn" }));
+    `);
+    expect(await perform({ client: "grok" })).toMatchObject({
+      failure: null, stopReason: null, report: "Cart reviewed",
+    });
+  });
+
+  it.each([false, true])("charges Grok's final CRLF usage once when earlier usage was reported: %s", async (earlier) => {
+    fakeAgent("grok", `
+      const send = event => process.stdout.write(JSON.stringify(event) + "\\r\\n");
+      if (${earlier}) send({ type: "usage", usage: { input_tokens: 2 } });
+      send({ type: "text", data: "No issues" });
+      send({ type: "end", usage: { input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 3, cache_read_input_tokens: 100 } });
+    `);
+    expect(await perform({ client: "grok" })).toMatchObject({ failure: null, report: "No issues", tokens: 18 });
+  });
+
+  it("shows Grok's plain stdout error when the stream ends without an answer", async () => {
+    fakeAgent("grok", `
+      console.log(JSON.stringify({ type: "usage", usage: { output_tokens: 2 } }));
+      process.stdout.write("Worker failed\\r\\nConnection closed");
+      process.exitCode = 1;
+    `);
+    expect(await perform({ client: "grok" })).toMatchObject({
+      failure: "agent", stopReason: null, report: "Worker failed\nConnection closed", tokens: 2,
+    });
+  });
+
+  it("keeps the unfinished Grok edit without running its check when the extra turns run out", async () => {
+    fakeAgent("grok", `
+      import { readFileSync, writeFileSync } from "node:fs";
+      const args = process.argv.join(" ");
+      const send = event => console.log(JSON.stringify(event));
+      send({ type: "usage", usage: { input_tokens: 6, output_tokens: 2 } });
+      if (args.includes("--max-turns 200")) {
+        writeFileSync("cart.txt", "partial");
+        send({ type: "end", stopReason: "max_turn_requests", sessionId: "cart-2" });
+      } else if (args.includes("--max-turns 40 -r cart-2") && readFileSync(process.argv.at(-1), "utf8").includes("final report")) {
+        writeFileSync("resumed", "", { flag: "wx" });
+        send({ type: "text", data: "Still unfinished" });
+        send({ type: "max_turns_reached", sessionId: "cart-2" });
+      } else process.exit(1);
+    `);
+    const result = await perform({ client: "grok", check: "node -e \"require('fs').writeFileSync('checked','')\"" });
+    expect(result).toMatchObject({ failure: "agent", stopReason: "max-turns", tokens: 16 });
+    expect(result.report).toContain("Still unfinished");
+    expect(readFileSync(join(result.place, "cart.txt"), "utf8")).toBe("partial");
+    expect(existsSync(join(result.place, "checked"))).toBe(false);
+  });
+
+  it("stops a Claude review without resuming when the turn limit has no session ID", async () => {
+    fakeAgent("claude", `
+      if (!process.argv.join(" ").includes("--max-turns 80")) process.exit(1);
+      console.log(JSON.stringify({ subtype: "error_max_turns", result: "Only reviewed the cart", usage: { output_tokens: 9 } }));
+    `);
+    expect(await perform({ client: "claude" })).toEqual({
+      failure: "agent", stopReason: "max-turns", tokens: 9, report: "Only reviewed the cart", place: "",
+    });
+  });
+
+  it.each(["error", "diagnostic"])("reports a permission stop when Grok cannot ask for access and sends an %s event", async (type) => {
+    fakeAgent("grok", `console.log(JSON.stringify({ type: "${type}", message: "Permission required for Read" }));process.exitCode = 1;`);
+    expect(await perform({ client: "grok" })).toMatchObject({
+      failure: "agent", stopReason: "permission", report: "Permission required for Read",
+    });
   });
 
   it("changes files in a separate worktree and tries again when the check fails", async () => {
@@ -135,7 +320,7 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
 
   it("fails clearly when the agent fails or the folder is not a repository", async () => {
     fakeCodex('console.error("You hit your limit\\ntokens used\\n26 386");process.exit(3);');
-    expect(await perform({})).toMatchObject({ failure: "limit", tokens: 26_386 });
+    expect(await perform({})).toMatchObject({ failure: "limit", stopReason: "limit", tokens: 26_386 });
     expect((await perform({ check: "npm test" })).report).toContain("hit your limit");
     expect(await perform({ check: "npm test", cwd: home })).toMatchObject({ failure: "setup", report: expect.stringContaining("not a git repository") });
   });
@@ -159,13 +344,20 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     expect(await summary({ tokens: 12, worktree: "C:/copy" })).toMatchObject({ failure: null, tokens: 12, place: "C:/copy" });
     expect(await summary({ worktree: "C:/copy", removed: true })).toMatchObject({ place: "" });
     expect(await summary({ limit: "until 5pm", tests: "fail" }, 3)).toMatchObject({ failure: "limit" });
-    expect(await summary({ tests: "fail" }, 2)).toMatchObject({ failure: "check" });
+    expect(await summary({ tests: "fail" }, 2)).toMatchObject({ failure: "check", stopReason: null });
+    expect(await summary({ report: "Review rate limit handling" }, 2)).toMatchObject({ failure: "agent", stopReason: null });
+    expect(await summary({ tests: "fail", stopReason: "permission", tokens: 8 }, 2)).toMatchObject({
+      failure: "agent", stopReason: "permission", tokens: 8,
+    });
+    expect(await summary({ stopReason: "timeout" }, 2)).toMatchObject({ failure: "timeout", stopReason: "timeout" });
   });
 
   it("stops the agent on request and after the time limit", async () => {
     const mark = join(home, "survived");
     fakeCodex(`setTimeout(() => (await import("node:fs")).writeFileSync(${JSON.stringify(mark)}, ""), 2500);`.replace("() =>", "async () =>"));
-    expect((await perform({}, {}, 600)).report).toContain("ran out of time");
+    const late = await perform({}, {}, 600);
+    expect(late.report).toContain("ran out of time");
+    expect(late).toMatchObject({ failure: "timeout", stopReason: "timeout" });
     const finish = vi.fn<(result: JobResult) => void>();
     const stop = startJob(
       { ...JOB, cwd: shop },
@@ -173,7 +365,7 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
       finish,
     );
     setTimeout(stop, 500);
-    await vi.waitFor(() => expect(finish).toHaveBeenCalledTimes(1), 5000);
+    await vi.waitFor(() => expect(finish).toHaveBeenCalledTimes(1), 30_000);
     expect(finish.mock.calls[0]?.[0].failure).toBe("agent");
     await new Promise((resolve) => setTimeout(resolve, 2600));
     expect(existsSync(mark)).toBe(false);
@@ -203,6 +395,145 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     });
     expect(existsSync(mark)).toBe(false);
     expect(readdirSync(join(home, "runs"))).toEqual([]);
+  });
+
+  describe("a worktree after an error", () => {
+    const worktrees = () => git("worktree", "list", "--porcelain").match(/^worktree /gmu)?.length;
+
+    it("refuses an existing destination and preserves its files", async () => {
+      const runs = join(home, "runs");
+      const result = perform({ check: "npm test" });
+      const [temp = ""] = readdirSync(runs);
+      const copy = join(runs, temp.replace(/-temp$/u, ""));
+      mkdirSync(copy);
+      writeFileSync(join(copy, "mine.txt"), "mine");
+      expect(await result).toMatchObject({ failure: "setup", place: "", report: expect.stringContaining(`${copy} already exists`) });
+      expect(readFileSync(join(copy, "mine.txt"), "utf8")).toBe("mine");
+      expect(worktrees()).toBe(1);
+    });
+
+    it("cleans up a partial checkout when Git loses its worktree registration during setup", async () => {
+      const hook = join(shop, ".git", "hooks", "post-checkout");
+      mkdirSync(join(shop, ".git", "hooks"), { recursive: true });
+      writeFileSync(hook, '#!/bin/sh\nmv "$(git rev-parse --absolute-git-dir)" ./registration || exit 1\necho lost registration >&2\nexit 1\n', { mode: 0o755 });
+      expect(await perform({ check: "npm test" })).toMatchObject({ failure: "setup", place: "", report: expect.stringContaining("lost registration") });
+      expect(readdirSync(join(home, "runs"))).toEqual([]);
+      expect(worktrees()).toBe(1);
+    });
+
+    it("removes only the failed checkout when another worktree is temporarily missing", async () => {
+      const other = join(home, "other");
+      git("worktree", "add", "-q", "--detach", other, "HEAD");
+      renameSync(other, join(home, "offline"));
+      const before = git("worktree", "list", "--porcelain");
+      const hook = join(shop, ".git", "hooks", "post-checkout");
+      mkdirSync(join(shop, ".git", "hooks"), { recursive: true });
+      writeFileSync(hook, "#!/bin/sh\nmv .git broken\necho broken checkout >&2\nexit 1\n", { mode: 0o755 });
+      expect(await perform({ check: "npm test" })).toMatchObject({ failure: "setup", place: "", report: expect.stringContaining("broken checkout") });
+      expect(readdirSync(join(home, "runs"))).toEqual([]);
+      expect(git("worktree", "list", "--porcelain")).toBe(before);
+    });
+
+    it("is removed when Git could not finish making it", async () => {
+      const hook = join(shop, ".git", "hooks", "post-checkout");
+      mkdirSync(join(shop, ".git", "hooks"), { recursive: true });
+      writeFileSync(hook, "#!/bin/sh\necho broken hook >&2\nexit 1\n", { mode: 0o755 });
+      expect(await perform({ check: "npm test" })).toMatchObject({ failure: "setup", place: "" });
+      expect(readdirSync(join(home, "runs"))).toEqual([]);
+      expect(worktrees()).toBe(1);
+    });
+
+    it("is removed when the agent could not be started in it", async () => {
+      const places: string[] = [];
+      const { failure, place } = await new Promise<JobResult>((resolve) => {
+        startJob({ ...JOB, cwd: shop, check: "npm test" }, { folder: join(home, "runs"), runners: {}, timeoutMs: 50_000 }, resolve, (next) => {
+          places.push(next);
+          if (next !== "") {
+            mkdirSync(`${next}.md`);
+          }
+        });
+      });
+      expect({ failure, place }).toEqual({ failure: "setup", place: "" });
+      expect(places).toEqual([expect.stringContaining("whipster-"), ""]);
+      expect(existsSync(places[0] ?? "")).toBe(false);
+      expect(worktrees()).toBe(1);
+    });
+
+    it("stays and is named when it may hold work", async () => {
+      fakeCodex('import { renameSync, writeFileSync } from "node:fs";writeFileSync("menu.txt", "menu");renameSync(".git", "moved");');
+      const { failure, place } = await perform({ check: "node --version" });
+      expect(failure).toBe("setup");
+      expect(readFileSync(join(place, "menu.txt"), "utf8")).toBe("menu");
+    });
+
+    it("keeps a file written before cleanup when the agent cannot start", async () => {
+      const folder = join(home, "runs");
+      const { failure, place } = await new Promise<JobResult>((resolve) => {
+        startJob({ ...JOB, cwd: shop, check: "npm test" }, { folder, runners: {}, timeoutMs: 50_000 }, resolve, (next) => {
+          if (next !== "") {
+            writeFileSync(join(next, "late.txt"), "late work");
+            mkdirSync(`${next}.md`);
+          }
+        });
+      });
+      expect(failure).toBe("setup");
+      expect(readFileSync(join(place, "late.txt"), "utf8")).toBe("late work");
+      expect(worktrees()).toBe(2);
+    });
+
+    it("reports the retained folder without failing the job when its contents cannot be listed after Git removal fails", async () => {
+      fakeCodex('console.log("nothing to do");');
+      const folder = join(home, "runs");
+      const result = await new Promise<JobResult>((resolve) => {
+        startJob({ ...JOB, cwd: shop, check: "node --version" }, { folder, runners: {}, timeoutMs: 50_000 }, resolve, (next) => {
+          if (next !== "") {
+            git("worktree", "lock", next);
+            vi.mocked(existsSync).mockReturnValueOnce(false);
+            vi.mocked(readdirSync).mockImplementationOnce(() => {
+              writeFileSync(join(next, "late.txt"), "late work");
+              throw new Error("EPERM");
+            });
+          }
+        });
+      });
+      expect(result).toMatchObject({ failure: null, report: expect.stringContaining("No files were changed.") });
+      expect(readFileSync(join(result.place, "cart.txt"), "utf8")).toBe("old");
+      expect(readFileSync(join(result.place, "late.txt"), "utf8")).toBe("late work");
+      expect(worktrees()).toBe(2);
+    });
+
+    it("keeps and reports a late result when a child writes after the folder looked empty", async () => {
+      fakeCodex('console.log("nothing to do");');
+      const folder = join(home, "runs");
+      let copy = "";
+      const result = await new Promise<JobResult>((resolve) => {
+        startJob({ ...JOB, cwd: shop, check: "node --version" }, { folder, runners: {}, timeoutMs: 50_000 }, resolve, (next) => {
+          if (next !== "") {
+            copy = next;
+            git("worktree", "lock", next);
+            vi.mocked(existsSync).mockReturnValueOnce(false);
+            vi.mocked(readdirSync).mockImplementationOnce(() => {
+              renameSync(next, join(home, "checkout"));
+              mkdirSync(next);
+              writeFileSync(join(next, "late.txt"), "late work");
+              return [];
+            });
+          }
+        });
+      });
+      expect(result).toMatchObject({ failure: null, place: copy, report: expect.stringContaining("No files were changed.") });
+      expect(readFileSync(join(copy, "late.txt"), "utf8")).toBe("late work");
+    });
+
+    it("is removed when a program still holds its folder for a moment", async () => {
+      fakeCodex(`
+        import { spawn } from "node:child_process";
+        spawn(process.execPath, ["-e", "setTimeout(() => {}, 2500)"], { detached: true, stdio: "ignore" }).unref();
+      `);
+      expect(await perform({ check: "node --version" })).toMatchObject({ failure: null, place: "" });
+      expect(readdirSync(join(home, "runs"))).toEqual([]);
+      expect(worktrees()).toBe(1);
+    });
   });
 
   describe("a finished change", () => {

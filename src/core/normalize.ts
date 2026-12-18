@@ -13,7 +13,7 @@ const KINDS: Readonly<Record<string, EventKind>> = {
   SessionEnd: "end",
 };
 
-const SPAWN_TOOLS: ReadonlySet<string> = new Set(["Agent", "Task", "spawn_agent", "spawn_subagent"]);
+const SPAWN_TOOLS: ReadonlySet<string> = new Set(["Agent", "Task", "Workflow", "spawn_agent", "spawn_subagent"]);
 
 export function sourceOf(client: Client, entrypoint: string): Source {
   if (client !== "claude") {

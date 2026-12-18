@@ -28,9 +28,9 @@ export type RoamerEvent =
   | { readonly type: "hit"; readonly x: number; readonly y: number; readonly platform: string; readonly real: boolean };
 
 const GRAVITY = 1700;
-const WALK_SPEED = 150;
+const WALK_SPEED = 110;
 const RUN_SPEED = 520;
-const JUMP_CLEARANCE = 70;
+const JUMP_CLEARANCE = 44;
 const ARRIVED_PX = 4;
 const MAX_THROW = 1300;
 const MAX_STEP_S = 0.05;
@@ -40,8 +40,12 @@ const ROPE_PASSES = 6;
 const HIT_AT_S = 0.34;
 const STRIKE_LASTS_S = 0.8;
 const REST_S = 0.9;
+const IDLE_REST_S = 3;
+const IDLE_REST_SPREAD_S = 4;
+const PREY_CHANCE = 0.35;
+const STAY_CHANCE = 0.75;
 
-export const HEAD_HEIGHT = 84;
+export const HEAD_HEIGHT = 124;
 export const REACH = 92;
 
 export class Roamer {
@@ -62,7 +66,7 @@ export class Roamer {
   private rest = 0;
   private readonly random: () => number;
 
-  constructor(random: () => number = Math.random) {
+  constructor(random: () => number = () => Math.random()) {
     this.random = random;
     this.rope = Array.from({ length: ROPE_POINTS }, () => ({ x: this.x, y: this.y, px: this.x, py: this.y }));
   }
@@ -70,12 +74,12 @@ export class Roamer {
   get hand(): Point {
     const swing = this.strikeTime;
     if (swing === null) {
-      return { x: this.x + this.facing * 26, y: this.y - 24 + Math.sin(this.stride) * 2 };
+      return { x: this.x + this.facing * 24, y: this.y - 46 + Math.sin(this.stride) * 2 };
     }
     if (swing < HIT_AT_S * 0.75) {
-      return { x: this.x - this.facing * 8, y: this.y - 88 };
+      return { x: this.x - this.facing * 6, y: this.y - 122 };
     }
-    return { x: this.x + this.facing * 34, y: this.y - 34 };
+    return { x: this.x + this.facing * 40, y: this.y - 66 };
   }
 
   send(goal: Goal): void {
@@ -88,7 +92,9 @@ export class Roamer {
       return;
     }
     const prey = platforms.filter(({ session }) => session !== null && busy.has(session));
-    const pool = prey.length > 0 && this.random() < 0.7 ? prey : platforms;
+    const here = platforms.filter(({ id }) => id === this.platform);
+    const hunting = prey.length > 0 && this.random() < PREY_CHANCE;
+    const pool = hunting ? prey : here.length > 0 && this.random() < STAY_CHANCE ? here : platforms;
     const pick = pool[Math.floor(this.random() * pool.length)];
     if (pick !== undefined) {
       const strike = prey.includes(pick);
@@ -175,7 +181,7 @@ export class Roamer {
       return;
     }
     this.goal = null;
-    this.rest = REST_S;
+    this.rest = this.restAfter(goal);
   }
 
   private strike(dt: number, ground: Platform, events: RoamerEvent[]): void {
@@ -188,9 +194,13 @@ export class Roamer {
     }
     if (now >= STRIKE_LASTS_S) {
       this.strikeTime = null;
+      this.rest = this.restAfter(this.goal);
       this.goal = null;
-      this.rest = REST_S;
     }
+  }
+
+  private restAfter(goal: Goal | null): number {
+    return goal?.real === true ? REST_S : IDLE_REST_S + this.random() * IDLE_REST_SPREAD_S;
   }
 
   private jump(x: number, target: Platform): void {

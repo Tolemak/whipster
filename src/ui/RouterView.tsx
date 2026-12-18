@@ -33,14 +33,15 @@ function newFlow(name: string, connected: AppState["connected"]): Flow {
     id: crypto.randomUUID(),
     name,
     main,
-    pools: [{ id: crypto.randomUUID(), name: "tests", providers, pick: "smart", ask: true, background: true, shared: false, decider: "lead" }],
+    pools: [{ id: crypto.randomUUID(), name: "tests", providers, pick: "smart", ask: true, background: true, shared: false, decider: "lead", models: {} }],
   };
 }
 
 function detailsOf(task: RouterTask, text: Messages, lang: Lang): string {
   const spent = task.endedAt === null ? [] : [duration(task.endedAt - task.sentAt)];
   const tokens = task.tokens === null ? [] : [`${new Intl.NumberFormat(lang, { notation: "compact" }).format(task.tokens)} ${text.tokens}`];
-  const failure = task.failure === null ? [] : [text.failures[task.failure]];
+  const reason = task.stopReason ?? task.failure;
+  const failure = reason === null ? [] : [reason === "permission" || reason === "max-turns" ? text.stops[reason] : text.failures[reason]];
   const decision = task.decision === null ? [] : [text.decisions[task.decision]];
   return ["", ...spent, ...tokens, ...failure, ...decision].join(" · ");
 }

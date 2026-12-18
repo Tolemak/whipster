@@ -1,4 +1,4 @@
-import { oneOf, VERDICTS, type Failure, type Verdict } from "./history.ts";
+import { oneOf, VERDICTS, type Failure, type StopReason, type Verdict } from "./history.ts";
 import { asArray, asObject, asString } from "./json.ts";
 import { CLIENTS, type Client } from "./types.ts";
 
@@ -8,6 +8,8 @@ export interface Job {
   readonly cwd: string;
   readonly text: string;
   readonly check: string;
+  readonly model?: string;
+  readonly effort?: string;
   readonly place: string;
   readonly notes: string;
   readonly judges: boolean;
@@ -19,6 +21,7 @@ export type Mode = "read" | "run" | "edit";
 
 export interface JobResult {
   readonly failure: Failure | null;
+  readonly stopReason: StopReason | null;
   readonly report: string;
   readonly tokens: number | null;
   readonly place: string;
@@ -36,9 +39,9 @@ export type Runners = Readonly<Partial<Record<Client, Runner>>>;
 
 const DEFAULTS: Readonly<Record<Client, Readonly<Record<Mode, string>>>> = {
   claude: {
-    read: "claude -p --tools Read,Glob,Grep",
-    run: "claude -p --tools Bash,Read,Glob,Grep,Write,Edit,WebFetch,WebSearch --allowedTools Bash,Write,Edit,WebFetch,WebSearch",
-    edit: "claude -p --permission-mode acceptEdits",
+    read: "claude -p --output-format json --tools Read,Glob,Grep",
+    run: "claude -p --output-format json --tools Bash,Read,Glob,Grep,Write,Edit,WebFetch,WebSearch --allowedTools Bash,Write,Edit,WebFetch,WebSearch",
+    edit: "claude -p --output-format json --permission-mode acceptEdits",
   },
   codex: {
     read: "codex exec --skip-git-repo-check -c approval_policy=never --sandbox read-only -",
@@ -46,9 +49,9 @@ const DEFAULTS: Readonly<Record<Client, Readonly<Record<Mode, string>>>> = {
     edit: "codex exec --skip-git-repo-check -c approval_policy=never --sandbox workspace-write -",
   },
   grok: {
-    read: "grok --sandbox read-only --permission-mode dontAsk --allow Read --allow Grep --prompt-file",
-    run: "grok --sandbox workspace --permission-mode dontAsk --allow Read --allow Grep --allow Bash --allow Write --allow Edit --allow WebFetch --prompt-file",
-    edit: "grok --sandbox workspace --permission-mode acceptEdits --prompt-file",
+    read: "grok --sandbox read-only --permission-mode dontAsk --allow Read --allow Grep --deny Edit --deny Write --deny \"mcp__*\" --output-format streaming-json",
+    run: "grok --sandbox workspace --permission-mode dontAsk --allow Read --allow Grep --allow Bash --allow Write --allow Edit --allow WebFetch --output-format streaming-json",
+    edit: "grok --sandbox workspace --permission-mode acceptEdits --output-format streaming-json",
   },
   opencode: {
     read: "opencode run --agent plan",
@@ -72,6 +75,16 @@ export function parseRunners(value: unknown): Runners {
   );
 }
 
+const MODEL_FLAG: Readonly<Record<Client, string>> = { claude: "--model", codex: "-m", grok: "-m", opencode: "--model" };
+
+function flagsOf(job: Job): readonly string[] {
+  const model = job.model === undefined ? [] : [MODEL_FLAG[job.client], `"${job.model}"`];
+  if (job.effort === undefined || job.client === "opencode") {
+    return model;
+  }
+  return [...model, ...(job.client === "codex" ? ["-c", `model_reasoning_effort=${job.effort}`] : ["--effort", job.effort])];
+}
+
 export function modeOf(job: Pick<Job, "check" | "output">): Mode {
   if (job.check !== "") {
     return "edit";
@@ -79,9 +92,16 @@ export function modeOf(job: Pick<Job, "check" | "output">): Mode {
   return (job.output ?? "") === "" ? "read" : "run";
 }
 
-export function defaultCommand(job: Job, brief: string): string {
-  const command = DEFAULTS[job.client][modeOf(job)];
-  return job.client === "grok" ? `${command} "${brief}"` : command;
+export function defaultCommand(job: Job, brief: string, session = ""): string {
+  const words = DEFAULTS[job.client][modeOf(job)].split(" ");
+  const command = words.toSpliced(job.client === "codex" || job.client === "opencode" ? 2 : 1, 0, ...flagsOf(job)).join(" ");
+  if (job.client !== "grok" && job.client !== "claude") {
+    return command;
+  }
+  const turns = session !== "" ? 40 : job.check === "" ? 80 : 200;
+  const resume = session === "" ? "" : ` ${job.client === "grok" ? "-r" : "--resume"} ${session}`;
+  const prompt = job.client === "grok" ? ` --prompt-file "${brief}"` : "";
+  return `${command} --max-turns ${turns}${resume}${prompt}`;
 }
 
 export function ownCommand(runner: Runner, job: Job, brief: string, run: string): readonly string[] {
@@ -91,8 +111,15 @@ export function ownCommand(runner: Runner, job: Job, brief: string, run: string)
     ["{brief}", brief],
     ["{check}", job.check],
     ["{output}", job.output ?? ""],
+    ["{model}", job.model ?? ""],
+    ["{effort}", job.effort ?? ""],
   ]);
-  return runner[modeOf(job)].map((word) => values.get(word) ?? word);
+  const words = runner[modeOf(job)];
+  const unset = (word: string | undefined) => (word === "{model}" || word === "{effort}") && values.get(word) === "";
+  return words.flatMap((word, index) => {
+    const isFlag = word.startsWith("-") && unset(words[index + 1]);
+    return isFlag || unset(word) ? [] : [values.get(word) ?? word];
+  });
 }
 
 export function ownRunner(runners: Runners, job: Job): Runner | undefined {
@@ -104,13 +131,15 @@ export function briefOf(job: Job, isHere = false): string {
   const rules: Readonly<Record<Mode, string>> = {
     read: "Only read and analyse. Do not change any files.",
     run: `You may run commands and scripts and use the network. Write files only in ${job.output}. Do not change, add or delete any other file, and do not commit. Whipster reports tracked files that change while you work.`,
-    edit: `Change files only in the current folder. Do not commit. Your work is then checked with: ${job.check}`,
+    edit: `Your work is then checked with: ${job.check}`,
   };
   const shared = (job.share ?? []).length === 0 ? "" : `\n${sharedNote(job.share ?? [])}`;
   const rule = `${rules[modeOf(job)]}${modeOf(job) === "edit" ? shared : ""}`;
   const where = isHere ? "is already in this folder" : `is in ${job.place}; read it there and start from it`;
   const notes = job.notes === "" ? "" : `\n\nAn earlier attempt ${where}. It was sent back with these notes:\n${job.notes}`;
-  return `${job.text}${notes}\n\n${rule}\nEnd with a short report: what you did, what you could not check and what is left.\n`;
+  return `${job.text}${notes}\n\nWork only in the current folder. Never commit or change branches. ${rule}
+Run each shell command alone. Do not use cd or Set-Location or chain commands with ; or &&. Headless runs cannot ask for approval.
+End with a short report: what you did, what you could not check and what is left.\n`;
 }
 
 export function sharedNote(share: readonly string[]): string {

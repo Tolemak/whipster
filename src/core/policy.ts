@@ -25,6 +25,22 @@ const CHECKER =
   /^(?:npm|pnpm|yarn|bun|node|deno|tsc|vitest|jest|eslint|oxlint|pytest|python3?|py|uv|ruff|mypy|cargo|go|php|composer|phpunit|make|dotnet|mvn|gradle|bundle|rake|(?:\.\/)?(?:gradlew|mvnw|vendor\/bin\/[\w-]+))$/u;
 const AUTO_INSTALL = /^(?:--yes|-y)(?:=|$)/iu;
 const PACKAGE_RUNNER = /^(?:npx|bunx|uvx|pipx|dlx|pnx)$/iu;
+const PYTHON_INSTALLER = /^(?:pip[\d.]*|easy_install|ensurepip)(?:\.__main__)?$/iu;
+const INSTALL = /^(?:i|in|ins|inst\w*|isnt\w*|isntall|install-\w+|it|cit|a|add|up|update|upgrade|udpate|link|ln|pack)$/iu;
+const FETCHERS: readonly (readonly [RegExp, RegExp])[] = [
+  [/^(?:npm|pnpm|yarn|bun)$/u, /^(?:exec|x|create|init|global)$/iu],
+  [/^(?:python3?|py)$/u, /^-m(?:pip|easy_install|ensurepip)/iu],
+  [/^pip[\d.]*$/u, /^(?:install|download|wheel)$/iu],
+  [/^easy_install$/u, /./u],
+  [/^uv$/u, /^(?:(?:tool|pip|add)$|--with(?:=|$))/iu],
+  [/^go$/u, /^(?:get|install|-mod=mod)$|@/iu],
+  [/^cargo$/u, /^(?:install|add)$/iu],
+  [/^composer$/u, /^(?:require|req|r|global|create-project)$/iu],
+  [/^bundle$/u, /^add$/iu],
+  [/^dotnet$/u, /^(?:add|tool|install)$/iu],
+  [/^deno$/u, /^(?:(?:add|install)$|npm:|jsr:|https?:)/iu],
+  [/^(?:mvn|(?:\.\/)?mvnw)$/u, /^[^:=]+:[^:]+:|^dependency:get$/u],
+];
 const OUTWARD = /(?:^|:)(?:publish|unpublish|deploy|release|push|upload|login)(?:$|:)|^(?:-g|--global|--location=global)$/iu;
 const SENSITIVE =
   /(?:^|[\\/:=])(?:\.env[^\\/]*|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.git-credentials|auth\.json|credentials[^\\/]*|secrets?[^\\/]*|id_(?:rsa|ed25519|ecdsa)[^\\/]*|[^\\/]*\.(?:pem|key|pfx|p12|kdbx))(?:$|[\\/])/iu;
@@ -33,6 +49,12 @@ const READ_TOOLS: Readonly<Record<string, string>> = { Read: "file_path", Glob: 
 export function canonical(path: string): string {
   const slashes = path.replaceAll("\\", "/").replace(/\/+$/u, "");
   return /^[a-z]:/iu.test(slashes) ? slashes.toLowerCase() : slashes;
+}
+
+export function mainRepoOf(gitFile: string): string | null {
+  const gitdir = /^gitdir:\s*(.+?)\s*$/mu.exec(gitFile)?.[1]?.replaceAll("\\", "/");
+  const at = gitdir?.lastIndexOf("/.git/worktrees/") ?? -1;
+  return gitdir === undefined || at <= 0 ? null : gitdir.slice(0, at);
 }
 
 export function isInside(path: string, folder: string): boolean {
@@ -70,17 +92,20 @@ export function isSafeCommand(command: string, rules: readonly string[]): boolea
   });
 }
 
-function runsPackage([command = "", ...args]: readonly string[]): boolean {
-  if (args.some((arg) => PACKAGE_RUNNER.test(arg))) {
+function runsPackage(words: readonly string[]): boolean {
+  return words.slice(1).some((word) => PACKAGE_RUNNER.test(word)) || words.some((_, index) => fetches(words.slice(index)));
+}
+
+function fetches([program = "", ...args]: readonly string[]): boolean {
+  const command = program.replace(/^.*\//u, "").replace(/\.(?:phar|exe|cmd|bat|__main__)$/iu, "");
+  if (/^(?:python3?|py)$/u.test(command) && args.some((arg, index) => arg === "-m" && PYTHON_INSTALLER.test(args[index + 1] ?? ""))) {
     return true;
   }
-  if (/^(?:npm|pnpm|yarn|bun)$/u.test(command)) {
-    return args.some((arg) => /^(?:exec|x|create|init)$/iu.test(arg));
+  const install = /^(?:npm|pnpm|yarn|bun)$/u.test(command) ? args.findIndex((arg) => INSTALL.test(arg)) : -1;
+  if (install >= 0 && args.slice(install + 1).some((arg) => !arg.startsWith("-"))) {
+    return true;
   }
-  if (command === "uv") {
-    return args.some((arg) => /^(?:tool$|--with(?:=|$))/iu.test(arg));
-  }
-  return command === "deno" && args.some((arg) => /^(?:npm:|jsr:|https?:)/iu.test(arg));
+  return FETCHERS.some(([tool, word]) => tool.test(command) && args.some((arg) => word.test(arg)));
 }
 
 export function isPlainCheck(check: string): boolean {

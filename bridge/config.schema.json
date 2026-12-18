@@ -2,6 +2,15 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Whipster",
   "type": "object",
+  "definitions": {
+    "choice": {
+      "type": "object",
+      "properties": {
+        "model": { "type": "string", "pattern": "^([\\w.:/\\[\\]-]{1,80})?$" },
+        "effort": { "enum": ["low", "medium", "high", "xhigh", null] }
+      }
+    }
+  },
   "properties": {
     "settings": {
       "type": "object",
@@ -257,6 +266,18 @@
                       "type": "boolean",
                       "default": false,
                       "description": "Workers may pass on parts of a task."
+                    },
+                    "models": {
+                      "type": "object",
+                      "description": "Model and effort per agent for light, standard and hard tasks in the background.",
+                      "additionalProperties": {
+                        "type": "object",
+                        "properties": {
+                          "light": { "$ref": "#/definitions/choice" },
+                          "standard": { "$ref": "#/definitions/choice" },
+                          "hard": { "$ref": "#/definitions/choice" }
+                        }
+                      }
                     }
                   }
                 }
@@ -268,7 +289,7 @@
     },
     "commands": {
       "type": "object",
-      "description": "Your own commands for background work, used in place of the built-in ones.",
+      "description": "Your own background commands. Words {folder}, {run}, {brief}, {check}, {output}, {model} and {effort} are filled in. An empty {model} or {effort} is left out with the flag before it. Print one JSON object with optional tokens (number), stopReason (null, max-turns, permission, limit or timeout), tests (pass, fail, not run or none), limit (nonempty text when out of quota), worktree (absolute path), removed (true if deleted) and report paths. Exit with a nonzero code on failure.",
       "properties": {
         "claude": {
           "type": "object",
@@ -282,7 +303,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "Command for tasks that only read. {folder}, {run} and {brief} are filled in."
+              "description": "Program and arguments for reading. Use separate arguments for {folder} (task folder), {run} (unique run name) and {brief} (task file)."
             },
             "run": {
               "type": "array",
@@ -296,14 +317,14 @@
               "items": {
                 "type": "string"
               },
-              "description": "Command for tasks that change files. {check} is also filled in."
+              "description": "Program and arguments for editing in a separate worktree. As for read, plus {check} for the whole check command. The program creates the worktree and runs the check."
             },
             "report": {
               "type": "array",
               "items": {
                 "type": "string"
               },
-              "description": "Fields of the printed JSON that may hold the path of a report file."
+              "description": "Names of printed JSON fields in order. The first nonempty path points to a UTF-8 report file. Use absolute paths."
             }
           }
         },
@@ -319,7 +340,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "Command for tasks that only read. {folder}, {run} and {brief} are filled in."
+              "description": "Program and arguments for reading. Use separate arguments for {folder} (task folder), {run} (unique run name) and {brief} (task file)."
             },
             "run": {
               "type": "array",
@@ -333,14 +354,14 @@
               "items": {
                 "type": "string"
               },
-              "description": "Command for tasks that change files. {check} is also filled in."
+              "description": "Program and arguments for editing in a separate worktree. As for read, plus {check} for the whole check command. The program creates the worktree and runs the check."
             },
             "report": {
               "type": "array",
               "items": {
                 "type": "string"
               },
-              "description": "Fields of the printed JSON that may hold the path of a report file."
+              "description": "Names of printed JSON fields in order. The first nonempty path points to a UTF-8 report file. Use absolute paths."
             }
           }
         },
@@ -356,7 +377,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "Command for tasks that only read. {folder}, {run} and {brief} are filled in."
+              "description": "Program and arguments for reading. Use separate arguments for {folder} (task folder), {run} (unique run name) and {brief} (task file)."
             },
             "run": {
               "type": "array",
@@ -370,14 +391,14 @@
               "items": {
                 "type": "string"
               },
-              "description": "Command for tasks that change files. {check} is also filled in."
+              "description": "Program and arguments for editing in a separate worktree. As for read, plus {check} for the whole check command. The program creates the worktree and runs the check."
             },
             "report": {
               "type": "array",
               "items": {
                 "type": "string"
               },
-              "description": "Fields of the printed JSON that may hold the path of a report file."
+              "description": "Names of printed JSON fields in order. The first nonempty path points to a UTF-8 report file. Use absolute paths."
             }
           }
         },
@@ -393,7 +414,7 @@
               "items": {
                 "type": "string"
               },
-              "description": "Command for tasks that only read. {folder}, {run} and {brief} are filled in."
+              "description": "Program and arguments for reading. Use separate arguments for {folder} (task folder), {run} (unique run name) and {brief} (task file)."
             },
             "run": {
               "type": "array",
@@ -407,14 +428,14 @@
               "items": {
                 "type": "string"
               },
-              "description": "Command for tasks that change files. {check} is also filled in."
+              "description": "Program and arguments for editing in a separate worktree. As for read, plus {check} for the whole check command. The program creates the worktree and runs the check."
             },
             "report": {
               "type": "array",
               "items": {
                 "type": "string"
               },
-              "description": "Fields of the printed JSON that may hold the path of a report file."
+              "description": "Names of printed JSON fields in order. The first nonempty path points to a UTF-8 report file. Use absolute paths."
             }
           }
         }

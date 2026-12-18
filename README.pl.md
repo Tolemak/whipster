@@ -1,6 +1,6 @@
 # Whipster
 
-Pikselowa kotodziewczynka z biczem, która chodzi po pulpicie, pilnuje agentów AI, odpowiada na proste prośby o zgodę i pogania agentów, gdy kończą za wcześnie. Dla osób, które uruchamiają kilku agentów naraz.
+Pikselowa kotodziewczynka z biczem, która mieszka w oknie Whipstera, pilnuje agentów AI, odpowiada na proste prośby o zgodę i pogania agentów, gdy kończą za wcześnie. Dla osób, które uruchamiają kilku agentów naraz.
 
 [English version](README.md)
 
@@ -25,7 +25,7 @@ Instalatory są w [najnowszym wydaniu](https://github.com/Tolemak/whipster/relea
 ## Co robi
 
 - Zbiera w jednym panelu sesje z Claude Code, Codexa, Groka i OpenCode.
-- Zatwierdza polecenia z listy, np. `npm test` i `git status`. Reszta czeka w dymku na kliknięcie.
+- Zatwierdza polecenia z listy, np. `npm test` i `git status`. Reszta czeka w panelu na kliknięcie, a gdy panel jest schowany, pojawia się powiadomienie systemowe.
 - Strzela z bicza, gdy agent kończy turę, a w planie zostały otwarte kroki, i odsyła go do pracy. Ciosy z patrolu są tylko na pokaz.
 - Liczy każdą zmianę (zgody, strzały, zadania skończone po strzale) i oznacza agenta, który milczy od dziesięciu minut.
 - Wysuwa na wierzch okno sesji (Windows; macOS niesprawdzony, Linux nieobsługiwany).
@@ -41,7 +41,7 @@ Bicz jest potwierdzony w prawdziwej sesji Claude Code w aplikacji desktopowej, r
 
 ## Router i zużycie
 
-Zakładka **Router** rozdziela pracę między agentów: tworzysz zbiorniki, np. na testy albo przegląd, a zadanie bierze wolny agent z dużym zapasem limitu, w tle albo w swojej otwartej sesji. Agenci łączą się z nią przez MCP. Szczegóły: [router i ustawienia](docs/router.pl.md).
+Zakładka **Router** rozdziela pracę między agentów: tworzysz zbiorniki, np. na testy albo przegląd, a zadanie bierze wolny agent z dużym zapasem limitu, w tle albo w swojej otwartej sesji. Agenci łączą się z nią przez MCP. Szczegóły: [router i ustawienia](docs/router.pl.md) oraz [komendy w tle](docs/runners.pl.md).
 
 Zakładka **Zużycie** pokazuje, ile zostało z każdego abonamentu, i szacuje koszt według cennika API: [zużycie](docs/usage.pl.md).
 
@@ -52,7 +52,7 @@ npm ci
 npm start
 ```
 
-Kliknij postać, aby otworzyć panel, i wybierz **Podłącz** przy narzędziu. Whipster pokazuje plik, który zmieni, i zostawia kopię `.whipster.bak`. Codex poprosi o zaufanie nowym hookom w `/hooks`; Grok uruchamia hooki tylko w zaufanych folderach. `npm run demo` w drugim terminalu pokazuje działanie bez agenta.
+Otwórz panel ikoną w zasobniku i wybierz **Podłącz** przy narzędziu. Whipster pokazuje plik, który zmieni, i zostawia kopię `.whipster.bak`. Codex poprosi o zaufanie nowym hookom w `/hooks`; Grok uruchamia hooki tylko w zaufanych folderach. `npm run demo` w drugim terminalu pokazuje działanie bez agenta.
 
 Sprawdzenia: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`.
 
