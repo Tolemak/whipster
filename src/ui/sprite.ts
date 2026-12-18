@@ -17,6 +17,8 @@ export const PALETTE: Readonly<Record<string, string>> = {
   d: "#fff7fb",
   D: "#f9cfe3",
   n: "#fffafd",
+  K: "#1d1a24",
+  G: "#3b3547",
 };
 
 const FACE_TOP = 7;
@@ -57,18 +59,18 @@ const FIERCE_FACE: readonly string[] = [
 
 const OUTFIT: readonly string[] = [
   "hhh...ss...hhh",
-  "hhdttbBBbttdhh",
-  "hhsttttttttshh",
-  "hhsTttttttTshh",
-  "hhs.bbbbbb..hh",
-  "hhs.tttttt..hh",
-  ".hsttttttttth.",
-  "..tttttttttt..",
-  "..dDdDdDdDdD..",
-  ".dDdDdDdDdDdD.",
+  "hhssKssssKsshh",
+  "hhsKKKKKKKKshh",
+  "hhsKGKKKKGKshh",
+  "hhs.KKKKKK..hh",
+  "hhs.sssSss..hh",
+  ".hsKKKKKKKKsh.",
+  "..KGKKKKKKGK..",
+  "..KGKKKKKKGK..",
+  "...KKK..KKK...",
 ];
 
-const HAND_ON_HIP: readonly string[] = ["hS..bbbbbb..hh", "hhSSStttttt.hh", ".h.ttttttttth.", "..tttttttttt.."];
+const HAND_ON_HIP: readonly string[] = ["hS..KKKKKK..hh", "hhSSSssSss..hh", ".h.KKKKKKKKKh.", "..KGKKKKKKGK.."];
 const OUTFIT_HIP: readonly string[] = [...OUTFIT.slice(0, 4), ...HAND_ON_HIP, ...OUTFIT.slice(8)];
 const NECK = HAIR.length + OPEN_FACE.length;
 const HEM = NECK + OUTFIT.length - 2;
