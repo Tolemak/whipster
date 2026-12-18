@@ -231,8 +231,13 @@ async function builtIn(run: Run, cwd: string, text: string, session = ""): Promi
     ok &&= !stream.failed;
     id = stream.session;
     tokens = stream.tokens;
-    report = stream.text.trim() || stream.plain.trim() || stream.problem || outcome.stderr.trim();
-    stopReason = stream.turns ? "max-turns" : diagnostic(`${stream.problem}\n${outcome.stderr}`);
+    const answer = stream.text.trim();
+    report = answer || stream.plain.trim() || stream.problem || outcome.stderr.trim();
+    if (stream.turns) {
+      stopReason = "max-turns";
+    } else if (!ok || answer === "") {
+      stopReason = diagnostic(`${stream.problem}\n${outcome.stderr}`);
+    }
   } else if (job.client === "claude") {
     const result = claudeResult(parts);
     id = asString(result.session_id);
@@ -244,7 +249,11 @@ async function builtIn(run: Run, cwd: string, text: string, session = ""): Promi
     } else if (!ok && asArray(result.permission_denials).length > 0) {
       stopReason = "permission";
     } else if (!ok) {
-      stopReason = diagnostic([result.subtype, result.stop_reason, result.error, ...asArray(result.errors)].map(asString).join("\n"));
+      const messages = [result.subtype, result.stop_reason, result.error, result.message, ...asArray(result.errors)];
+      if (result.is_error === true) {
+        messages.push(result.result);
+      }
+      stopReason = diagnostic(messages.map(asString).join("\n"));
     }
   } else {
     tokens = tokensOf(outcome);

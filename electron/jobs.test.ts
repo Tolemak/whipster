@@ -117,6 +117,17 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     });
   });
 
+  it.each([
+    { result: "Usage limit reached" },
+    { result: "Rate limit exceeded" },
+    { result: "Review interrupted", message: "Too many requests" },
+  ])("stops the review for a limit when Claude reports the error in %j", async (fields) => {
+    fakeAgent("claude", `console.log(JSON.stringify({ is_error: true, ...${JSON.stringify(fields)} }));`);
+    expect(await perform({ client: "claude" })).toMatchObject({
+      failure: "limit", stopReason: "limit", report: fields.result,
+    });
+  });
+
   it.each(["claude", "grok", "codex"] as const)("treats a failed %s review about quotas as an agent error", async (client) => {
     const answer = "Review the rate limit and permission required for checkout";
     const output = { claude: JSON.stringify({ result: answer }), grok: JSON.stringify({ type: "text", data: answer }), codex: answer };
@@ -139,6 +150,17 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
       send({ type: "end", stopReason: "end_turn", ...${JSON.stringify(fields)} });
     `);
     expect(await perform({ client: "grok" })).toEqual({ failure: null, stopReason: null, report: "No issues", tokens: 15, place: "" });
+  });
+
+  it("accepts Grok's completed review after a rate limit warning on stderr", async () => {
+    fakeAgent("grok", `
+      console.error("Rate limit exceeded, retrying");
+      console.log(JSON.stringify({ type: "text", data: "Cart reviewed" }));
+      console.log(JSON.stringify({ type: "end", stopReason: "end_turn" }));
+    `);
+    expect(await perform({ client: "grok" })).toMatchObject({
+      failure: null, stopReason: null, report: "Cart reviewed",
+    });
   });
 
   it.each([false, true])("charges Grok's final CRLF usage once when earlier usage was reported: %s", async (earlier) => {
