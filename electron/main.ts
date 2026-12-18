@@ -64,6 +64,7 @@ let pricesAt = 0;
 let routerConnected = routerConnections(places.home);
 const announced = new Set<string>();
 let notice: Notification | null = null;
+let quitting = false;
 let panel: BrowserWindow | null = null;
 let tray: Tray | null = null;
 
@@ -218,39 +219,50 @@ function announce(approvals: AppState["approvals"]): void {
   for (const { id } of fresh) {
     announced.add(id);
   }
+  if (approvals.length === 0) {
+    panel?.flashFrame(false);
+  }
   if (fresh.length === 0 || (panel?.isVisible() === true && panel.isFocused())) {
     return;
   }
-  if (panel !== null) {
-    panel.flashFrame(true);
-    panel.once("focus", () => panel?.flashFrame(false));
-  }
-  if (Notification.isSupported()) {
-    const [first] = fresh;
-    notice = new Notification({ title: `Whipster · ${first?.source ?? ""}`, body: `${first?.toolName ?? ""}: ${first?.detail ?? ""}`.slice(0, 160) });
+  panel?.flashFrame(true);
+  const [first] = fresh;
+  if (first !== undefined && Notification.isSupported()) {
+    notice = new Notification({ title: `Whipster · ${first.source}`, body: first.toolName });
     notice.on("click", openPanel);
     notice.show();
   }
 }
 
 function openPanel(): void {
-  if (panel !== null) {
-    panel.show();
-    panel.focus();
-    return;
-  }
-  panel = new BrowserWindow({
+  const shown = panel ?? createPanel();
+  shown.show();
+  shown.focus();
+}
+
+function createPanel(): BrowserWindow {
+  const created = new BrowserWindow({
     width: 980,
     height: 820,
     title: "Whipster",
     icon: join(root, "dist", "icon.png"),
     autoHideMenuBar: true,
-    webPreferences: { preload },
+    show: false,
+    webPreferences: { preload, autoplayPolicy: "no-user-gesture-required" },
   });
-  panel.on("closed", () => {
+  created.on("focus", () => created.flashFrame(false));
+  created.on("close", (event) => {
+    if (!quitting) {
+      event.preventDefault();
+      created.hide();
+    }
+  });
+  created.on("closed", () => {
     panel = null;
   });
-  void panel.loadFile(join(root, "dist", "index.html"));
+  void created.loadFile(join(root, "dist", "index.html"));
+  panel = created;
+  return created;
 }
 
 function applyLoginStart(): void {
@@ -394,6 +406,7 @@ async function start(): Promise<void> {
   setInterval(() => void refreshLimits(), LIMITS_EVERY_MS);
   setInterval(() => void usage().catch(() => {}), USAGE_EVERY_MS);
   applyLoginStart();
+  createPanel();
   if (!startsHidden(process.argv, app.getLoginItemSettings().wasOpenedAtLogin, config.settings.hideAtLogin)) {
     openPanel();
   }
@@ -412,7 +425,10 @@ app.on("web-contents-created", (_event, contents) => {
   contents.on("will-navigate", (event) => event.preventDefault());
 });
 app.on("second-instance", openPanel);
-app.on("before-quit", () => router.stopAll());
+app.on("before-quit", () => {
+  quitting = true;
+  router.stopAll();
+});
 app.on("window-all-closed", () => {});
 
 if (app.requestSingleInstanceLock()) {
