@@ -17,7 +17,11 @@ const HAIR = PALETTE.h ?? "";
 const HAIR_SHADE = PALETTE.H ?? "";
 const SKIN = PALETTE.s ?? "";
 const STOCKING = PALETTE.n ?? "";
-const SHOE = PALETTE.T ?? "";
+const SHOE = PALETTE.B ?? "";
+const RIBBON = PALETTE.b ?? "";
+const STOCKING_SHADE = PALETTE.D ?? "";
+const WHIP_GRIP = PALETTE.B ?? "";
+const WHIP_CORD = PALETTE.c ?? "";
 const SHOULDER_X = SHOULDER.x - SPRITE_CENTER;
 const SHOULDER_Y = TOP + SHOULDER.y;
 
@@ -31,10 +35,12 @@ function drawLegs(context: CanvasRenderingContext2D, roamer: Roamer): void {
     const top = -LEG_HEIGHT - lift;
     context.fillStyle = SKIN;
     context.fillRect(left + spread * 0.3, top, 2, 2.1);
-    context.fillStyle = HAIR_SHADE;
+    context.fillStyle = RIBBON;
     context.fillRect(left + spread * 0.45, top + 2, 2, 1.1);
     context.fillStyle = STOCKING;
     context.fillRect(left + spread * 0.7, top + 3, 2, LEG_HEIGHT - 3.9);
+    context.fillStyle = STOCKING_SHADE;
+    context.fillRect(left + spread * 0.7 + (side > 0 ? 1.4 : 0), top + 3, 0.6, LEG_HEIGHT - 3.9);
     context.fillStyle = SHOE;
     context.fillRect(left + spread, -1 - lift, 3, 1);
   }
@@ -124,7 +130,7 @@ function drawWhip(context: CanvasRenderingContext2D, roamer: Roamer, time: numbe
   context.fillRect(hand.x - 3, hand.y - 3, 6, 6);
   rope.slice(1).forEach((point, index) => {
     const from = rope[index] ?? point;
-    context.strokeStyle = index < 2 ? "#5b311a" : "#c98548";
+    context.strokeStyle = index < 2 ? WHIP_GRIP : WHIP_CORD;
     context.lineWidth = Math.max(1.5, 6 - index * 0.45);
     context.beginPath();
     context.moveTo(from.x, from.y);

@@ -1,29 +1,31 @@
 export const PALETTE: Readonly<Record<string, string>> = {
-  h: "#f5a3c7",
-  H: "#d8739f",
-  e: "#ffe0ec",
-  s: "#ffe3cf",
-  S: "#f2c4a6",
-  k: "#3a2a44",
+  h: "#ffb8d9",
+  H: "#f08cbb",
+  e: "#fff0f7",
+  s: "#ffeadf",
+  S: "#f7cfbb",
+  k: "#4a3352",
   w: "#ffffff",
-  c: "#ff9fb2",
-  m: "#b5475f",
-  r: "#d81b47",
-  v: "#7a4fd1",
-  t: "#e8336b",
-  T: "#a51f4b",
-  d: "#39415f",
-  D: "#2a3048",
-  n: "#2b2236",
+  c: "#ffadc8",
+  m: "#c75b80",
+  r: "#ff6f9f",
+  v: "#9c7ce6",
+  t: "#cdbdff",
+  T: "#a993f0",
+  b: "#ff86b4",
+  B: "#e2588f",
+  d: "#fff7fb",
+  D: "#f9cfe3",
+  n: "#fffafd",
 };
 
 const FACE_TOP = 7;
 
 const HAIR: readonly string[] = [
   "..h........h..",
-  ".heh......heh.",
-  ".heehhhhhheeh.",
-  ".hhhhhhhhhhhh.",
+  ".hch......hch.",
+  ".hcchhhhhbBbh.",
+  ".hhhhhhhhbhbh.",
   "hhhhhhhhhhhhhh",
   "hhheeehhhhhhhh",
   "hhshhsshhsshhh",
@@ -31,42 +33,42 @@ const HAIR: readonly string[] = [
 
 const OPEN_FACE: readonly string[] = [
   "hhsssssssssshh",
-  "hhkkksssskkkhh",
+  "hhskksssskkshh",
   "hhsvwssssvwshh",
-  "hhccsssssscchh",
-  "hHssssrrssssHh",
+  "hhcvvssssvvchh",
+  "hHscssmmsscsHh",
 ];
 
 const WINK_FACE: readonly string[] = [
-  "hhssssssssskhh",
-  "hhssssssskkkhh",
-  "hhskkssssvwshh",
-  "hhccssssmscchh",
-  "hHssssrrssssHh",
+  "hhsssssssssshh",
+  "hhskkssssssshh",
+  "hhsvwsssskkshh",
+  "hhcvvsssksskhh",
+  "hHscssmmsscsHh",
 ];
 
 const FIERCE_FACE: readonly string[] = [
   "hhksssssssskhh",
   "hhskksssskkshh",
   "hhsvwssssvwshh",
-  "hhccssssmscchh",
-  "hHssssrrssssHh",
+  "hhcvvssssvvchh",
+  "hHscsmmmmscsHh",
 ];
 
 const OUTFIT: readonly string[] = [
   "hhh...ss...hhh",
-  "hhssttttttsshh",
+  "hhdttbBBbttdhh",
   "hhsttttttttshh",
-  "hhsTTTTTTTTshh",
-  "hhs.ssssss..hh",
-  "hhs..ssss...hh",
-  ".hs..ssss...h.",
-  "..sDDDDDDDD...",
+  "hhsTttttttTshh",
+  "hhs.bbbbbb..hh",
+  "hhs.tttttt..hh",
+  ".hsttttttttth.",
+  "..tttttttttt..",
   "..dDdDdDdDdD..",
   ".dDdDdDdDdDdD.",
 ];
 
-const HAND_ON_HIP: readonly string[] = ["hS..ssssss..hh", "hhSSSssss...hh", ".h...ssss...h.", "...DDDDDDDD..."];
+const HAND_ON_HIP: readonly string[] = ["hS..bbbbbb..hh", "hhSSStttttt.hh", ".h.ttttttttth.", "..tttttttttt.."];
 const OUTFIT_HIP: readonly string[] = [...OUTFIT.slice(0, 4), ...HAND_ON_HIP, ...OUTFIT.slice(8)];
 const NECK = HAIR.length + OPEN_FACE.length;
 const HEM = NECK + OUTFIT.length - 2;
@@ -76,10 +78,7 @@ export const HIP_BODY: readonly string[] = [...HAIR, ...OPEN_FACE, ...OUTFIT_HIP
 export const FIERCE_BODY: readonly string[] = [...HAIR, ...FIERCE_FACE, ...OUTFIT];
 export const FACE_ROWS = { top: FACE_TOP, open: OPEN_FACE, wink: WINK_FACE, fierce: FIERCE_FACE } as const;
 export const HEART: readonly string[] = ["r.r", "rrr", ".r."];
-const STOCKING: readonly string[] = ["ss", "ss", "HH", "nn", "nn", "nn", "nn", "nn", "TTT"];
-export const LEFT_LEG: readonly string[] = STOCKING.map((row) => `....${row}`);
-export const RIGHT_LEG: readonly string[] = STOCKING.map((row) => `........${row}`);
-export const LEG_HEIGHT = STOCKING.length;
+export const LEG_HEIGHT = 9;
 export const SHOULDER = { x: 11.5, y: NECK + 1.5 } as const;
 
 export interface Pixel {
