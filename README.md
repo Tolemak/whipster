@@ -56,6 +56,9 @@ Open the panel from the tray icon and press **Connect** next to a tool. Whipster
 
 Checks: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`.
 
+A server with no desktop: [run without a window](docs/headless.md).
+
+
 ## Safety
 
 - Whipster never moves the mouse or reads the screen. It answers through each tool's own hooks, so a reply reaches only the session that asked.

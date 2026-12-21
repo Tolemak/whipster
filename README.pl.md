@@ -56,6 +56,9 @@ Otwórz panel ikoną w zasobniku i wybierz **Podłącz** przy narzędziu. Whipst
 
 Sprawdzenia: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`.
 
+Serwer bez pulpitu: [uruchomienie bez okna](docs/headless.pl.md).
+
+
 ## Bezpieczeństwo
 
 - Whipster nie rusza myszką i nie czyta ekranu. Odpowiada przez hooki narzędzi, więc odpowiedź trafia tylko do sesji, która pytała.

@@ -22,7 +22,7 @@ import {
   runCommand,
   type Places,
 } from "./integrations.ts";
-import { loginStart, startsHidden, writeEntry } from "./autostart.ts";
+import { loginStart, runsHeadless, startsHidden, writeEntry } from "./autostart.ts";
 import { ConfigFile } from "./config.ts";
 import { settleChange, startJob } from "./jobs.ts";
 import { createBridgeServer, forgetClosed, listen, screenSpawn } from "./server.ts";
@@ -43,6 +43,13 @@ const USAGE_FOR_MS = 31 * 24 * 60 * 60_000;
 const PRICES_FOR_MS = 24 * 60 * 60_000;
 const PRICES_URL = "https://models.dev/api.json";
 const REFRESH_MS = 30_000;
+const headless = runsHeadless(process.argv);
+if (headless) {
+  process.on("uncaughtException", (error) => {
+    console.error(`Whipster stopped: ${String(error)}`);
+    app.exit(1);
+  });
+}
 const root = app.getAppPath();
 const preload = join(root, "dist-electron", "preload.cjs");
 const places: Places = {
@@ -79,6 +86,7 @@ const supervisor = new Supervisor({
   screen: (session) => screenSpawn(session, { windows, router }),
   keepLocal: (session, reason) => router.keepLocal(session, reason),
   handOver: (session, lastMessage, waitsForUser) => router.onStop(session, lastMessage, waitsForUser),
+  headless,
 });
 const saveTasks = keeper(tasksFile, () => router.saved());
 const router: Router = new Router({
@@ -211,6 +219,9 @@ function broadcast(): void {
 }
 
 function announce(approvals: AppState["approvals"]): void {
+  if (headless) {
+    return;
+  }
   const open = new Set(approvals.map(({ id }) => id));
   for (const id of announced) {
     if (!open.has(id)) {
@@ -398,7 +409,9 @@ async function start(): Promise<void> {
   const port = await listen(createBridgeServer({ supervisor, windows, router, token, onTurnEnd }));
   writeJson(join(places.data, "bridge.json"), { port, token });
   registerIpc();
-  createTray();
+  if (!headless) {
+    createTray();
+  }
   broadcast();
   config.watch(broadcast);
   setInterval(() => {
@@ -407,10 +420,14 @@ async function start(): Promise<void> {
   }, REFRESH_MS);
   setInterval(() => void refreshLimits(), LIMITS_EVERY_MS);
   setInterval(() => void usage().catch(() => {}), USAGE_EVERY_MS);
-  applyLoginStart();
-  createPanel();
-  if (!startsHidden(process.argv, app.getLoginItemSettings().wasOpenedAtLogin, config.settings.hideAtLogin)) {
-    openPanel();
+  if (headless) {
+    console.log(`Whipster runs without a window. Bridge on port ${port}, data in ${places.data}.`);
+  } else {
+    applyLoginStart();
+    createPanel();
+    if (!startsHidden(process.argv, app.getLoginItemSettings().wasOpenedAtLogin, config.settings.hideAtLogin)) {
+      openPanel();
+    }
   }
   await applyLoginPath();
   void refreshLimits();
@@ -426,7 +443,11 @@ app.on("web-contents-created", (_event, contents) => {
   });
   contents.on("will-navigate", (event) => event.preventDefault());
 });
-app.on("second-instance", openPanel);
+app.on("second-instance", (_event, argv) => {
+  if (!headless && !runsHeadless(argv)) {
+    openPanel();
+  }
+});
 app.on("before-quit", () => {
   quitting = true;
   router.stopAll();
@@ -435,6 +456,11 @@ app.on("window-all-closed", () => {});
 
 if (app.requestSingleInstanceLock()) {
   start().catch((error: unknown) => {
+    if (headless) {
+      console.error(`Whipster could not start: ${String(error)}`);
+      app.exit(1);
+      return;
+    }
     dialog.showErrorBox("Whipster", String(error));
     app.quit();
   });

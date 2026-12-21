@@ -14,6 +14,7 @@ const DETAIL_LIMIT = 2000;
 const MINUTE_MS = 60_000;
 const QUIET_AFTER_MINUTES = 10;
 const LOCAL_LINE = /whipster:local:[ \t]*(\S[^\r\n]*)/iu;
+const NOBODY_TO_ASK = "Whipster runs without a window, so nobody can approve this here. Only calls its rules allow run.";
 
 interface Pending {
   readonly approval: Approval;
@@ -29,6 +30,8 @@ export interface SupervisorOptions {
   readonly screen?: (session: Session) => Promise<string | null>;
   readonly keepLocal?: (session: Session, reason: string) => void;
   readonly handOver?: (session: Session, lastMessage: string, waitsForUser: boolean) => string | null;
+  /** No panel to answer in: whatever the rules do not allow is denied at once. */
+  readonly headless?: boolean;
 }
 
 interface Question {
@@ -267,6 +270,11 @@ export class Supervisor {
   }
 
   private async ask(session: Session, question: Question, waitMs: number, signal?: AbortSignal): Promise<Reply> {
+    if (this.options.headless === true) {
+      this.options.onCount("denied", 1);
+      this.save({ ...session, state: "working" });
+      return { type: "deny", message: NOBODY_TO_ASK };
+    }
     this.sequence += 1;
     const id = String(this.sequence);
     const approval: Approval = {

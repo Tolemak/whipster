@@ -2,6 +2,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 export const HIDDEN_FLAG = "--hidden";
+export const HEADLESS_FLAG = "--headless";
 
 /** What the system needs to start the app at login: Electron's login item on Windows and macOS, a desktop entry on Linux. */
 export type LoginStart =
@@ -43,4 +44,9 @@ export function writeEntry(file: string, content: string | null): void {
 
 export function startsHidden(argv: readonly string[], openedAtLogin: boolean, hideAtLogin: boolean): boolean {
   return hideAtLogin && (openedAtLogin || argv.includes(HIDDEN_FLAG));
+}
+
+/** Started without a tray or a panel, for a server with no desktop. */
+export function runsHeadless(argv: readonly string[]): boolean {
+  return argv.includes(HEADLESS_FLAG);
 }
