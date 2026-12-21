@@ -84,6 +84,7 @@ function Tasks({ state, text, lang }: Props & { readonly lang: Lang }) {
                   {SOURCE_NAMES[task.fromSource]} → {SOURCE_NAMES[task.toSource]} ·{" "}
                   {preset === undefined ? task.kind : text.presets[preset]}
                   {detailsOf(task, text, lang)}
+                  {task.role !== "" && ` · ${task.role}`}
                 </span>
                 {isWaiting(task) && <Decision id={task.id} text={text} />}
                 {task.background && isOpen(task) && (

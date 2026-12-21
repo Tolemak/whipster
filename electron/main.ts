@@ -83,6 +83,7 @@ const supervisor = new Supervisor({
 const saveTasks = keeper(tasksFile, () => router.saved());
 const router: Router = new Router({
   routing: () => config.routing,
+  roles: () => config.roles(),
   limits,
   sessions: () => supervisor.snapshot().sessions,
   inScope: (session) => supervisor.inScope(session),

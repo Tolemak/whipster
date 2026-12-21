@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SOURCES } from "../src/core/types.ts";
@@ -20,6 +20,27 @@ afterEach(async () => {
 });
 
 describe("config.json", () => {
+  it("only offers regular Markdown files with valid role names after settings are saved", () => {
+    const longest = "a".repeat(40);
+    write({ settings: { rolesDir: home } });
+    const config = open();
+    config.saveSettings({ ...config.settings, sound: false });
+    for (const name of ["example-role", longest, `${longest}a`, "Example", "bad_name", "a.b", "", "2"]) {
+      writeFileSync(join(home, `${name}.md`), `Text for ${name}`);
+    }
+    mkdirSync(join(home, "directory.md"));
+    writeFileSync(join(home, "other.txt"), "Other");
+    const roles = open().roles();
+    expect(Array.from(roles?.keys() ?? []).sort()).toEqual(["2", longest, "example-role"]);
+    expect(roles?.get("example-role")?.()).toBe("Text for example-role");
+  });
+
+  it("distinguishes an unset role folder from a configured folder that is missing", () => {
+    expect(open().roles()).toBeNull();
+    write({ settings: { rolesDir: join(home, "missing") } });
+    expect(open().roles()).toEqual(new Map());
+  });
+
   it("takes over the settings from earlier versions", () => {
     writeFileSync(join(home, "settings.json"), '{"maxWhips":5}');
     writeFileSync(join(home, "routing.json"), '{"reserve":25}');

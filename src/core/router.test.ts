@@ -57,6 +57,73 @@ beforeEach(() => {
   router = new Router(options());
 });
 
+describe("roles and task ratings", () => {
+  const roles = () => new Map([["example-role", () => "Example instructions\n"], ["example-2", () => "Other instructions"]]);
+
+  it("lists roles last and puts the selected instructions before the task in an open session", async () => {
+    router = new Router({ ...options(), roles });
+    expect((await router.call(lead, "list_agents", {})).text.split("\n").at(-1)).toBe("Available roles: example-2, example-role");
+    await send(lead, { role: "example-role" });
+    expect((await router.call(codex, "wait_for_task", {})).text).toContain("Example instructions\n\nTest the cart");
+    expect(JSON.stringify(router.saved())).not.toContain("Example instructions");
+    expect(new Router({ ...options(), saved: router.saved() }).snapshot()[0]?.role).toBe("example-role");
+  });
+
+  it("keeps the same instructions when another background agent takes over after a limit", async () => {
+    routing = using({ background: true });
+    router = new Router({ ...options(), roles });
+    await send(lead, { role: "example-role" });
+    launch.mock.calls[0]?.[1](ended("Limit", "limit"));
+    expect(launch.mock.calls.map(([job]) => [job.client, job.text])).toEqual([
+      ["codex", "Example instructions\n\nTest the cart"],
+      ["grok", "Example instructions\n\nTest the cart"],
+    ]);
+  });
+
+  it("omits unconfigured roles from discovery and refuses a role without a directory", async () => {
+    expect((await router.call(lead, "list_agents", {})).text).not.toContain("Available roles:");
+    expect(await send(lead, { role: "example-role" })).toEqual({ error: true, text: "rolesDir is not set. Available roles: none" });
+    expect(router.snapshot()).toEqual([]);
+  });
+
+  it.each(["missing", "../example-role", "", "EXAMPLE", "example-role.md"])("refuses %j and tells the sender which names work", async (role) => {
+    router = new Router({ ...options(), roles });
+    expect(await send(lead, { role })).toEqual({ error: true, text: "Unknown role. Available roles: example-2, example-role" });
+    expect(router.snapshot()).toEqual([]);
+  });
+
+  it("refuses the task when the role disappears before it can be read", async () => {
+    router = new Router({ ...options(), roles: () => new Map([["example-role", () => { throw new Error("gone"); }]]) });
+    expect(await send(lead, { role: "example-role" })).toEqual({
+      error: true, text: "Cannot read role example-role. Available roles: example-role",
+    });
+    expect(router.snapshot()).toEqual([]);
+  });
+
+  it("restores the latest lead rating after restart and discards a superseded note", async () => {
+    await send(lead);
+    await router.call(codex, "wait_for_task", {});
+    await router.call(codex, "finish_task", { report: "Done" });
+    const rate = (args: object, from = lead) => router.call(from, "rate_task", { id: "1", ...args });
+    const first = { outcome: "rework", cause: "input", note: "Example note" };
+    await rate(first);
+    router = new Router({ ...options(), saved: router.saved() });
+    expect(router.snapshot()[0]?.rating).toEqual(first);
+    const latest = { outcome: "accepted", cause: "none" };
+    expect((await rate(latest, codex)).text).toContain("Only the lead");
+    expect((await rate(latest, person(lead.source, FOLDER, "other"))).text).toContain("Only the lead");
+    const invalid = [{ outcome: "bad" }, { cause: "bad" }, { note: 2 }];
+    const replies = await Promise.all(invalid.map((fields) => rate({ ...latest, ...fields })));
+    for (const reply of replies) {
+      expect(reply.text).toContain("Give a valid outcome");
+    }
+    expect(router.snapshot()[0]?.rating).toEqual(first);
+    await rate(latest);
+    expect(new Router({ ...options(), saved: router.saved() }).snapshot()[0]).toMatchObject({ state: "done", result: "Done" });
+    expect(new Router({ ...options(), saved: router.saved() }).snapshot()[0]?.rating).toEqual(latest);
+  });
+});
+
 describe("subagents of the lead", () => {
   const background = () => using({ background: true });
 

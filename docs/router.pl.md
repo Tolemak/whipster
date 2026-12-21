@@ -53,3 +53,9 @@ Wszystko, co ustawiasz w apce, jest w `~/.whipster/config.json`. Otworzysz go z 
 ```
 
 Gdy w pliku jest błąd, działają poprzednie ustawienia, a apka pokazuje, co jest nie tak. W [`commands`](runners.pl.md) możesz zastąpić wbudowany sposób uruchamiania agenta w tle własną komendą. Wtedy to ona robi worktree i sprawdzenie. Jeśli wypisze jeden obiekt JSON, Whipster odczyta z niego `worktree`, `tokens`, `stopReason`, `limit`, `tests` i `removed`. Komenda `run` dla zadań z `output` jest opcjonalna; bez niej działa wbudowana.
+
+## Role i oceny zadań
+
+W `~/.whipster/config.json` ustaw `settings.rolesDir` na ścieżkę do katalogu, np. `C:/example/roles`. Instrukcje zapisz w pliku `example-role.md`. Nazwa może zawierać od 1 do 40 małych liter ASCII, cyfr lub łączników. `list_agents` wyświetla dostępne nazwy. Gdy w `send_task` podasz `"role": "example-role"`, Whipster odczyta plik na komputerze i wstawi jego treść przed zadaniem. Agent otrzyma tekst także w piaskownicy.
+
+Prowadzący może wywołać `rate_task` z argumentami `{"id":"1","outcome":"accepted","cause":"none"}` i opcjonalną notatką `note`. Najnowsza ocena zastępuje poprzednią w `tasks.json`. Do przyjęcia zmiany służy osobne wywołanie `decide_change`.

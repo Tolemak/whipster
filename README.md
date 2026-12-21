@@ -41,7 +41,7 @@ The whip is confirmed in a live Claude Code desktop session, the rest with simul
 
 ## Router and usage
 
-The **Router** tab passes work between your agents: you make pools, such as tests or reviews, and a free agent with plenty of limit left takes the task, in the background or in its open session. Agents reach it over MCP. Details: [router and settings](docs/router.md) and [background commands](docs/runners.md).
+The **Router** tab passes work between your agents: you make pools, such as tests or reviews, and a free agent with plenty of limit left takes the task, in the background or in its open session. Agents reach it over MCP. Details: [router and settings](docs/router.md) and [background commands](docs/runners.md). Agents can take a [role](docs/router.md#roles-and-task-ratings) from a local folder.
 
 The **Usage** tab shows what is left of each subscription and an estimated cost at API prices: [usage](docs/usage.md).
 

@@ -53,3 +53,9 @@ Everything you set in the app is in `~/.whipster/config.json`. Open it from the 
 ```
 
 If the file has a mistake, the previous settings stay in use and the app shows what is wrong. With [`commands`](runners.md) you can replace the built-in way of starting an agent in the background with your own command. It then makes the worktree and runs the check itself. If it prints one JSON object, Whipster reads `worktree`, `tokens`, `stopReason`, `limit`, `tests` and `removed` from it. A `run` command for tasks with output is optional; without it the built-in one runs.
+
+## Roles and task ratings
+
+Set `settings.rolesDir` in `~/.whipster/config.json` to a folder such as `C:/example/roles`. Put instructions in `example-role.md`. Names use 1–40 lowercase ASCII letters, digits or hyphens. `list_agents` lists the names. With `"role": "example-role"` in `send_task`, Whipster reads the file on the host and puts its contents before the task. The agent receives the text even in a sandbox.
+
+The lead can call `rate_task` with `{"id":"1","outcome":"accepted","cause":"none"}` and an optional `note`. The latest rating replaces the previous one in `tasks.json`. Use `decide_change` separately to apply a change.
