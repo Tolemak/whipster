@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { HIDDEN_FLAG, loginStart, startsHidden, writeEntry } from "./autostart.ts";
+import { HEADLESS_FLAG, HIDDEN_FLAG, loginStart, runsHeadless, startsHidden, writeEntry } from "./autostart.ts";
 import { makeHome, removeHome } from "./test-home.ts";
 
 const plan = { platform: "win32" as NodeJS.Platform, packaged: true, enabled: true, home: "/home/ola", appImage: undefined };
@@ -51,5 +51,12 @@ describe("startsHidden", () => {
     expect(startsHidden(["whipster"], true, true)).toBe(true);
     expect(startsHidden(["whipster"], false, true)).toBe(false);
     expect(startsHidden(["whipster", HIDDEN_FLAG], true, false)).toBe(false);
+  });
+});
+
+describe("runsHeadless", () => {
+  it("needs the headless flag", () => {
+    expect(runsHeadless(["whipster", HEADLESS_FLAG])).toBe(true);
+    expect(runsHeadless(["whipster", HIDDEN_FLAG])).toBe(false);
   });
 });

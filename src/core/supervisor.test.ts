@@ -70,6 +70,18 @@ describe("approvals", () => {
     expect(await ask("npm install x", gone.signal)).toEqual({ type: "none" });
   });
 
+  it("without a window allows what the rules allow and denies the rest at once", async () => {
+    supervisor = new Supervisor({ settings: () => settings, onChange: vi.fn<() => void>(), onCount, now: () => now, waitMs: 60_000, headless: true });
+    expect(await ask("npm test")).toEqual({ type: "allow" });
+    const reply = await ask("npm install x");
+    expect(reply).toMatchObject({ type: "deny", message: expect.stringContaining("without a window") });
+    expect(supervisor.snapshot().approvals).toEqual([]);
+    expect(session()?.state).toBe("working");
+    expect(onCount).toHaveBeenCalledWith("denied", 1);
+    const current = session();
+    expect(current === undefined ? null : await supervisor.confirm(current, { toolName: "send_task", detail: "x", remembers: false }, 60_000)).toBe("deny");
+  });
+
   it("ignores a decision for an unknown request", () => {
     expect(() => supervisor.decide("nope", "allow")).not.toThrow();
   });

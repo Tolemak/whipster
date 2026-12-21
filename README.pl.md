@@ -56,6 +56,16 @@ Otwórz panel ikoną w zasobniku i wybierz **Podłącz** przy narzędziu. Whipst
 
 Sprawdzenia: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`.
 
+## Uruchomienie bez okna
+
+Na serwerze bez pulpitu uruchom Whipstera z `--headless`: bez ikony w zasobniku, panelu i powiadomień, a mostek i Router działają dalej. Na Linuksie przełącza też Electrona na platformę headless, więc nie potrzebuje ekranu. Nikt nie kliknie w panelu, więc to, czego nie dopuszczają reguły (komendy z listy, pule, które nie pytają, zapamiętane sprawdzenia), jest od razu odrzucane zamiast czekać. Narzędzia podłącz i Router ustaw wcześniej, w panelu albo w `~/.whipster`.
+
+```sh
+./Whipster.AppImage --headless --ozone-platform=headless
+```
+
+Jako usługa użytkownika: `ExecStart=/opt/Whipster.AppImage --headless --ozone-platform=headless` z `Restart=on-failure` w `~/.config/systemd/user/whipster.service`, potem `loginctl enable-linger` dla tego użytkownika.
+
 ## Bezpieczeństwo
 
 - Whipster nie rusza myszką i nie czyta ekranu. Odpowiada przez hooki narzędzi, więc odpowiedź trafia tylko do sesji, która pytała.

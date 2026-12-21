@@ -56,6 +56,16 @@ Open the panel from the tray icon and press **Connect** next to a tool. Whipster
 
 Checks: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`.
 
+## Run without a window
+
+On a server with no desktop, start Whipster with `--headless`: no tray, no panel and no notifications, the bridge and the Router keep working. On Linux it also switches Electron to its headless platform, so it needs no display. Nobody can click in the panel, so whatever the rules do not allow (listed commands, pools that do not ask, remembered checks) is denied at once instead of waiting. Connect the tools and set up the Router beforehand, in the panel or in `~/.whipster`.
+
+```sh
+./Whipster.AppImage --headless --ozone-platform=headless
+```
+
+As a user service: `ExecStart=/opt/Whipster.AppImage --headless --ozone-platform=headless` with `Restart=on-failure` in `~/.config/systemd/user/whipster.service`, then `loginctl enable-linger` for that user.
+
 ## Safety
 
 - Whipster never moves the mouse or reads the screen. It answers through each tool's own hooks, so a reply reaches only the session that asked.
