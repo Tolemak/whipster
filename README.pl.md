@@ -58,7 +58,7 @@ Sprawdzenia: `npm run lint`, `npm run typecheck`, `npm test`, `npm run build`.
 
 ## Uruchomienie bez okna
 
-Na serwerze bez pulpitu uruchom Whipstera z `--headless`: bez ikony w zasobniku, panelu i powiadomień, a mostek i Router działają dalej. Na Linuksie przełącza też Electrona na platformę headless, więc nie potrzebuje ekranu. Nikt nie kliknie w panelu, więc to, czego nie dopuszczają reguły (komendy z listy, pule, które nie pytają, zapamiętane sprawdzenia), jest od razu odrzucane zamiast czekać. Narzędzia podłącz i Router ustaw wcześniej, w panelu albo w `~/.whipster`.
+Na serwerze bez pulpitu uruchom Whipstera z `--headless`: bez ikony w zasobniku, panelu i powiadomień, a mostek i Router działają dalej. Na Linuksie przełącza też Electrona na platformę headless, więc nie potrzebuje ekranu. Nikt nie kliknie w panelu, więc prośba, która czekałaby tam na odpowiedź, jest od razu odrzucana, chyba że dopuszczają ją reguły (komendy z listy, pule, które nie pytają, zapamiętane sprawdzenia). Narzędzia z wyłączonymi zatwierdzeniami w Whipsterze dalej pytają we własnym oknie. Pula, w której to ty decydujesz o gotowych zmianach, czeka na ciebie bez końca, więc ustaw w niej decyzję agenta prowadzącego. Narzędzia podłącz i Router ustaw wcześniej, w panelu albo w `~/.whipster`.
 
 ```sh
 ./Whipster.AppImage --headless --ozone-platform=headless

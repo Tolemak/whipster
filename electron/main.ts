@@ -44,8 +44,14 @@ const PRICES_FOR_MS = 24 * 60 * 60_000;
 const PRICES_URL = "https://models.dev/api.json";
 const REFRESH_MS = 30_000;
 const headless = runsHeadless(process.argv);
-if (headless && process.platform === "linux") {
-  app.commandLine.appendSwitch("ozone-platform", "headless");
+if (headless) {
+  process.on("uncaughtException", (error) => {
+    console.error(`Whipster stopped: ${String(error)}`);
+    app.exit(1);
+  });
+  if (process.platform === "linux") {
+    app.commandLine.appendSwitch("ozone-platform", "headless");
+  }
 }
 const root = app.getAppPath();
 const preload = join(root, "dist-electron", "preload.cjs");
@@ -440,8 +446,8 @@ app.on("web-contents-created", (_event, contents) => {
   });
   contents.on("will-navigate", (event) => event.preventDefault());
 });
-app.on("second-instance", () => {
-  if (!headless) {
+app.on("second-instance", (_event, argv) => {
+  if (!headless && !runsHeadless(argv)) {
     openPanel();
   }
 });
