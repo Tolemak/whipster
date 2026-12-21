@@ -436,15 +436,17 @@ describe("App", () => {
       expect(spent()).toContain("—");
     });
 
-    it("lists passed tasks", () => {
+    it("shows the role and report of a delegated task and lets the user decide about its change", () => {
       const task = {
         id: "1", from: "a", fromSource: "claude-desktop", to: "b", toSource: "codex", kind: "tests",
+        role: "example-role", rating: null,
         text: "Test the cart", state: "working", result: "Half done", returned: true, hops: 1, background: true, cwd: "",
         wanted: null, flow: "f", pool: "tests", brief: "", check: "", output: "", share: [], notes: "", difficulty: null, failure: null, stopReason: null, earlier: "", failed: [], place: "", decision: null, rounds: 0,
         tokens: null, sentAt: 1000, startedAt: 1000, endedAt: null,
       } as const;
       act(() => push({ ...STATE, tasks: [task] }));
       expect(container.querySelector(".tasks")?.textContent).toContain("Claude Desktop → Codex · testy");
+      expect(container.querySelector(".tasks")?.textContent).toContain("example-role");
       expect(container.querySelector(".tasks details")?.textContent).toContain("Half done");
       click(".tasks button");
       expect(api.cancelTask).toHaveBeenCalledWith("1");

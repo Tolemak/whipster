@@ -79,6 +79,7 @@ export interface SourceSettings {
 }
 
 export interface Settings {
+  readonly rolesDir?: string;
   readonly sources: Readonly<Record<Source, SourceSettings>>;
   readonly folders: readonly string[];
   readonly rules: readonly string[];

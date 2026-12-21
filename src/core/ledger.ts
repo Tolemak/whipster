@@ -6,6 +6,25 @@ import { SOURCES, type Source } from "./types.ts";
 export const TASK_STATES = ["queued", "working", "done", "failed"] as const;
 export type TaskState = (typeof TASK_STATES)[number];
 
+const OUTCOMES = ["accepted", "rework", "rejected", "abandoned"] as const;
+const CAUSES = ["none", "input", "card", "agent", "environment"] as const;
+
+interface Rating {
+  readonly outcome: (typeof OUTCOMES)[number];
+  readonly cause: (typeof CAUSES)[number];
+  readonly note?: string;
+}
+
+export function parseRating(value: unknown): Rating | null {
+  const raw = asObject(value);
+  const outcome = oneOf(OUTCOMES, raw.outcome);
+  const cause = oneOf(CAUSES, raw.cause);
+  if (outcome === null || cause === null || (raw.note !== undefined && typeof raw.note !== "string")) {
+    return null;
+  }
+  return { outcome, cause, ...(raw.note === undefined ? {} : { note: raw.note }) };
+}
+
 export interface RouterTask {
   readonly id: string;
   readonly from: string;
@@ -16,6 +35,8 @@ export interface RouterTask {
   readonly flow: string;
   readonly pool: string;
   readonly kind: string;
+  readonly role: string;
+  readonly rating: Rating | null;
   readonly text: string;
   readonly brief: string;
   readonly check: string;
@@ -84,6 +105,8 @@ function parseTask(value: unknown): RouterTask | null {
     flow: asString(raw.flow),
     pool: asString(raw.pool),
     kind: asString(raw.kind),
+    role: asString(raw.role),
+    rating: parseRating(raw.rating),
     text: asString(raw.text),
     brief: asString(raw.brief),
     check: asString(raw.check),

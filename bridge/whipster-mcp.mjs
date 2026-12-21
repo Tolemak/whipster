@@ -32,6 +32,7 @@ const TOOLS = [
     {
       kind: { type: "string", description: "The name of the pool from list_agents that fits the work. Leave it out, or give one no pool has, to use the default route any, which takes any work." },
       task: { type: "string", maxLength: 2000, description: "Goal, files and what done looks like." },
+      role: { type: "string", description: "Optional role from list_agents. Whipster puts its instructions before the task." },
       check: {
         type: "string",
         maxLength: 200,
@@ -60,6 +61,17 @@ const TOOLS = [
       reason: { type: "string", maxLength: 200, description: "Why the task needs difficulty hard. Required with hard." },
     },
     ["task"],
+  ),
+  tool(
+    "rate_task",
+    "Records the lead's latest assessment of a task it sent. Use decide_change separately to act on a change.",
+    {
+      id: { type: "string", description: "The task id returned by send_task." },
+      outcome: { type: "string", enum: ["accepted", "rework", "rejected", "abandoned"] },
+      cause: { type: "string", enum: ["none", "input", "card", "agent", "environment"] },
+      note: { type: "string" },
+    },
+    ["id", "outcome", "cause"],
   ),
   tool(
     "wait_for_result",

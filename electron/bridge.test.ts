@@ -21,7 +21,7 @@ import {
   type Places,
 } from "./integrations.ts";
 import { createBridgeServer, forgetClosed, listen, screenSpawn } from "./server.ts";
-import { readJson, writeJson } from "./store.ts";
+import { keeper, readJson, writeJson } from "./store.ts";
 import { SessionWindows, type Run } from "./windows.ts";
 import { makeHome, removeHome } from "./test-home.ts";
 
@@ -98,7 +98,7 @@ beforeEach(async () => {
     rememberCheck: () => {},
     settle: () => Promise.resolve(""),
     now: Date.now,
-    onChange: vi.fn<() => void>(),
+    onChange: keeper(join(home, "tasks.json"), () => router.saved()),
     canLaunch: () => false,
     launch: () => () => {},
     waitMs: () => 5000,
@@ -223,7 +223,7 @@ describe("router over MCP", () => {
     expect(replies.find(({ id }) => id === null)).toMatchObject({ error: { code: -32700 } });
   });
 
-  it("passes an approved task from Claude to Grok", async () => {
+  it("passes an approved task from Claude to Grok and saves the lead's rating when Grok disconnects", async () => {
     await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
     await runHook("grok", { hook_event_name: "UserPromptSubmit", cwd: home, session_id: "g" });
     const sent = speak("claude", [call("send_task", { kind: "menu work", task: "Build the menu" })]);
@@ -236,6 +236,10 @@ describe("router over MCP", () => {
     expect(stop).toContain("Build the menu");
     await runHook("grok", { hook_event_name: "SessionEnd", cwd: home, session_id: "g" });
     expect(router.snapshot()[0]?.state).toBe("failed");
+    const rating = { outcome: "abandoned", cause: "environment", note: "Session closed" };
+    const rated = await speak("claude", [call("rate_task", { id: "1", ...rating })]);
+    expect(rated[0]).toMatchObject({ result: { isError: false, content: [{ text: "Task 1 rated abandoned." }] } });
+    expect(readJson(join(home, "tasks.json"))).toMatchObject({ tasks: [{ id: "1", state: "failed", rating }] });
   });
 
   it("keeps Claude's subagent back until the router cannot help", async () => {

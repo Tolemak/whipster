@@ -1,4 +1,4 @@
-import { asArray, asObject } from "./json.ts";
+import { asArray, asObject, asString } from "./json.ts";
 import { canonical, DEFAULT_RULES } from "./policy.ts";
 import { SOURCES, type Settings, type Source, type SourceSettings } from "./types.ts";
 
@@ -46,7 +46,9 @@ export function isKnownCheck(checks: readonly string[], folder: string, command:
 export function parseSettings(value: unknown): Settings {
   const raw = asObject(value);
   const max = raw.maxWhips;
+  const rolesDir = asString(raw.rolesDir).trim();
   return {
+    ...(rolesDir === "" ? {} : { rolesDir }),
     sources: sourcesFrom(raw.sources),
     folders: lines(raw.folders, []),
     rules: lines(raw.rules, DEFAULT_RULES),

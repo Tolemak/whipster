@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, unwatchFile, watchFile } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, unwatchFile, watchFile } from "node:fs";
 import { join } from "node:path";
 import { parseRouting, type Routing } from "../src/core/flow.ts";
 import type { JsonObject } from "../src/core/json.ts";
@@ -37,6 +37,24 @@ export class ConfigFile {
     }
     this.apply({ settings: readOld(join(folder, "settings.json")), routing: readOld(join(folder, "routing.json")) });
     this.save();
+  }
+
+  roles(): ReadonlyMap<string, () => string> | null {
+    const folder = this.settings.rolesDir;
+    if (folder === undefined) {
+      return null;
+    }
+    const roles = new Map<string, () => string>();
+    try {
+      for (const entry of readdirSync(folder, { withFileTypes: true })) {
+        if (entry.isFile() && /^[a-z0-9-]{1,40}\.md$/u.test(entry.name)) {
+          roles.set(entry.name.slice(0, -3), () => readFileSync(join(folder, entry.name), "utf8"));
+        }
+      }
+    } catch {
+      return roles;
+    }
+    return roles;
   }
 
   saveSettings(value: unknown): void {

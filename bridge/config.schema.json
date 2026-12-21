@@ -15,6 +15,7 @@
     "settings": {
       "type": "object",
       "properties": {
+        "rolesDir": { "type": "string", "description": "Folder with role instructions in <name>.md files." },
         "sources": {
           "type": "object",
           "properties": {

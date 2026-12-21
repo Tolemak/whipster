@@ -45,6 +45,12 @@ The **Router** tab passes work between your agents: you make pools, such as test
 
 The **Usage** tab shows what is left of each subscription and an estimated cost at API prices: [usage](docs/usage.md).
 
+### Roles and task ratings
+
+Set `settings.rolesDir` in `~/.whipster/config.json` to a folder such as `C:/example/roles`. Put instructions in `example-role.md`. Names use 1–40 lowercase ASCII letters, digits or hyphens. `list_agents` lists the names. With `"role": "example-role"` in `send_task`, Whipster reads the file on the host and puts its contents before the task. The agent receives the text even in a sandbox.
+
+The lead can call `rate_task` with `{"id":"1","outcome":"accepted","cause":"none"}` and an optional `note`. The latest rating replaces the previous one in `tasks.json`. Use `decide_change` separately to apply a change.
+
 ## Run from source
 
 ```sh

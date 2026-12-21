@@ -18,7 +18,7 @@ import {
 } from "./flow.ts";
 import { oneOf, parseHistory, recent, trustIn, VERDICTS, type Answer, type Failure, type History, type Verdict } from "./history.ts";
 import { asArray, asObject, asString, type JsonObject } from "./json.ts";
-import { isOpen, parseTasks, shorten, trimmed, type RouterTask } from "./ledger.ts";
+import { isOpen, parseRating, parseTasks, shorten, trimmed, type RouterTask } from "./ledger.ts";
 import { clientOf, remainingOf, type Limits } from "./limits.ts";
 import { isInside, isPlainCheck } from "./policy.ts";
 import { modeOf, verdictIn, type Job, type JobResult } from "./runners.ts";
@@ -31,6 +31,7 @@ export interface Request {
 }
 
 export interface RouterOptions {
+  readonly roles?: () => ReadonlyMap<string, () => string> | null;
   readonly routing: () => Routing;
   readonly limits: () => Limits;
   readonly sessions: () => readonly Session[];
@@ -71,11 +72,15 @@ const sameFolder = (a: string, b: string) => isInside(a, b) && isInside(b, a);
 const related = (a: string, b: string) => isInside(a, b) || isInside(b, a);
 const joined = (...parts: readonly string[]) => parts.filter((part) => part !== "").join("\n");
 
-function assignment(task: RouterTask): string {
+function roleList(roles: ReadonlyMap<string, () => string> | null): string {
+  return `Available roles: ${Array.from(roles?.keys() ?? []).sort().join(", ") || "none"}`;
+}
+
+function assignment(task: RouterTask, prefix: string): string {
   return [
     `Whipster: task ${task.id} (${task.kind}) from ${task.fromSource}, passed on under the flow the user set up.`,
     "",
-    task.text,
+    prefix + task.text,
     "",
     `Work in ${task.cwd} and within your usual permissions. When it is done, call finish_task with a short report, or end your turn with the report as your last message.`,
   ].join("\n");
@@ -122,6 +127,7 @@ export class Router {
   private sequence: number;
   private readonly waiters = new Set<() => void>();
   private readonly running = new Map<string, () => void>();
+  private readonly prefixes = new Map<string, string>();
   private readonly settling = new Set<string>();
   private readonly judges = new Map<string, Client>();
   private stopping = false;
@@ -287,6 +293,8 @@ export class Router {
         return this.list(session, flow);
       case "send_task":
         return this.send(session, flow, args, signal);
+      case "rate_task":
+        return this.rate(session, flow, args);
       case "wait_for_result":
         return this.waitForResult(session, asString(args.id), signal);
       case "decide_change":
@@ -322,6 +330,10 @@ export class Router {
         const name = isNamed(pool, DEFAULT_POOL) ? `${pool.name} (default route: any work, and every kind no other pool fits)` : pool.name;
         return `- ${name}: ${order.map((source) => describe(source, pool)).join("; ") || "nobody"}`;
       });
+    const roles = this.options.roles?.() ?? null;
+    if (roles !== null) {
+      rows.push(roleList(roles));
+    }
     const role = isMain ? "the lead of this flow" : "a worker in this flow";
     return [`You are ${session.source}, ${role}. Pools of work you may pass on and who takes them, the first choice first:`, ...rows].join("\n");
   }
@@ -356,11 +368,56 @@ export class Router {
     return target !== null && this.isFree(target);
   }
 
+  private prefix(role: string): string {
+    const roles = this.options.roles?.() ?? null;
+    const read = roles?.get(role);
+    if (read === undefined) {
+      throw new BadCall(`${roles === null ? "rolesDir is not set" : "Unknown role"}. ${roleList(roles)}`);
+    }
+    try {
+      return `${read().trimEnd()}\n\n`;
+    } catch {
+      throw new BadCall(`Cannot read role ${role}. ${roleList(roles)}`);
+    }
+  }
+
+  private roleText(task: RouterTask): string {
+    const known = this.prefixes.get(task.id);
+    if (known !== undefined || task.role === "") {
+      return known ?? "";
+    }
+    try {
+      const text = this.prefix(task.role);
+      this.prefixes.set(task.id, text);
+      return text;
+    } catch (error) {
+      if (!(error instanceof BadCall)) {
+        throw error;
+      }
+      return `Whipster: the instructions of role ${task.role} are unavailable. ${error.message}\n\n`;
+    }
+  }
+
+  private rate(session: Session, flow: Flow, args: JsonObject): string {
+    const task = this.find(asString(args.id));
+    if (session.source !== flow.main || task?.from !== session.id) {
+      throw new BadCall("Only the lead can rate a task it sent.");
+    }
+    const rating = parseRating(args);
+    if (rating === null) {
+      throw new BadCall("Give a valid outcome, cause and optional text note.");
+    }
+    this.replace({ ...task, rating });
+    return `Task ${task.id} rated ${rating.outcome}.`;
+  }
+
   private async send(session: Session, flow: Flow, args: JsonObject, signal?: AbortSignal): Promise<string> {
     const text = asString(args.task).trim();
     if (text === "" || text.length > TEXT_LIMIT) {
       throw new BadCall(`Give a task of at most ${TEXT_LIMIT} characters.`);
     }
+    const role = asString(args.role);
+    const prefix = args.role === undefined ? "" : this.prefix(role);
     const check = asString(args.check).trim();
     if (check.length > CHECK_LIMIT || /[\r\n]/u.test(check)) {
       throw new BadCall(`Give a check command in one line of at most ${CHECK_LIMIT} characters.`);
@@ -393,7 +450,7 @@ export class Router {
     const allowed = modeOf({ check, output }) === "run" ? RUN_KEY : check;
     const remembers = pool.background && allowed !== "" && !(check !== "" && leadDecides) && !this.options.isKnownCheck(place.cwd, allowed);
     if (pool.ask || remembers) {
-      await this.ask(session, { title: `→ ${takers.join(" / ")} (${pool.name})`, detail, remembers }, signal);
+      await this.ask(session, { title: `→ ${takers.join(" / ")} (${pool.name})`, detail: joined(role === "" ? "" : `Role: ${role}`, detail), remembers }, signal);
       if (!this.options.sessions().some(({ id }) => id === session.id)) {
         throw new RouterError("The session that sent this task was closed in the meantime.");
       }
@@ -417,6 +474,8 @@ export class Router {
       flow: flow.id,
       pool: pool.id,
       kind: pool.name,
+      role,
+      rating: null,
       text: detail,
       brief: text,
       check,
@@ -442,6 +501,9 @@ export class Router {
       startedAt: null,
       endedAt: null,
     };
+    if (role !== "") {
+      this.prefixes.set(id, prefix);
+    }
     this.update([...trimmed(this.tasks, this.options.now()), task]);
     if (target !== null) {
       return `Task ${id} is waiting for ${target.source}. It starts when that session ends its turn or calls wait_for_task. Call wait_for_result with id ${id} to wait for the report.`;
@@ -496,7 +558,7 @@ export class Router {
       id: task.id,
       client: clientOf(source),
       cwd: task.cwd,
-      text: task.brief,
+      text: this.roleText(task) + task.brief,
       check: task.check,
       ...(choice.model === "" ? {} : { model: choice.model }),
       ...(choice.effort === null ? {} : { effort: choice.effort }),
@@ -608,6 +670,7 @@ export class Router {
     this.settling.add(id);
     try {
       const text = await this.options.settle(task.cwd, task.place, verdict, seal);
+      this.prefixes.delete(id);
       this.decided(task, verdict);
       const latest = this.find(id) ?? task;
       this.replace({ ...latest, decision: verdict, place: "", earlier: joined(latest.earlier, text) });
@@ -632,6 +695,17 @@ export class Router {
       const text = `${reason} Accept it, reject it or finish it yourself.`;
       this.replace({ ...task, earlier: joined(task.earlier, text) });
       return text;
+    }
+    if (task.role !== "" && !this.prefixes.has(task.id)) {
+      try {
+        this.prefixes.set(task.id, this.prefix(task.role));
+      } catch (error) {
+        if (!(error instanceof BadCall)) {
+          throw error;
+        }
+        this.replace({ ...task, earlier: joined(task.earlier, error.message) });
+        return error.message;
+      }
     }
     this.decided(task, "redo");
     this.replace({ ...task, state: "queued", decision: null, rounds: task.rounds + 1, notes, returned: false, startedAt: null, endedAt: null });
@@ -810,7 +884,7 @@ export class Router {
       return null;
     }
     this.replace({ ...next, state: "working", startedAt: this.options.now() });
-    return assignment(next);
+    return assignment(next, this.roleText(next));
   }
 
   private takeReport(sessionId: string, id?: string): string | null {
@@ -853,6 +927,9 @@ export class Router {
     this.asking.delete(task.id);
     const state = failure === null ? "done" : "failed";
     const decision = failure === null ? task.decision : null;
+    if (decision !== "wait") {
+      this.prefixes.delete(task.id);
+    }
     this.replace({ ...task, state, failure, decision, result: shorten(result), endedAt: this.options.now() });
     stop?.();
     this.dispatch();
