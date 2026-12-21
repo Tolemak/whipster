@@ -41,15 +41,9 @@ Bicz jest potwierdzony w prawdziwej sesji Claude Code w aplikacji desktopowej, r
 
 ## Router i zużycie
 
-Zakładka **Router** rozdziela pracę między agentów: tworzysz zbiorniki, np. na testy albo przegląd, a zadanie bierze wolny agent z dużym zapasem limitu, w tle albo w swojej otwartej sesji. Agenci łączą się z nią przez MCP. Szczegóły: [router i ustawienia](docs/router.pl.md) oraz [komendy w tle](docs/runners.pl.md).
+Zakładka **Router** rozdziela pracę między agentów: tworzysz zbiorniki, np. na testy albo przegląd, a zadanie bierze wolny agent z dużym zapasem limitu, w tle albo w swojej otwartej sesji. Agenci łączą się z nią przez MCP. Szczegóły: [router i ustawienia](docs/router.pl.md) oraz [komendy w tle](docs/runners.pl.md). Agenci mogą dostać [rolę](docs/router.pl.md#role-i-oceny-zadań) z lokalnego katalogu.
 
 Zakładka **Zużycie** pokazuje, ile zostało z każdego abonamentu, i szacuje koszt według cennika API: [zużycie](docs/usage.pl.md).
-
-### Role i oceny zadań
-
-W `~/.whipster/config.json` ustaw `settings.rolesDir` na ścieżkę do katalogu, np. `C:/example/roles`. Instrukcje zapisz w pliku `example-role.md`. Nazwa może zawierać od 1 do 40 małych liter ASCII, cyfr lub łączników. `list_agents` wyświetla dostępne nazwy. Gdy w `send_task` podasz `"role": "example-role"`, Whipster odczyta plik na komputerze i wstawi jego treść przed zadaniem. Agent otrzyma tekst także w piaskownicy.
-
-Prowadzący może wywołać `rate_task` z argumentami `{"id":"1","outcome":"accepted","cause":"none"}` i opcjonalną notatką `note`. Najnowsza ocena zastępuje poprzednią w `tasks.json`. Do przyjęcia zmiany służy osobne wywołanie `decide_change`.
 
 ## Uruchomienie ze źródeł
 
