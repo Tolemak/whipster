@@ -9,6 +9,7 @@ import { keyOf, type Supervisor } from "../src/core/supervisor.ts";
 import { clientOf } from "../src/core/limits.ts";
 import { CLIENTS, type Client, type Session } from "../src/core/types.ts";
 import type { SessionWindows } from "./windows.ts";
+import { belongsToFolder } from "./worktree.ts";
 
 const BODY_LIMIT = 4 * 1024 * 1024;
 export const ROUTER_PROGRAM = /whipster-mcp\.mjs"? [a-z]+$/u;
@@ -81,7 +82,7 @@ async function route(client: Client, payload: unknown, bridge: Bridge, signal: A
     return { text: "Whipster cannot tell which session this is. Connect the tool in Whipster and start a new session.", error: true };
   }
   const opened = asString(raw.cwd);
-  const caller = isInside(session.cwd, opened) ? { ...session, root: opened } : session;
+  const caller = belongsToFolder(session.cwd, opened) ? { ...session, root: opened } : session;
   return bridge.router.call(caller, asString(raw.tool), asObject(raw.args), signal);
 }
 

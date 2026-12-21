@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { makeHome, removeHome } from "./test-home.ts";
 import { repoOfWorktree } from "./worktree.ts";
 
 describe("repoOfWorktree", () => {
@@ -9,7 +9,7 @@ describe("repoOfWorktree", () => {
   let entry: string;
 
   beforeEach(() => {
-    home = mkdtempSync(join(tmpdir(), "whipster-worktree-"));
+    home = makeHome("worktree");
     entry = join(home, "shop", ".git", "worktrees", "fix");
     mkdirSync(entry, { recursive: true });
     mkdirSync(join(home, "tree"));
@@ -18,9 +18,7 @@ describe("repoOfWorktree", () => {
     writeFileSync(join(entry, "gitdir"), `${join(home, "tree", ".git")}\n`);
   });
 
-  afterEach(() => {
-    rmSync(home, { recursive: true, force: true });
-  });
+  afterEach(() => removeHome(home));
 
   it("names the repository of a worktree that the repository knows", () => {
     expect(repoOfWorktree(join(home, "tree"))).toBe(join(home, "shop").replaceAll("\\", "/"));
