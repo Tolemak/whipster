@@ -49,9 +49,6 @@ if (headless) {
     console.error(`Whipster stopped: ${String(error)}`);
     app.exit(1);
   });
-  if (process.platform === "linux") {
-    app.commandLine.appendSwitch("ozone-platform", "headless");
-  }
 }
 const root = app.getAppPath();
 const preload = join(root, "dist-electron", "preload.cjs");
@@ -461,10 +458,10 @@ if (app.requestSingleInstanceLock()) {
   start().catch((error: unknown) => {
     if (headless) {
       console.error(`Whipster could not start: ${String(error)}`);
-      process.exitCode = 1;
-    } else {
-      dialog.showErrorBox("Whipster", String(error));
+      app.exit(1);
+      return;
     }
+    dialog.showErrorBox("Whipster", String(error));
     app.quit();
   });
 } else {
