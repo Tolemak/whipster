@@ -355,7 +355,7 @@ async function checkShared(job: Job): Promise<void> {
 }
 
 async function linkShared(job: Job, copy: string, inside: string): Promise<void> {
-  const share = job.share ?? [];
+  const share = (job.share ?? []).map((path) => path.replace(/[\\/]+$/u, ""));
   if (share.length === 0) {
     return;
   }
