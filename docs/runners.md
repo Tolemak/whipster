@@ -33,6 +33,8 @@ Give both `read` and `edit`. The first item is the program, followed by its argu
 
 ## Passing work on
 
+Of the built-in commands, only the one for Claude Code can pass work on: for such a task Whipster also allows the Whipster tools `list_agents`, `send_task`, `wait_for_result` and `decide_change`. The router must be connected to Claude Code. The built-in commands for Codex, Grok and OpenCode do not give their agent this access to the router, so Whipster refuses `delegate` for them. With your own command Whipster trusts it to do this.
+
 For a task that may pass work on, Whipster sets `WHIPSTER_DELEGATE=1` and `WHIPSTER_RUN_TOKEN` in the environment of your command. Your command must pass both to the agent's MCP bridge and to nothing else: not to the check command, logs, files, reports or command arguments. The token works only for this run. Without both variables the bridge refuses every call. Such an agent can list agents, pass parts of its task on and wait for their reports; [router and settings](router.md#passing-work-on) says what limits it has.
 
 ## What to print

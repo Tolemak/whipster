@@ -30,6 +30,28 @@ describe("runners", () => {
     expect(command).toMatch(/--output-format streaming-json --max-turns 40 -r cart-2 --prompt-file "b\.md"$/u);
   });
 
+  it("allows the bridge tools only to a Claude run with a token, and widens nothing else", () => {
+    const tools = "mcp__whipster__list_agents,mcp__whipster__send_task,mcp__whipster__wait_for_result,mcp__whipster__decide_change";
+    const claude: Job = { ...job, client: "claude", check: "" };
+    const run = { ...claude, output: "var/out" };
+    for (const each of [claude, { ...claude, check: "npm test" }, run]) {
+      expect(defaultCommand(each, "b.md")).not.toContain("mcp__");
+    }
+    expect(defaultCommand({ ...claude, token: "t" }, "b.md")).toBe(`claude -p --output-format json --tools Read,Glob,Grep --allowedTools ${tools} --max-turns 80`);
+    expect(defaultCommand({ ...run, token: "t" }, "b.md")).toContain(`--allowedTools Bash,Write,Edit,WebFetch,WebSearch,${tools} --max-turns`);
+    for (const client of ["codex", "grok", "opencode"] as const) {
+      expect(defaultCommand({ ...job, client, token: "t" }, "b.md")).toBe(defaultCommand({ ...job, client }, "b.md"));
+    }
+  });
+
+  it("tells only a delegating agent how to lead its task", () => {
+    const text = briefOf({ ...job, token: "t" });
+    expect(text).toContain("You lead this task");
+    expect(text).toContain("wait_for_result");
+    expect(briefOf(job)).not.toContain("You lead this task");
+    expect(retryOf({ ...job, token: "t" }, "failed")).toContain("You lead this task");
+  });
+
   it("fills in the user's own command word by word", () => {
     const { codex, grok } = parseRunners({
       codex: { read: ["tool", "ask", "{folder}"], edit: ["tool", "{folder}", "{run}", "{brief}", "{check}"], report: ["file"] },

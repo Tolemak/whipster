@@ -34,14 +34,16 @@ Checked with real tools: Claude Code passing a task to Codex in the background, 
 
 ## Passing work on
 
-A background agent can be allowed to pass parts of its task to other background agents. It is off by default. Two things are needed: the pool has `"delegate": true` in the config file, and the lead asks for it with `delegate: true` in `send_task`. The approval, when there is one, says so.
+A background agent can be allowed to pass parts of its task to other background agents. It is off by default. Two things are needed: the pool allows it (`"delegate": true`), and the lead asks for it with `delegate: true` in `send_task`. The approval, when there is one, says so.
 
 - Such an agent sends parts only to background pools of the same flow, inside the folder of its own task. Its parts cannot pass work on again.
-- You are asked as for the lead when the pool asks or a check command is new. A plain check command is asked about too.
+- You are asked as for the lead: when the pool asks, or a check command is new and not a plain one of a known build or test tool in a pool where an agent decides.
 - One task can start at most 16 parts in total, with at most 8 open at once. The Normal and Turbo limits still count. In Normal the agent that passes work on is busy, so a part goes to someone else.
 - A part never waits in a queue. When nobody is free, it is refused and the agent does the work itself or tries later. The same holds when a part moves to another agent or is sent back.
 - When the task ends in any way, its unfinished parts are stopped. Finished changes stay and wait for a decision.
-- The agent never accepts or rejects a change of its part. The lead of the task does, or you in the Router tab.
+- The agent never accepts or rejects a change of its part. While it runs, it may only send it back with notes, within the same two rounds, or leave it. The lead of the task decides, or you in the Router tab.
+- The report of the whole task ends with one line for each part, and says which reports the agent did not read. The Router tab shows parts under their task; stopping the task stops them.
+- Turn it on for a background pool with **Agents may pass work on**. Built in, only Claude Code can pass work on; other agents need [their own command](runners.md#passing-work-on).
 
 ## One config file
 

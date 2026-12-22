@@ -5,7 +5,7 @@ import { asObject } from "./json.ts";
 import { parseTasks, shorten, trimmed, type RouterTask } from "./ledger.ts";
 import { currentLimits, typedReading } from "./limits.ts";
 import { Router, type Request, type RouterOptions } from "./router.ts";
-import { briefOf, judgeBrief, verdictIn, type JobResult } from "./runners.ts";
+import { briefOf, judgeBrief, verdictIn, type JobResult, type Runners } from "./runners.ts";
 import { checkLine, isKnownCheck, parseSettings } from "./settings.ts";
 import type { Session } from "./types.ts";
 
@@ -31,6 +31,8 @@ let sessions: Session[];
 let now: number;
 let router: Router;
 let turbo: boolean;
+const OWN = { read: ["own"], run: [], edit: ["own"], report: [] };
+let runners: Runners;
 
 const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}) =>
   new Router({
@@ -51,6 +53,7 @@ const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}) =
     waitMs: () => 20,
     now: () => now,
     saved,
+    runners: () => runners,
   });
 const send = (extra: object = {}) => router.call(lead, "send_task", { kind: "code", task: "Fix the cart", ...extra });
 const read = async (id = "1") => (await router.call(lead, "wait_for_result", { id })).text;
@@ -61,6 +64,7 @@ const clients = () => launch.mock.calls.map(([job]) => job.client);
 beforeEach(() => {
   now = 1_000_000;
   turbo = false;
+  runners = { codex: OWN, grok: OWN };
   routing = flow();
   limits = {};
   sessions = [lead];
@@ -665,7 +669,7 @@ describe("the token of a run", () => {
     await send({ delegate: true });
     const run: Session = { ...lead, id: "background:1", source: "codex" };
     expect((await router.call(run, "list_agents", {})).text).toContain("a worker in this flow");
-    const tools = ["rate_task", "decide_change", "wait_for_task", "finish_task"];
+    const tools = ["rate_task", "wait_for_task", "finish_task"];
     const replies = await Promise.all(tools.map((tool) => router.call(run, tool, { kind: "code", task: "x", report: "x" })));
     expect(replies).toEqual(tools.map(() => ({ text: expect.stringContaining("Do it yourself"), error: true })));
     expect((await router.call(run, "wait_for_result", { id: "1" })).text).toBe("You have no task with this id.");
@@ -776,15 +780,21 @@ describe("a manager", () => {
     expect(launch).toHaveBeenCalledTimes(2);
   });
 
-  it("asks the user like the lead does, naming its task, also for a plain check", async () => {
+  it("starts a plain check without asking, like the lead", async () => {
     await hire();
-    await pass({ check: "npm test" });
+    expect((await pass({ check: "npm test" })).error).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it.each([["lead", "npm install left-pad"], ["user", "npm test"]])("asks the user when the decider is %s and the check is %s", async (decider, check) => {
+    routing = team({ decider });
+    await hire();
+    await pass({ check });
     expect(confirm).toHaveBeenCalledWith(
       expect.objectContaining({ id: "background:1" }),
       expect.objectContaining({ detail: expect.stringContaining("background agent of task 1"), remembers: true }),
       expect.anything(),
     );
-    confirm.mockClear();
     end(1);
     routing = team({ ask: true });
     confirm.mockResolvedValueOnce("deny");
@@ -942,7 +952,7 @@ describe("a manager", () => {
     await hire();
     await pass({ check: "npm run known" });
     end(1, { place: "C:/runs/a" });
-    expect((await router.call(manager(), "wait_for_result", { id: "2" })).text).not.toContain("call decide_change");
+    expect((await router.call(manager(), "wait_for_result", { id: "2" })).text).toContain("You cannot accept or reject it");
     expect((await decide("accept", "", "2")).error).toBe(false);
     expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "accept", undefined);
   });
@@ -954,7 +964,7 @@ describe("a manager", () => {
     expect((await router.call(manager(), "decide_change", { id: "2", verdict: "accept" })).error).toBe(true);
     expect((await router.call({ ...lead, id: "claude-desktop:2" }, "decide_change", { id: "2", verdict: "accept" })).error).toBe(true);
     end(0);
-    expect(await read()).toContain("wait for a decision: task 2");
+    expect(await read()).toContain("- task 2 · grok · done · change waits for a decision");
     expect(await read("2")).toContain("call decide_change with id 2");
   });
 
@@ -1001,5 +1011,115 @@ describe("the root of a family", () => {
     expect(ids(kept({ state: "working" }))).toContain("1");
     expect(ids(kept({ decision: "wait" }))).toContain("1");
     expect(ids(kept({}))).not.toContain("1");
+  });
+});
+
+describe("a manager's say about its parts", () => {
+  const team = (code: object = {}, hire: object = {}): Routing =>
+    parseRouting({
+      active: "f",
+      flows: [{
+        id: "f",
+        main: "claude-desktop",
+        pools: [
+          { name: "team", providers: ["codex"], ask: false, background: true, delegate: true, ...hire },
+          { name: "code", providers: ["grok", "claude-cli"], pick: "order", ask: false, background: true, ...code },
+        ],
+      }],
+    });
+  const manager = (id = "1"): Session => ({ ...lead, id: `background:${id}`, source: "codex" });
+  const hire = () => send({ kind: "team", delegate: true });
+  const pass = (extra: object = {}) => router.call(manager(), "send_task", { kind: "code", task: "Part", ...extra });
+  const say = (verdict: string, notes = "", id = "2", from = manager()) => router.call(from, "decide_change", { id, verdict, notes });
+  const hear = async (id = "2") => (await router.call(manager(), "wait_for_result", { id })).text;
+  const part = async () => {
+    await hire();
+    await pass({ check: "npm test" });
+    end(1, { place: "C:/runs/a" });
+  };
+
+  beforeEach(() => {
+    routing = team();
+  });
+
+  it("can send a change back, at most twice, and nothing else", async () => {
+    await part();
+    const heard = await hear();
+    expect(heard).toContain("verdict redo and notes, or leave it to the lead");
+    const refused = { text: expect.stringContaining("The lead decides"), error: true };
+    expect(await Promise.all([say("accept"), say("reject")])).toEqual([refused, refused]);
+    expect((await say("redo")).text).toContain("Give notes");
+    expect((await say("redo", "again")).error).toBe(false);
+    expect(launch.mock.calls[2]?.[0]).toMatchObject({ notes: "again" });
+    end(2, { place: "C:/runs/a" });
+    await say("redo", "once more");
+    end(3, { place: "C:/runs/a" });
+    expect((await say("redo", "third")).text).toContain("sent back 2 times. Leave it to the lead.");
+    expect(settle).not.toHaveBeenCalled();
+    expect((await router.call(manager(), "finish_task", { report: "x" })).error).toBe(true);
+    expect((await router.call(manager(), "rate_task", { id: "2" })).error).toBe(true);
+    expect((await router.call(manager(), "wait_for_task", {})).error).toBe(true);
+  });
+
+  it("speaks only of its own parts, only while it runs, and never for the user", async () => {
+    await part();
+    await hire();
+    expect((await say("redo", "x", "2", manager("3"))).error).toBe(true);
+    routing = team({ decider: "user" });
+    expect((await say("redo", "x")).text).toContain("The user decides");
+    routing = team();
+    end(0);
+    expect((await say("redo", "x")).error).toBe(true);
+    expect(launch).toHaveBeenCalledTimes(3);
+  });
+
+  it("is summed up for the lead, one line a part, with what the manager did not read", async () => {
+    await part();
+    await hear();
+    await pass();
+    end(2, { report: "found it" });
+    await pass();
+    end(0);
+    const text = await read();
+    expect(text).toContain("- task 2 · grok · done · change waits for a decision\n");
+    expect(text).toContain("- task 3 · grok · done · report not read by the manager");
+    expect(text).toContain("- task 4 · grok · failed (closed) · report not read by the manager");
+    expect(text).not.toContain("found it");
+    expect(await read("3")).toContain("found it");
+    expect(await read()).toContain("- task 3 · grok · done · report not read by the manager");
+  });
+
+  it("does not count as read what reaches a manager that has ended", async () => {
+    await hire();
+    await pass();
+    const waiting = hear();
+    end(0);
+    await waiting;
+    expect(await read()).toContain("- task 2 · grok · failed (closed) · report not read by the manager");
+  });
+
+  it("keeps the parts of an unread root for its summary", () => {
+    const base = { fromSource: "claude-desktop", toSource: "codex", state: "done", returned: true };
+    const others = Array.from({ length: 40 }, (_, at) => ({ ...base, id: String(at + 10) }));
+    const saved = [{ ...base, id: "1", returned: false, endedAt: now }, { ...base, id: "2", parentId: "1", rootId: "1" }, ...others];
+    expect(trimmed(parseTasks(saved), now).map(({ id }) => id)).toContain("2");
+  });
+
+  it("is given only to agents that can pass work on", async () => {
+    runners = {};
+    expect(await hire()).toEqual({ text: expect.stringContaining("built-in command"), error: true });
+    expect(launch).not.toHaveBeenCalled();
+    routing = team({}, { providers: ["codex", "grok", "claude-cli"], pick: "order" });
+    await hire();
+    expect(clients()).toEqual(["claude"]);
+    end(0, { failure: "agent" });
+    expect(clients()).toEqual(["claude"]);
+    runners = { grok: OWN };
+    await hire();
+    expect(clients()).toEqual(["claude", "grok"]);
+    end(1, { failure: "agent" });
+    expect(clients()).toEqual(["claude", "grok", "claude"]);
+    await send({ kind: "team", to: "codex" });
+    expect(clients().at(-1)).toBe("codex");
   });
 });

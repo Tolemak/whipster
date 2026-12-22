@@ -196,6 +196,11 @@
   gap: 0 0.75rem;
 }
 
+.tasks .parts {
+  grid-column: 1 / -1;
+  padding-left: 1.5rem;
+}
+
 .tasks small {
   grid-column: 2;
   overflow: hidden;
@@ -203,11 +208,11 @@
   white-space: nowrap;
 }
 
-.tasks .working b {
+.tasks .working > b {
   color: #ffb13d;
 }
 
-.tasks .done b {
+.tasks .done > b {
   color: #3fcf7f;
 }
 
@@ -223,7 +228,7 @@
   white-space: pre-wrap;
 }
 
-.tasks .failed b {
+.tasks .failed > b {
   color: #e0525c;
 }
 

@@ -107,6 +107,7 @@ beforeEach(async () => {
     now: Date.now,
     onChange: keeper(join(home, "tasks.json"), () => router.saved()),
     canLaunch: () => true,
+    runners: () => ({ codex: { read: ["own"], run: [], edit: ["own"], report: [] } }),
     launch,
     waitMs: () => 5000,
   });

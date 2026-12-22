@@ -23,3 +23,15 @@ it("groups live agents by caller and counts a closed caller's run once in both t
   expect(list).toMatchObject({ called: 4, all: 6, orphans: [{ id: "4" }] });
   expect(list.groups).toMatchObject([{ called: 2, runs: [{ id: "1" }, { id: "2" }] }, { called: 1, runs: [{ id: "3" }] }]);
 });
+
+it("counts a manager and each of its parts once", () => {
+  const part = { ...run, from: "background:1", parentId: "1", rootId: "1" };
+  const tasks = parseTasks([
+    { ...run, to: "background:1" },
+    { ...part, id: "2", to: "background:2" },
+    { ...part, id: "3", to: "background:3" },
+  ]);
+  const list = liveAgents(sessions, tasks);
+  expect(list).toMatchObject({ called: 3, all: 5 });
+  expect([list.groups.map(({ called }) => called), list.orphans.map(({ id }) => id)]).toEqual([[1, 0], ["2", "3"]]);
+});

@@ -33,6 +33,8 @@ Podaj zarówno `read`, jak i `edit`. Pierwszy element to program, kolejne to jeg
 
 ## Przekazywanie pracy dalej
 
+Z wbudowanych komend przekazywać pracę potrafi tylko ta dla Claude Code: przy takim zadaniu Whipster dodatkowo pozwala na narzędzia Whipstera `list_agents`, `send_task`, `wait_for_result` i `decide_change`. Router musi być podłączony do Claude Code. Wbudowane komendy dla Codexa, Groka i OpenCode nie dają agentowi takiego dostępu do routera, więc Whipster odrzuca dla nich `delegate`. Przy własnej komendzie Whipster ufa, że ona to robi.
+
 Przy zadaniu, które może przekazywać pracę dalej, Whipster ustawia w środowisku Twojej komendy `WHIPSTER_DELEGATE=1` i `WHIPSTER_RUN_TOKEN`. Komenda musi przekazać obie zmienne mostkowi MCP agenta i niczemu więcej: ani komendzie sprawdzającej, ani logom, plikom, raportom czy argumentom poleceń. Token działa tylko w tym uruchomieniu. Bez obu zmiennych mostek odrzuca każde wywołanie. Taki agent może wyświetlić listę agentów, przekazać dalej części zadania i czekać na ich raporty; ograniczenia opisuje [Router i ustawienia](router.pl.md#przekazywanie-pracy-dalej).
 
 ## Co wypisać

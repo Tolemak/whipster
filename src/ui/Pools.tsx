@@ -238,6 +238,15 @@ export function Pools({ flow, state, text, onChange, onConnect }: Props) {
               {text.shared}
             </label>
             {pool.background && (
+              <>
+                <label className="inline">
+                  <input type="checkbox" checked={pool.delegate} onChange={(event) => change(pool, { delegate: event.target.checked })} />
+                  {text.delegate}
+                </label>
+                <p className="hint">{text.delegateHint}</p>
+              </>
+            )}
+            {pool.background && (
               <label className="inline" title={text.deciderHint}>
                 {text.decider}
                 <select value={pool.decider} onChange={(event) => change(pool, { decider: event.target.value as Decider })}>

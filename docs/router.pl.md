@@ -34,14 +34,16 @@ Sprawdzone z prawdziwymi narzędziami: Claude Code przekazał zadanie Codexowi w
 
 ## Przekazywanie pracy dalej
 
-Agentowi w tle można pozwolić przekazywać części zadania innym agentom w tle. Domyślnie jest to wyłączone. Potrzebne są dwie rzeczy: pula ma `"delegate": true` w pliku konfiguracyjnym, a lead prosi o to przez `delegate: true` w `send_task`. Jeśli pojawia się prośba o zgodę, mówi o tym.
+Agentowi w tle można pozwolić przekazywać części zadania innym agentom w tle. Domyślnie jest to wyłączone. Potrzebne są dwie rzeczy: pula na to pozwala (`"delegate": true`), a lead prosi o to przez `delegate: true` w `send_task`. Jeśli pojawia się prośba o zgodę, mówi o tym.
 
 - Taki agent wysyła części tylko do pul w tle z tego samego układu, w folderze swojego zadania. Jego części nie mogą przekazywać pracy dalej.
-- Dostajesz pytanie tak jak przy leadzie, gdy pula pyta albo komenda sprawdzająca jest nowa. O zwykłą komendę sprawdzającą też.
+- Dostajesz pytanie tak jak przy leadzie: gdy pula pyta albo komenda sprawdzająca jest nowa i nie jest zwykłą komendą znanego narzędzia do budowania lub testów w puli, w której decyduje agent.
 - Jedno zadanie może uruchomić łącznie najwyżej 16 części, a naraz otwartych może być najwyżej 8. Limity trybów Normal i Turbo nadal obowiązują. W trybie Normal agent, który przekazuje pracę, jest zajęty, więc część trafia do kogoś innego.
 - Część nigdy nie czeka w kolejce. Gdy nikt nie jest wolny, dostaje odmowę i agent robi to sam albo próbuje później. Tak samo, gdy część przechodzi do innego agenta albo wraca do poprawki.
 - Gdy zadanie kończy się w dowolny sposób, jego niedokończone części są zatrzymywane. Gotowe zmiany zostają i czekają na decyzję.
-- Agent nigdy nie przyjmuje ani nie odrzuca zmiany swojej części. Robi to lead zadania albo Ty w zakładce Router.
+- Agent nigdy nie przyjmuje ani nie odrzuca zmiany swojej części. Dopóki działa, może ją tylko odesłać z uwagami, w ramach tych samych dwóch rund, albo zostawić. Decyduje lead zadania albo Ty w zakładce Router.
+- Raport całego zadania kończy się jedną linią na każdą część i mówi, których raportów agent nie przeczytał. Zakładka Router pokazuje części pod zadaniem; zatrzymanie zadania zatrzymuje też je.
+- Włączasz to dla puli w tle przełącznikiem **Agenci mogą przekazywać pracę dalej**. Z wbudowanych komend potrafi to tylko Claude Code; inni agenci potrzebują [własnej komendy](runners.pl.md#przekazywanie-pracy-dalej).
 
 ## Jeden plik ustawień
 

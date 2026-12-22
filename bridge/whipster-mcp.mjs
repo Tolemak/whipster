@@ -56,7 +56,7 @@ const TOOLS = [
       to: { type: "string", description: "Optional agent name from list_agents." },
       delegate: {
         type: "boolean",
-        description: "Only for the lead: true lets the background agent of this task use Whipster itself. It works only in a pool where the user turned delegation on, and is off by default.",
+        description: "Only for the lead: true lets the background agent of this task pass parts of it on. It needs a background pool where the user turned this on, and Claude Code or an agent with its own command in the config file. Off by default.",
       },
       difficulty: {
         enum: ["light", "standard", "hard"],
@@ -85,7 +85,7 @@ const TOOLS = [
   ),
   tool(
     "decide_change",
-    "Decides about a finished change that a background agent made for you. Read the change in its worktree first.",
+    "Decides about a finished change that a background agent made for you. Read the change in its worktree first. An agent that Whipster started may only send the change of its own part back with redo; its lead accepts or rejects.",
     {
       id: { type: "string", description: "The task id returned by send_task." },
       verdict: {

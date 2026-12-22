@@ -95,6 +95,7 @@ const judges = new Map<string, { client: Client; startedAt: number }>();
 const router: Router = new Router({
   routing: () => config.routing,
   turbo: () => config.settings.turbo,
+  runners: () => config.commands,
   roles: () => config.roles(),
   limits,
   sessions: () => supervisor.snapshot().sessions,

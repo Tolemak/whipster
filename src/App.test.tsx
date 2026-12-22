@@ -370,6 +370,17 @@ describe("App", () => {
       expect(container.querySelector('[aria-selected="true"]')?.id).toBe("tab-connections");
     });
 
+    it("lets the user allow agents of a background pool to pass work on", () => {
+      const box = () => [...container.querySelectorAll("label")].find((label) => label.textContent === "Agenci mogą przekazywać pracę dalej")?.querySelector("input");
+      expect(box()?.checked).toBe(false);
+      expect(container.querySelector(".pool")?.textContent).toContain("16");
+      act(() => box()?.click());
+      apply();
+      expect(pool()).toMatchObject({ delegate: true });
+      press("w tle");
+      expect(box()).toBeUndefined();
+    });
+
     it("adds, names and removes pools of any kind", () => {
       press("+ Własny zbiornik");
       press("+ Własny zbiornik");
@@ -494,6 +505,12 @@ describe("App", () => {
         wanted: null, flow: "f", pool: "tests", brief: "", check: "", output: "", share: [], notes: "", difficulty: null, failure: null, stopReason: null, earlier: "", failed: [], place: "", decision: null, rounds: 0,
         tokens: null, sentAt: 1000, startedAt: 1000, endedAt: null,
       } as const;
+      const part = { ...task, id: "2", parentId: "1", from: "background:1", fromSource: "codex", toSource: "grok", text: "Part" } as const;
+      act(() => push({ ...STATE, tasks: [task, part] }));
+      expect(container.querySelectorAll(".tasks > ul > li")).toHaveLength(1);
+      expect(container.querySelector(".tasks .parts li")?.textContent).toContain("część od Codex → Grok");
+      act(() => push({ ...STATE, tasks: [part] }));
+      expect(container.querySelector(".tasks > ul > li")?.textContent).toContain("część od Codex → Grok");
       act(() => push({ ...STATE, tasks: [task] }));
       expect(container.querySelector(".tasks")?.textContent).toContain("Claude Desktop → Codex · testy");
       expect(container.querySelector(".tasks")?.textContent).toContain("example-role");
