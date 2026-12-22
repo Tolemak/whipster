@@ -1,6 +1,6 @@
 # Whipster
 
-A pixel catgirl with a whip that watches your AI coding agents, answers simple approvals and sends agents back to work when they stop early. For people who run several agents at once.
+A pixel catgirl with a whip that watches your AI coding agents, answers simple approvals and sends agents back to work when they stop early.
 
 [Polska wersja](README.pl.md)
 
@@ -40,7 +40,7 @@ Installers are on the [latest release](https://github.com/Tolemak/whipster/relea
 | Grok | yes | no, Grok has no hook for it | yes |
 | OpenCode 1.x | yes | yes | yes |
 
-The whip is confirmed in a live Claude Code desktop session, the rest with simulated events.
+Only the whip in Claude Code desktop is confirmed live, the rest with simulated events.
 
 ## Router and usage
 
