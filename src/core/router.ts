@@ -33,6 +33,7 @@ export interface Request {
 export interface RouterOptions {
   readonly roles?: () => ReadonlyMap<string, () => string> | null;
   readonly routing: () => Routing;
+  readonly turbo?: () => boolean;
   readonly limits: () => Limits;
   readonly sessions: () => readonly Session[];
   readonly inScope: (session: Session) => boolean;
@@ -51,7 +52,10 @@ export interface RouterOptions {
 }
 
 const MAX_HOPS = 3;
-const MAX_OPEN = 8;
+const MODES = {
+  normal: { running: 4, open: 8 },
+  turbo: { running: 12, open: 40 },
+} as const;
 const MAX_ROUNDS = 2;
 const TEXT_LIMIT = 2000;
 const CHECK_LIMIT = 200;
@@ -268,10 +272,10 @@ export class Router {
       if (task?.state === "queued") {
         const able = this.heirs(task);
         const same = task.notes === "" ? [] : able.filter((source) => source === task.toSource);
-        const free = [...same, ...able].find((source) => !this.isBusy(clientOf(source), task.cwd));
+        const free = [...same, ...able].find((source) => !this.isBusy(clientOf(source), task.cwd, task.output));
         if (able.length === 0) {
           this.close(task, "nobody", NOBODY);
-        } else if (free !== undefined) {
+        } else if (free !== undefined && !this.isFull()) {
           this.start(task, free);
         }
       }
@@ -326,10 +330,12 @@ export class Router {
     const rows = routesOf(flow)
       .filter(({ shared }) => isMain || shared)
       .map((pool) => {
-        const order = ranked(pool, limits, this.trust(pool)).filter((source) => source !== session.source);
+        const order = this.spread(pool, ranked(pool, limits, this.trust(pool))).filter((source) => source !== session.source);
         const name = isNamed(pool, DEFAULT_POOL) ? `${pool.name} (default route: any work, and every kind no other pool fits)` : pool.name;
         return `- ${name}: ${order.map((source) => describe(source, pool)).join("; ") || "nobody"}`;
       });
+    const { running, open } = this.mode();
+    rows.push(`Mode: ${this.isTurbo() ? "Turbo" : "Normal"}. At most ${running} background agents work at once and you may have ${open} open tasks. The user switches the mode in Whipster.`);
     const roles = this.options.roles?.() ?? null;
     if (roles !== null) {
       rows.push(roleList(roles));
@@ -343,13 +349,21 @@ export class Router {
   }
 
   private recipients(pool: Pool, from: Source): readonly Source[] {
-    return recipients(pool, from, this.options.routing(), this.options.limits(), this.trust(pool));
+    return this.spread(pool, recipients(pool, from, this.options.routing(), this.options.limits(), this.trust(pool)));
+  }
+
+  private spread(pool: Pool, order: readonly Source[]): readonly Source[] {
+    if (!this.isTurbo() || !pool.background || pool.pick !== "smart") {
+      return order;
+    }
+    const load = (source: Source) => this.atWork().filter((task) => this.workerOf(task) === clientOf(source)).length;
+    return order.toSorted((a, b) => load(a) - load(b));
   }
 
   private readiness(session: Session, source: Source, pool: Pool): string {
     if (pool.background) {
       const client = clientOf(source);
-      const idle = this.isBusy(client, session.cwd) ? "busy in the background, new tasks wait" : "starts in the background";
+      const idle = this.isFull() || this.isBusy(client, session.cwd) ? "busy in the background, new tasks wait" : "starts in the background";
       return this.options.canLaunch(client) ? idle : "not connected";
     }
     const found = this.sessionsFor(session, source);
@@ -362,7 +376,7 @@ export class Router {
   private isReady(session: Session, source: Source, pool: Pool): boolean {
     const client = clientOf(source);
     if (pool.background) {
-      return this.options.canLaunch(client) && !this.isBusy(client, session.cwd);
+      return this.options.canLaunch(client) && !this.isFull() && !this.isBusy(client, session.cwd);
     }
     const target = this.sessionFor(session, source);
     return target !== null && this.isFree(target);
@@ -511,7 +525,7 @@ export class Router {
     this.dispatch();
     const sent = this.find(id);
     return sent?.state === "queued"
-      ? `Task ${id} is in the queue, because these agents are busy in this folder: ${takers.join(", ")}. It starts by itself when one of them is free. Call wait_for_result with id ${id} until the report arrives.`
+      ? `Task ${id} is in the queue, because ${this.isFull() ? "the most agents allowed in this mode already work" : `these agents are busy in this folder: ${takers.join(", ")}`}. It starts by itself when one of them is free. Call wait_for_result with id ${id} until the report arrives.`
       : `Task ${id} was started in the background by ${sent?.toSource}. It may take many minutes. Call wait_for_result with id ${id} until the report arrives. Do not pass the same work on in another way while it runs.`;
   }
 
@@ -751,11 +765,29 @@ export class Router {
     );
   }
 
-  private isBusy(client: Client, cwd: string): boolean {
-    return this.tasks.some(
-      (task) =>
-        task.background && task.state === "working" && (this.judges.get(task.id) ?? clientOf(task.toSource)) === client && related(task.cwd, cwd),
-    );
+  private isTurbo(): boolean {
+    return this.options.turbo?.() === true;
+  }
+
+  private mode(): (typeof MODES)[keyof typeof MODES] {
+    return this.isTurbo() ? MODES.turbo : MODES.normal;
+  }
+
+  private atWork(): readonly RouterTask[] {
+    return this.tasks.filter((task) => task.background && task.state === "working");
+  }
+
+  private workerOf(task: RouterTask): Client {
+    return this.judges.get(task.id) ?? clientOf(task.toSource);
+  }
+
+  private isFull(): boolean {
+    return this.atWork().length >= this.mode().running;
+  }
+
+  private isBusy(client: Client, cwd: string, output = ""): boolean {
+    const here = this.atWork().filter((task) => this.workerOf(task) === client && related(task.cwd, cwd));
+    return this.isTurbo() ? output !== "" && here.some((task) => task.output !== "") : here.length > 0;
   }
 
   private mayStart(session: Session, flow: Flow, pool: Pool): RouterTask | undefined {
@@ -771,7 +803,7 @@ export class Router {
   }
 
   private checkOpen(session: Session): void {
-    if (this.tasks.filter((task) => task.from === session.id && isOpen(task)).length >= MAX_OPEN) {
+    if (this.tasks.filter((task) => task.from === session.id && isOpen(task)).length >= this.mode().open) {
       throw new RouterError("Too many open tasks. Wait for a report first.");
     }
   }

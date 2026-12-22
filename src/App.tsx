@@ -38,6 +38,15 @@ function SessionsView({ state, text, hit }: ViewProps & { readonly hit: Hit | nu
       <div className="agent-counts">
         <output aria-label={text.called}>{text.called}: {agents.called}</output>
         <output aria-label={text.allAgents}>{text.allAgents}: {agents.all}</output>
+        <label className="inline" title={text.turboHint}>
+          <input
+            type="checkbox"
+            role="switch"
+            checked={state.settings.turbo}
+            onChange={(event) => void window.whipster.saveSettings({ ...state.settings, turbo: event.target.checked })}
+          />
+          Turbo
+        </label>
       </div>
       {state.approvals.length > 0 && (
         <section className="approvals">

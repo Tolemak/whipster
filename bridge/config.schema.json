@@ -138,6 +138,11 @@
           "minimum": 1,
           "maximum": 5
         },
+        "turbo": {
+          "type": "boolean",
+          "default": false,
+          "description": "Turbo: up to 12 background agents at once, several per tool in one project. Off: at most 4, one per tool in a project."
+        },
         "walking": {
           "type": "boolean"
         },

@@ -649,6 +649,86 @@ describe("background work", () => {
     expect(launch).toHaveBeenCalledTimes(1);
   });
 
+  describe("work modes", () => {
+    let turbo: boolean;
+    const working = () => router.snapshot().filter(({ state }) => state === "working");
+    const sendMany = (count: number, extra: (index: number) => object = () => ({})) =>
+      Promise.all(Array.from({ length: count }, (_, index) => send(lead, extra(index))));
+
+    beforeEach(() => {
+      turbo = true;
+      routing = using({ background: true });
+      router = new Router({ ...options(), turbo: () => turbo });
+    });
+
+    it("keeps at most four agents at work in Normal, also across projects", async () => {
+      turbo = false;
+      await sendMany(5, (index) => ({ folder: `${FOLDER}/project-${index}` }));
+      expect(working()).toHaveLength(4);
+      expect((await router.call(lead, "list_agents", {})).text).toContain("Mode: Normal. At most 4 background agents");
+      expect((await send(lead, { folder: `${FOLDER}/project-6` })).text).toContain("because the most agents allowed in this mode already work");
+      launch.mock.calls[0]?.[1](ended("done"));
+      expect(working().map(({ id }) => id)).toEqual(["2", "3", "4", "5"]);
+    });
+
+    it("runs twelve agents in one project in Turbo, shared evenly, and takes the next task when one ends", async () => {
+      await sendMany(40);
+      expect(working()).toHaveLength(12);
+      expect(working().filter(({ toSource }) => toSource === "codex")).toHaveLength(6);
+      expect((await send(lead)).text).toContain("Too many open tasks");
+      launch.mock.calls[0]?.[1](ended("done"));
+      expect(working().map(({ id }) => id)).toContain("13");
+      expect(working()).toHaveLength(12);
+    });
+
+    it("lets running agents finish after Turbo is turned off and starts new ones only below four", async () => {
+      await sendMany(6);
+      turbo = false;
+      await send(lead, { folder: "D:/trees/one" });
+      launch.mock.calls.slice(0, 2).forEach(([, finish]) => finish(ended("done")));
+      expect(working()).toHaveLength(4);
+      expect(router.snapshot().at(-1)?.state).toBe("queued");
+      launch.mock.calls[2]?.[1](ended("done"));
+      expect(router.snapshot().at(-1)?.state).toBe("working");
+      expect(working()).toHaveLength(4);
+    });
+
+    it("names the least busy agent first in the list and in the question, and starts that one", async () => {
+      routing = using({ background: true, ask: true, providers: ["codex", "grok"] });
+      const firstTaker = async () => /- tests.*?: (\w+)/u.exec((await router.call(lead, "list_agents", {})).text)?.[1];
+      const before = await firstTaker();
+      await send(lead, { folder: `${FOLDER}/project-1` });
+      expect(working()[0]?.toSource).toBe(before);
+      const after = await firstTaker();
+      expect(after).not.toBe(before);
+      await send(lead);
+      expect(working()[1]?.toSource).toBe(after);
+    });
+
+    it("keeps the user's own order of agents in Turbo", async () => {
+      routing = using({ background: true, pick: "order", providers: ["codex", "grok"] });
+      await sendMany(3);
+      expect(working().map(({ toSource }) => toSource)).toEqual(["codex", "codex", "codex"]);
+    });
+
+    it("lets the lead start its own subagent while every place is taken, also by other projects", async () => {
+      turbo = false;
+      expect(router.screen(lead)).not.toBeNull();
+      await sendMany(4, (index) => ({ folder: `${FOLDER}/project-${index}` }));
+      const other = person("claude-desktop", "D:/other", "claude-desktop:2");
+      expect(router.screen(other)).toBeNull();
+      launch.mock.calls[0]?.[1](ended("done"));
+      expect(router.screen(other)).not.toBeNull();
+    });
+
+    it("keeps one agent of a kind writing results into a project folder in Turbo", async () => {
+      routing = using({ background: true, providers: ["codex"] });
+      await sendMany(2, () => ({ output: "var/research" }));
+      await send(lead);
+      expect(router.snapshot().map(({ state }) => state)).toEqual(["working", "queued", "working"]);
+    });
+  });
+
   it("skips tools that are not connected", async () => {
     routing = using({ background: true, providers: ["opencode"] });
     expect((await router.call(lead, "list_agents", {})).text).toContain("not connected");

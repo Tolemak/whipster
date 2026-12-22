@@ -251,6 +251,21 @@ describe("background jobs", () => {
     expect(readFileSync(join(place, "cart.txt"), "utf8")).toBe("good");
   });
 
+  it("runs at most two checks at once and lets a stopped job leave the line", GIT_TIMEOUT, async () => {
+    fakeCodex("console.log('ready')");
+    const log = join(home, "checks.log");
+    writeFileSync(join(home, "check.cjs"), `const fs=require("fs");fs.appendFileSync(${JSON.stringify(log)},"+");setTimeout(()=>fs.appendFileSync(${JSON.stringify(log)},"-"),1500);`);
+    const check = `node "${join(home, "check.cjs")}"`;
+    const all = [1, 2, 3, 4].map(() => perform({ check }));
+    await vi.waitFor(() => expect(readFileSync(log, "utf8")).toContain("++"), { timeout: 60_000 });
+    const stopped = await perform({ check }, {}, 200);
+    expect(stopped.failure).toBe("timeout");
+    expect((await Promise.all(all)).map(({ failure }) => failure)).toEqual([null, null, null, null]);
+    let running = 0;
+    const most = Array.from(readFileSync(log, "utf8")).map((mark) => (running += mark === "+" ? 1 : -1));
+    expect(Math.max(...most)).toBe(2);
+  });
+
   it("reports a failed check and removes an unchanged worktree", GIT_TIMEOUT, async () => {
     fakeCodex('console.log("nothing to do");');
     const { failure, report } = await perform({ check: "node -e \"console.log('1 failed');process.exit(1)\"" });

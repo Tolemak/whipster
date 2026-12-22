@@ -190,6 +190,15 @@ describe("whip", () => {
     expect(session()?.whips).toBe(2);
   });
 
+  it("reminds again after a long turn, because the hooks do not report every tool", async () => {
+    await plan("pending");
+    expect((await fire("Stop")).type).toBe("continue");
+    now += 59_000;
+    expect(await fire("Stop")).toEqual({ type: "none" });
+    now += 1000;
+    expect((await fire("Stop")).type).toBe("continue");
+  });
+
   it("strikes once when the user arms it", async () => {
     settings = parseSettings({ whipMode: "manual" });
     await plan("pending");

@@ -162,3 +162,10 @@
     animation: none !important;
   }
 }
+
+.agent-counts .inline {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+}
