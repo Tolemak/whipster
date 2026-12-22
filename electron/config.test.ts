@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SOURCES } from "../src/core/types.ts";
@@ -10,6 +10,25 @@ let home: string;
 const open = () => new ConfigFile(home, "bridge");
 const write = (value: unknown) =>
   writeFileSync(join(home, "config.json"), typeof value === "string" ? value : JSON.stringify(value));
+
+async function watchedFrom(path: string): Promise<void> {
+  const text = readFileSync(path, "utf8");
+  let seen = false;
+  const see = () => {
+    seen = true;
+  };
+  watchFile(path, { interval: 20 }, see);
+  try {
+    await vi.waitFor(() => {
+      if (!seen) {
+        writeFileSync(path, text);
+      }
+      expect(seen).toBe(true);
+    }, 15_000);
+  } finally {
+    unwatchFile(path, see);
+  }
+}
 
 beforeEach(() => {
   home = makeHome("config");
@@ -68,6 +87,7 @@ describe("config.json", () => {
     const config = open();
     const changed = vi.fn<() => void>();
     const stop = config.watch(changed, 20);
+    await watchedFrom(config.path);
     write({ settings: { maxWhips: 2 } });
     await vi.waitFor(() => expect(config.settings.maxWhips).toBe(2), 15_000);
     write("{ oops, much longer than before");

@@ -102,7 +102,7 @@ describe("roles and task ratings", () => {
     available.delete("example-role");
     router = new Router({ ...configured, saved: router.saved() });
     const redo = () => router.call(lead, "decide_change", { id: "1", verdict: "redo", notes: "Add prices" });
-    expect((await redo()).text).toBe("Unknown role. Available roles: example-2");
+    expect(await redo()).toEqual({ error: true, text: "Unknown role. Available roles: example-2" });
     expect(router.snapshot()[0]).toMatchObject({ decision: "wait", rounds: 0, place: "C:/runs/cart" });
     available.set("example-role", () => "Restored instructions");
     await redo();

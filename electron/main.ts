@@ -89,6 +89,7 @@ const supervisor = new Supervisor({
   headless,
 });
 const saveTasks = keeper(tasksFile, () => router.saved());
+const judges = new Map<string, { client: Client; startedAt: number }>();
 const router: Router = new Router({
   routing: () => config.routing,
   roles: () => config.roles(),
@@ -103,16 +104,22 @@ const router: Router = new Router({
   rememberCheck: (folder, check) =>
     config.saveSettings({ ...config.settings, checks: [...config.settings.checks, checkLine(folder, check)] }),
   canLaunch: (client) => connected[client],
-  launch: (job, finish, onPlace) =>
-    startJob(
+  launch: (job, finish, onPlace) => {
+    if (job.judges) {
+      judges.set(job.id, { client: job.client, startedAt: Date.now() });
+      broadcast();
+    }
+    return startJob(
       job,
       { folder: runsFolder, runners: config.commands, timeoutMs: JOB_LIMIT_MS },
       (result) => {
+        judges.delete(job.id);
         finish(result);
         void refreshLimits();
       },
       onPlace,
-    ),
+    );
+  },
   settle: (cwd, place, verdict, seal) => settleChange(runsFolder, cwd, place, verdict, seal),
   onChange: () => {
     saveTasks();
@@ -195,6 +202,21 @@ function activityAt(path: string): number {
   return statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0;
 }
 
+function tasksWithJudges(): AppState["tasks"] {
+  const tasks = router.snapshot();
+  if (judges.size === 0) {
+    return tasks;
+  }
+  const visible = tasks.slice();
+  for (const [index, task] of tasks.entries()) {
+    const judge = judges.get(task.id);
+    if (judge !== undefined) {
+      visible[index] = { ...task, judge };
+    }
+  }
+  return visible;
+}
+
 function state(): AppState {
   return {
     ...supervisor.snapshot(),
@@ -204,7 +226,7 @@ function state(): AppState {
     routerConnected,
     routing: config.routing,
     limits: limits(),
-    tasks: router.snapshot(),
+    tasks: tasksWithJudges(),
     history: router.past(),
     shift: currentShift(shift, Date.now()),
   };

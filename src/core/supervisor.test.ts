@@ -109,16 +109,47 @@ describe("whip", () => {
     expect(first.type === "continue" && first.reason).toContain(`${WHIP_PREFIX} 1 planned step(s)`);
     expect(first.type === "continue" && first.reason).toContain("- step 2");
     await fire("UserPromptSubmit", { from_whipster: true });
-    await fire("Stop");
-    await fire("Stop");
+    await fire("PostToolUse", { tool_name: "Read", tool_input: { file_path: "a.ts" } });
+    expect((await fire("Stop")).type).toBe("continue");
+    await fire("PostToolUse", { tool_name: "Read", tool_input: { file_path: "b.ts" } });
+    expect((await fire("Stop")).type).toBe("continue");
+    await fire("PostToolUse", { tool_name: "Read", tool_input: { file_path: "c.ts" } });
     expect(await fire("Stop")).toEqual({ type: "none" });
     expect(session()?.state).toBe("idle");
+    expect(session()?.whips).toBe(3);
     await fire("UserPromptSubmit");
     expect(session()?.whips).toBe(0);
+    expect((await fire("Stop", { last_assistant_message: "Done for now." })).type).toBe("continue");
+  });
+
+  it("reminds a waiting agent once, then only after it calls a tool or changes the plan", async () => {
+    await plan("completed", "pending");
+    const denied = ask("npm install x");
+    supervisor.decide(supervisor.snapshot().approvals[0]?.id ?? "", "deny");
+    await denied;
+    const first = await fire("Stop", { last_assistant_message: "Czekam na Twoją decyzję." });
+    expect(first.type === "continue" && first.reason).toContain("1 planned step(s) still open");
+    await fire("UserPromptSubmit", { from_whipster: true });
+    expect(await fire("Stop", { last_assistant_message: "I will wait for your decision." })).toEqual({ type: "none" });
+    expect(await fire("Stop", { last_assistant_message: "Je reste en attente." })).toEqual({ type: "none" });
+    expect(session()).toMatchObject({ whips: 1, state: "idle" });
+    await fire("PostToolUse", { agent_id: "child", tool_name: "Read", tool_input: { file_path: "a.ts" } });
+    expect(await fire("Stop", { last_assistant_message: "Still waiting." })).toEqual({ type: "none" });
+    await fire("PostToolUse", { tool_name: "Read", tool_input: { file_path: "src/app.ts" } });
+    expect((await fire("Stop", { last_assistant_message: "Still waiting." })).type).toBe("continue");
+    expect(await fire("Stop", { last_assistant_message: "Still waiting." })).toEqual({ type: "none" });
+    await plan("completed", "pending");
+    expect((await fire("Stop", { last_assistant_message: "One step remains." })).type).toBe("continue");
   });
 
   it.each([
     ["a question", { last_assistant_message: "Shall I go on? " }],
+    ["a question and then options", { last_assistant_message: "Which name should I keep?\n\n- old\n- new" }],
+    ["a numbered question and then options", { last_assistant_message: "Which name should I keep?\n\n1. old\n2. new" }],
+    ["a question and then a quote", { last_assistant_message: "Should I wait for you?\n\n\"The choice is yours.\"" }],
+    ["a question and then a quoted line", { last_assistant_message: "Should I wait for you?\n\n> The choice is yours." }],
+    ["a question before the end of the paragraph", { last_assistant_message: "Which name should I keep? The choices are:\n- old\n- new" }],
+    ["a question that names a path", { last_assistant_message: "Should I open src/app.ts?" }],
     ["plan mode", { permission_mode: "plan" }],
     ["background work", { background_tasks: [{ id: "1" }] }],
     ["a subagent", { agent_id: "a1" }],
@@ -130,6 +161,30 @@ describe("whip", () => {
   it("does nothing without open steps", async () => {
     await plan("completed", "in_progress");
     expect(await fire("Stop")).toEqual({ type: "none" });
+  });
+
+  it("still reminds when a list follows a statement", async () => {
+    await plan("pending");
+    const note = "The open step is still there.\n\n- old name\n- new name";
+    expect((await fire("Stop", { last_assistant_message: note })).type).toBe("continue");
+  });
+
+  it("still reminds when a question mark belongs only to code or a link", async () => {
+    await plan("pending");
+    const link = "See /api/search?q=1 and https://example.com/search?";
+    expect((await fire("Stop", { last_assistant_message: link })).type).toBe("continue");
+    await fire("PostToolUse", { tool_name: "Read", tool_input: { file_path: "a.ts" } });
+    const code = "The value is items?.at(0).\n\n```ts\nconst url = \"https://ex.test/a?b=1\";\n```\n\nLeft the check as `ready?`.";
+    expect((await fire("Stop", { last_assistant_message: code })).type).toBe("continue");
+  });
+
+  it("still cracks on request after the agent has gone quiet", async () => {
+    await plan("pending");
+    expect((await fire("Stop", { last_assistant_message: "Waiting." })).type).toBe("continue");
+    expect(await fire("Stop", { last_assistant_message: "Nadal czekam." })).toEqual({ type: "none" });
+    expect(supervisor.whip(ID)).toBe(true);
+    expect((await fire("Stop", { last_assistant_message: "Nadal czekam." })).type).toBe("continue");
+    expect(session()?.whips).toBe(2);
   });
 
   it("strikes once when the user arms it", async () => {

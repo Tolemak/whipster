@@ -66,7 +66,7 @@ Serwer bez pulpitu: [uruchomienie bez okna](docs/headless.pl.md).
 - Polecenia z operatorami powłoki, zmiennymi, cudzysłowami, ścieżkami spoza projektu lub nazwami plików z sekretami nigdy nie przechodzą automatycznie. Testy i lint z listy uruchamiają kod projektu: usuń je, jeśli projektowi nie ufasz.
 - Na zgody w Twoich sesjach nie odpowiada żaden model AI. W Routerze o gotowych zmianach domyślnie decyduje prowadzący agent, a proste komendy sprawdzające ruszają bez pytania. W każdym zbiorniku możesz przejąć jedno i drugie.
 - Sieć: Whipster raz na dobę pobiera cennik API z [models.dev](https://models.dev). Co 5 minut pyta narzędzia agentów o ich limity i nie czyta haseł ani tokenów. Listę uruchomionych procesów czyta tylko na tym komputerze. Przekazane zadania trafiają do agentów ze zbiornika i są zapisane w `~/.whipster/tasks.json`.
-- Gdy Whipster jest zamknięty albo nie odpowiesz w ciągu minuty, narzędzie pokaże zwykłe pytanie. Bicz przestaje po trzech użyciach na polecenie, przy pytaniu, w trybie planowania i podczas pracy w tle.
+- Gdy Whipster jest zamknięty albo nie odpowiesz w ciągu minuty, narzędzie pokaże zwykłe pytanie. Bicz przestaje po trzech użyciach na polecenie, przy pytaniu, w trybie planowania i podczas pracy w tle. Po jednym przypomnieniu milczy, aż agent wywoła narzędzie, zmieni plan albo wyślesz nowe polecenie. Pytanie liczy się, gdy końcówka odpowiedzi o coś pyta, nawet gdy dalej jest lista opcji albo zamykający cytat, a znak zapytania w kodzie albo w adresie URL nie. Bicz, który uruchomisz sam, zawsze dochodzi.
 
 Whipster to niezależny projekt, niepowiązany z Anthropic, OpenAI, xAI ani OpenCode.
 

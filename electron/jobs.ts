@@ -282,14 +282,16 @@ async function builtIn(run: Run, cwd: string, text: string, session = ""): Promi
   return { failure: failureOf(ok && !signal.aborted, stopReason), stopReason, report, tokens, place: "" };
 }
 
-function ownResult(outcome: Outcome, fields: readonly string[]): JobResult {
+function ownResult(outcome: Outcome, fields: readonly string[], check: string): JobResult {
   const summary = summaryOf(outcome.stdout) ?? {};
   const path = fields.map((field) => asString(summary[field])).find((value) => value !== "") ?? "";
   let stopReason = oneOf(STOP_REASONS, summary.stopReason);
   if (!outcome.ok && stopReason === null) {
     stopReason = asString(summary.limit) !== "" ? "limit" : diagnostic(outcome.stderr);
   }
-  const isChecked = !outcome.ok && summary.tests === "fail" && stopReason === null;
+  const place = summary.removed === true ? "" : asString(summary.worktree);
+  const unverified = check !== "" && place !== "" && summary.tests !== "pass";
+  const failedCheck = stopReason === null && (outcome.ok ? unverified : summary.tests === "fail");
   let report = reportOf(outcome);
   try {
     report = readFileSync(path, "utf8").trim() || report;
@@ -297,11 +299,11 @@ function ownResult(outcome: Outcome, fields: readonly string[]): JobResult {
     report = reportOf(outcome);
   }
   return {
-    failure: isChecked ? "check" : failureOf(outcome.ok, stopReason),
+    failure: failedCheck ? "check" : failureOf(outcome.ok, stopReason),
     stopReason,
     report,
     tokens: amount(summary.tokens) ?? tokensOf(outcome),
-    place: summary.removed === true ? "" : asString(summary.worktree),
+    place,
   };
 }
 
@@ -620,7 +622,7 @@ async function read(run: Run, text: string): Promise<JobResult> {
   const own = ownRunner(options.runners, job);
   if (own !== undefined) {
     writeFileSync(brief, text, { mode: 0o600 });
-    const result = ownResult(await execute(ownCommand(own, job, brief, name), job.cwd, "", signal), own.report);
+    const result = ownResult(await execute(ownCommand(own, job, brief, name), job.cwd, "", signal), own.report, job.check);
     return signal.aborted ? { ...result, report: `${result.report}\n\nThe stopped run was called ${name}.` } : result;
   }
   return builtIn(run, job.cwd, text);

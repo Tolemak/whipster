@@ -14,6 +14,13 @@ const DETAIL_LIMIT = 2000;
 const MINUTE_MS = 60_000;
 const QUIET_AFTER_MINUTES = 10;
 const LOCAL_LINE = /whipster:local:[ \t]*(\S[^\r\n]*)/iu;
+const FENCED_CODE = /```[\s\S]*?```/gu;
+const INLINE_CODE = /`[^`\n]*`/gu;
+const URL = /\b(?:https?:\/\/|www\.)[^\s)]+/giu;
+const NOT_A_QUESTION = /\?\?|\?[\w./=&%~:+#-]+/gu;
+const LIST_ITEM = /^(?:[-*+•]\s+|\d{1,3}[.)]\s+)/u;
+const BLOCKQUOTE = /^>\s?/u;
+const QUOTED = /^(?:["“„«「『]|').+(?:["”»」』]|')$/u;
 const NOBODY_TO_ASK = "Whipster runs without a window, so nobody can approve this here. Only calls its rules allow run.";
 
 interface Pending {
@@ -65,8 +72,40 @@ function detailOf(event: AgentEvent): string {
   return text.length > DETAIL_LIMIT ? `${text.slice(0, DETAIL_LIMIT)}\n[+${text.length - DETAIL_LIMIT}]` : text;
 }
 
+function proseOf(text: string): string {
+  return text.replace(/\r\n/gu, "\n").replace(FENCED_CODE, "\n").replace(INLINE_CODE, " ");
+}
+
+function hasQuestion(paragraph: string): boolean {
+  const plain = paragraph.replace(URL, " ").replace(NOT_A_QUESTION, " ");
+  return plain.includes("?");
+}
+
+function isAside(paragraph: string): boolean {
+  const lines = paragraph.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  const listed = lines.length > 0 && lines.every((line) => LIST_ITEM.test(line));
+  const quoted = lines.length > 0 && lines.every((line) => BLOCKQUOTE.test(line));
+  return listed || quoted || QUOTED.test(paragraph.replace(/\s+/gu, " ").trim());
+}
+
+function asks(message: string): boolean {
+  const parts = proseOf(message)
+    .split(/\n(?:[ \t]*\n)+/u)
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+  const last = parts.at(-1);
+  if (last === undefined) {
+    return false;
+  }
+  if (hasQuestion(last)) {
+    return true;
+  }
+  const before = parts.at(-2);
+  return before !== undefined && isAside(last) && hasQuestion(before);
+}
+
 function waitsForUser(event: AgentEvent): boolean {
-  return event.lastMessage.trimEnd().endsWith("?") || event.permissionMode === "plan";
+  return event.permissionMode === "plan" || asks(event.lastMessage);
 }
 
 function doneCount(tasks: readonly Task[]): number {
@@ -120,7 +159,12 @@ export class Supervisor {
     const session = this.touch(key, event);
     switch (event.kind) {
       case "prompt":
-        this.save({ ...session, state: "working", whips: event.fromWhipster ? session.whips : 0 });
+        this.save({
+          ...session,
+          state: "working",
+          whips: event.fromWhipster ? session.whips : 0,
+          ...(event.fromWhipster ? {} : { worked: true }),
+        });
         return NONE;
       case "tasks":
         if (!event.fromSubagent) {
@@ -129,7 +173,7 @@ export class Supervisor {
           if (session.whips > 0 && delivered > 0) {
             this.options.onCount("delivered", delivered);
           }
-          this.save({ ...session, state: "working", tasks });
+          this.save({ ...session, state: "working", tasks, worked: true });
         }
         return NONE;
       case "notification":
@@ -139,9 +183,9 @@ export class Supervisor {
         this.save({ ...session, state: "idle", armed: false });
         return NONE;
       case "permission":
-        return this.permission(session, event, signal);
+        return this.permission(this.seen(session, event), event, signal);
       case "spawn":
-        return this.spawn(session, event);
+        return this.spawn(this.seen(session, event), event);
       case "stop":
         return this.stop(session, event);
       default:
@@ -335,8 +379,12 @@ export class Supervisor {
       this.crack(session.id);
     }
     this.options.onCount("whips", 1);
-    this.save({ ...session, state: "working", armed: false, whips: session.whips + 1 });
+    this.save({ ...session, state: "working", armed: false, whips: session.whips + 1, worked: false });
     return { type: "continue", reason: whipReason(session) };
+  }
+
+  private seen(session: Session, event: AgentEvent): Session {
+    return event.fromSubagent ? session : { ...session, worked: true };
   }
 
   private shouldWhip(session: Session, event: AgentEvent): boolean {
@@ -346,6 +394,9 @@ export class Supervisor {
     }
     if (session.armed) {
       return true;
+    }
+    if (session.worked === false) {
+      return false;
     }
     return whipMode === "auto" && !waitsForUser(event) && event.backgroundTasks === 0 && openTasks(session.tasks).length > 0;
   }

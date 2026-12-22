@@ -23,6 +23,7 @@ const result = (extra: Partial<JobResult> = {}): JobResult => ({ failure: null, 
 const confirm = vi.fn<(session: Session, request: Request) => Promise<Answer>>();
 const launch = vi.fn<RouterOptions["launch"]>();
 const settle = vi.fn<RouterOptions["settle"]>();
+const realPath = vi.fn<RouterOptions["realPath"]>();
 const rememberCheck = vi.fn<RouterOptions["rememberCheck"]>();
 let routing: Routing;
 let limits: Record<string, number>;
@@ -37,7 +38,7 @@ const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}) =
     sessions: () => sessions,
     repoOf: () => null,
     inScope: () => true,
-    realPath: (path) => path,
+    realPath,
     confirm,
     isKnownCheck: (_folder, check) => check === "npm run known",
     rememberCheck,
@@ -63,6 +64,7 @@ beforeEach(() => {
   confirm.mockReset().mockResolvedValue("allow");
   launch.mockReset().mockReturnValue(() => {});
   settle.mockReset().mockResolvedValue("The change is now in the project.");
+  realPath.mockReset().mockImplementation((path) => path);
   rememberCheck.mockReset();
   router = open();
 });
@@ -326,6 +328,69 @@ describe("a decision about a change", () => {
     end(0, changed);
   };
 
+  it.each(["check", "restart"])("after %s the lead can reject a retained change but cannot accept it before a passing check", async (failure) => {
+    await send({ check: "npm test" });
+    if (failure === "restart") {
+      launch.mock.calls[0]?.[2](changed.place);
+      router = open(router.saved());
+    } else {
+      end(0, { ...changed, failure: "check" });
+    }
+    expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure, decision: "wait", ...changed });
+    expect(await read()).toContain("redo");
+    expect(await decide("accept")).toMatchObject({ error: true, text: expect.stringContaining("check has not passed") });
+    expect(router.snapshot()[0]).toMatchObject({ decision: "wait", ...changed });
+    await decide("reject");
+    expect(router.snapshot()[0]).toMatchObject({ decision: "reject", place: "" });
+  });
+
+  it("allows acceptance after the correction passes the failed check", async () => {
+    await send({ check: "npm test" });
+    end(0, { ...changed, failure: "check" });
+    await decide("redo", "Fix prices");
+    expect(launch.mock.calls[1]?.[0]).toMatchObject({ ...changed, check: "npm test", notes: "Fix prices" });
+    end(1, changed);
+    await decide("accept");
+    expect(router.snapshot()[0]).toMatchObject({ decision: "accept", failure: null });
+  });
+
+  it("keeps a failed check with the user until they reject it or request a correction", async () => {
+    routing = flow({ decider: "user" });
+    await send({ check: "npm test" });
+    end(0, { ...changed, failure: "check" });
+    expect(await decide("reject")).toMatchObject({ error: true, text: expect.stringContaining("The user decides") });
+    await router.decideByUser("1", "accept");
+    expect(router.snapshot()[0]).toMatchObject({ decision: "wait", earlier: expect.stringContaining("check has not passed") });
+    await router.decideByUser("1", "reject");
+    router = open(router.saved());
+    expect(router.snapshot()[0]).toMatchObject({ decision: "reject", place: "" });
+  });
+
+  it("offers no decision when the worktree disappeared before the restart or failed check", async () => {
+    realPath.mockImplementation((path) => path.endsWith("/gone") ? null : path);
+    await send({ check: "npm test" });
+    end(0, { failure: "check", place: "C:/runs/gone" });
+    await send({ check: "npm test" });
+    launch.mock.calls[1]?.[2]("C:/runs/gone");
+    router = open(router.saved());
+    expect(router.snapshot().map(({ decision, place }) => [decision, place])).toEqual([[null, ""], [null, ""]]);
+  });
+
+  it("withdraws the decision if the worktree disappears before the lead reads the report", async () => {
+    await work();
+    realPath.mockReturnValue(null);
+    expect(await read()).not.toContain("decide_change");
+    expect(router.snapshot()[0]).toMatchObject({ decision: null, place: "" });
+  });
+
+  it("refuses a correction when the worktree disappears after the report", async () => {
+    await work();
+    expect(await read()).toContain("decide_change");
+    realPath.mockReturnValue(null);
+    expect(await decide("redo", "Fix prices")).toMatchObject({ error: true, text: expect.stringContaining("no longer available") });
+    expect(router.snapshot()[0]).toMatchObject({ decision: null, place: "" });
+  });
+
   it("belongs to the lead by default", async () => {
     await work();
     expect(await read()).toContain("You decide about this change");
@@ -350,7 +415,7 @@ describe("a decision about a change", () => {
   it("keeps the change when it does not fit", async () => {
     settle.mockRejectedValueOnce(new Error("patch does not apply"));
     await work();
-    expect((await decide("accept")).text).toContain("patch does not apply\nIt is still in C:/runs/a");
+    expect(await decide("accept")).toMatchObject({ error: true, text: expect.stringContaining("patch does not apply\nIt is still in C:/runs/a") });
     expect(router.snapshot()[0]).toMatchObject({ decision: "wait", place: "C:/runs/a" });
     const both = await Promise.all([decide("accept"), decide("reject")]);
     expect(both.map(({ error }) => error)).toEqual([false, true]);
@@ -379,7 +444,7 @@ describe("a decision about a change", () => {
   it("keeps waiting when nobody can correct it", async () => {
     await work();
     limits = { codex: 1, grok: 1 };
-    expect((await decide("redo", "Add prices")).text).toContain("Nobody can correct this change now");
+    expect(await decide("redo", "Add prices")).toMatchObject({ error: true, text: expect.stringContaining("Nobody can correct this change now") });
     expect(router.snapshot()[0]).toMatchObject({ state: "done", decision: "wait", place: "C:/runs/a" });
   });
 

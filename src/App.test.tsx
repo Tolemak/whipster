@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
 import { parseRouting } from "./core/flow.ts";
+import { parseTasks } from "./core/ledger.ts";
 import { currentLimits } from "./core/limits.ts";
 import { parseSettings } from "./core/settings.ts";
 import { currentShift } from "./core/shift.ts";
@@ -149,6 +150,38 @@ describe("App", () => {
     send("tolemak-lang", { lang: "xx" });
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(document.documentElement.lang).toBe("pl");
+  });
+
+  it("keeps a running agent visible after its caller closes and removes it when finished", () => {
+    const run = {
+      id: "1", from: approval.sessionId, fromSource: approval.source, toSource: "grok", cwd: "/src/cart",
+      background: true, state: "working", role: "developer", startedAt: Date.now() - 5000,
+    };
+    const tasks = parseTasks([run, { ...run, id: "2", state: "queued" }]);
+    act(() => push({ ...STATE, tasks }));
+    const card = container.querySelector('[data-session="claude-desktop:a"]');
+    expect(card?.querySelector("output")?.textContent).toBe("Wywołani: 1");
+    expect(card?.querySelector(".run")?.textContent).toMatch(/Grok.*cart.*developer.*5 s$/u);
+    expect(container.querySelector('.agent-counts output[aria-label="Wszyscy agenci"]')?.textContent).toBe("Wszyscy agenci: 3");
+    act(() => vi.advanceTimersByTime(1000));
+    expect(card?.querySelector(".run")?.textContent).toContain("6 s");
+    act(() => push({ ...STATE, sessions: [], tasks }));
+    expect(container.querySelector(".sessions > li")?.textContent).toMatch(/Sesja wywołująca: Claude/u);
+    act(() => push({ ...STATE, sessions: [], tasks: parseTasks([{ ...run, state: "done", endedAt: Date.now() }]) }));
+    expect(container.querySelector(".sessions")).toBeNull();
+    expect(container.querySelector(".agent-counts")?.textContent).toContain("Wywołani: 0");
+  });
+
+  it("shows the live reviewer and its own elapsed time while the author waits for a decision", () => {
+    const tasks = parseTasks([{
+      id: "1", from: approval.sessionId, fromSource: approval.source, toSource: "codex", cwd: "C:/work/shop",
+      background: true, state: "working", decision: "wait", startedAt: null,
+    }]);
+    const judge = { client: "grok", startedAt: Date.now() - 65000 } as const;
+    act(() => push({ ...STATE, tasks: tasks.map((task) => ({ ...task, judge })) }));
+    expect(container.querySelector(".run")?.textContent).toMatch(/Grok.*shop.*przegląd.*1 min 5 s/u);
+    act(() => push({ ...STATE, tasks }));
+    expect(container.querySelector(".agent-counts")?.textContent).toContain("Wywołani: 0");
   });
 
   it("lists sessions and whips only where allowed", () => {
@@ -469,6 +502,9 @@ describe("App", () => {
       const newer = Array.from({ length: 9 }, (_, index) => ({ ...task, id: String(index + 2), state: "done", endedAt: 2000 }) as const);
       act(() => push({ ...STATE, tasks: [{ ...task, state: "done", decision: "wait", endedAt: 60_000 }, ...newer] }));
       expect(container.querySelectorAll(".tasks li")).toHaveLength(9);
+      expect(container.querySelectorAll(".decide")).toHaveLength(1);
+      act(() => button("Pokaż wszystkie zadania").click());
+      expect(container.querySelectorAll(".tasks li")).toHaveLength(10);
       expect(container.querySelectorAll(".decide")).toHaveLength(1);
       act(() => push({ ...STATE, tasks: [{ ...task, state: "failed", failure: "limit", endedAt: 305_000 }] }));
       expect(container.querySelector(".tasks")?.textContent).toContain("5 min 4 s · koniec limitu");

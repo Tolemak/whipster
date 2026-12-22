@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Job, JobResult, Runners } from "../src/core/runners.ts";
@@ -352,19 +352,39 @@ describe("background jobs", () => {
     expect(await summary({ stopReason: "timeout" }, 2)).toMatchObject({ failure: "timeout", stopReason: "timeout" });
   });
 
+  it.each([
+    { tests: "fail", failure: "check" },
+    { tests: "not run", failure: "check" },
+    { tests: "none", failure: "check" },
+    { tests: undefined, failure: "check" },
+    { tests: "pass", failure: null },
+  ])("keeps the worktree and reports failure $failure when a custom command exits successfully with tests=$tests", async ({ tests, failure }) => {
+    const tool = join(home, "own.mjs");
+    const command = [process.execPath, tool];
+    writeFileSync(tool, `console.log(${JSON.stringify(JSON.stringify({ worktree: "C:/copy", tests }))});`);
+    const result = await perform({ check: "npm test" }, { codex: { read: command, run: [], edit: command, report: [] } });
+    expect(result).toMatchObject({ failure, place: "C:/copy" });
+  });
+
   it("stops the agent on request and after the time limit", async () => {
     const mark = join(home, "survived");
-    fakeCodex(`setTimeout(() => (await import("node:fs")).writeFileSync(${JSON.stringify(mark)}, ""), 2500);`.replace("() =>", "async () =>"));
+    fakeCodex(`
+      import { writeFileSync } from "node:fs";
+      writeFileSync("running", "yes");
+      setTimeout(() => writeFileSync(${JSON.stringify(mark)}, ""), 2500);
+    `);
     const late = await perform({}, {}, 600);
     expect(late.report).toContain("ran out of time");
     expect(late).toMatchObject({ failure: "timeout", stopReason: "timeout" });
+    rmSync(join(shop, "running"), { force: true });
     const finish = vi.fn<(result: JobResult) => void>();
     const stop = startJob(
       { ...JOB, cwd: shop },
       { folder: join(home, "runs"), runners: {}, timeoutMs: 20_000 },
       finish,
     );
-    setTimeout(stop, 500);
+    await vi.waitFor(() => expect(readFileSync(join(shop, "running"), "utf8")).toBe("yes"), 15_000);
+    stop();
     await vi.waitFor(() => expect(finish).toHaveBeenCalledTimes(1), 30_000);
     expect(finish.mock.calls[0]?.[0].failure).toBe("agent");
     await new Promise((resolve) => setTimeout(resolve, 2600));

@@ -66,7 +66,7 @@ A server with no desktop: [run without a window](docs/headless.md).
 - Commands with shell operators, variables, quotes, paths outside the project or names of secret files are never approved automatically. Listed test and lint commands run the project's own code: remove them for projects you do not trust.
 - No AI model answers approvals in your sessions. In the Router the lead agent by default decides about finished changes and starts plain check commands without asking. You can take both over in each pool.
 - Network: Whipster downloads API prices from [models.dev](https://models.dev) once a day. It asks the agent tools for their limits every 5 minutes and never reads your passwords or tokens. The list of running processes is read only on this computer. Routed tasks go to the agents in the pool and are kept in `~/.whipster/tasks.json`.
-- If Whipster is closed or you do not answer within a minute, the tool shows its usual prompt. The whip stops after three uses per prompt, at a question, in plan mode and during background work.
+- If Whipster is closed or you do not answer within a minute, the tool shows its usual prompt. The whip stops after three uses per prompt, at a question, in plan mode and during background work. After one reminder it stays quiet until the agent calls a tool, changes its plan or you send a new prompt. A question counts when the end of the reply asks one, even if a list of options or a closing quote follows, and a question mark in code or a URL does not. A whip you trigger yourself always lands.
 
 Whipster is an independent project, not affiliated with Anthropic, OpenAI, xAI or OpenCode.
 

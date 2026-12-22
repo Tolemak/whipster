@@ -49,6 +49,6 @@ Na standardowe wyjście wypisz zwykły raport albo jeden obiekt JSON. Logi kieru
 
 - `tokens` to suma tokenów z tego uruchomienia. Jeśli jej nie znasz, pomiń pole.
 - `stopReason` ma wartość `null`, gdy agent skończył normalnie. Użyj `max-turns`, gdy zabrakło tur, `permission`, gdy zabrakło zgody, `limit`, gdy wyczerpał się limit konta, lub `timeout`, gdy minął czas. Zakładka Router i raport MCP pokażą tę przyczynę także wtedy, gdy sprawdzenie się nie udało.
-- `tests` mówi, czy sprawdzenie się udało (`pass`), nie udało (`fail`), zostało pominięte (`not run`), czy go nie było (`none`). Przy błędzie niepusty tekst w `limit`, np. `do 17:00`, oznacza wyczerpanie limitu konta i ma pierwszeństwo przed `tests`.
+- `tests` mówi, czy sprawdzenie się udało (`pass`), nie udało (`fail`), zostało pominięte (`not run`), czy go nie było (`none`). Przy błędzie niepusty tekst w `limit`, np. `do 17:00`, oznacza wyczerpanie limitu konta i ma pierwszeństwo przed `tests`. Jeśli zostawiasz zmianę w worktree i podano komendę sprawdzającą, po udanym sprawdzeniu zwróć `pass` w polu `tests`. Sam kod wyjścia 0 nie wystarcza do przyjęcia zmiany.
 - `worktree` to pełna ścieżka do osobnego worktree. Przy samym czytaniu pomiń to pole. Jeśli program usunął worktree, ustaw `removed` na `true`.
 - `report` w konfiguracji podaje kolejność pól. Tu Whipster bierze pierwszą niepustą ścieżkę z `summary` lub `log`. Podawaj pełne ścieżki do plików UTF-8. Gdy pliku brakuje, jest pusty albo nie da się go odczytać, Whipster pokazuje to, co wypisał program.
