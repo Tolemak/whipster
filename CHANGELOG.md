@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 - 2026-12-22
 
-Planned as 0.1.0, the first release.
+The first release.
 
 ### Sessions and approvals
 
