@@ -49,6 +49,6 @@ Print a plain report or one JSON object on standard output. Send logs to standar
 
 - `tokens` is the total for this run. Omit it if unknown.
 - `stopReason` is `null` for a normal finish. Use `max-turns` for exhausted turns, `permission` for missing approval, `limit` for exhausted quota or `timeout` for elapsed time. The Router tab and the MCP report show this reason even if a check also failed.
-- `tests` says whether the check passed (`pass`), failed (`fail`), was skipped (`not run`) or was absent (`none`). On a failed run, nonempty `limit` text such as `until 5 pm` indicates exhausted quota and takes precedence over `tests`.
+- `tests` says whether the check passed (`pass`), failed (`fail`), was skipped (`not run`) or was absent (`none`). On a failed run, nonempty `limit` text such as `until 5 pm` indicates exhausted quota and takes precedence over `tests`. For a retained edit with a check command, return `tests` set to `pass` after a successful check. Exit code 0 alone does not allow acceptance.
 - `worktree` is the absolute path of the separate worktree. Omit it for a read. Set `removed` to `true` if you deleted it.
 - `report` in the config lists field names in order. Here Whipster takes the first nonempty path from `summary` or `log`. Use absolute paths to UTF-8 files. If the file is missing, unreadable or empty, Whipster shows the printed output.
