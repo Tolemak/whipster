@@ -49,7 +49,8 @@ jobs:
         with:
           path: files
           merge-multiple: true
-      - run: sha256sum -- * | tee SHA256SUMS.txt
+      - run: sha256sum -- *.exe *.dmg *.AppImage | tee SHA256SUMS.txt
+        shell: bash
         working-directory: files
       - run: gh release create "$GITHUB_REF_NAME" files/* --repo "$GITHUB_REPOSITORY" --title "Whipster ${GITHUB_REF_NAME#v}" --draft --generate-notes
         env:
