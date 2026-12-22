@@ -1,0 +1,5 @@
+body:has(.overseer.desktop) {
+  margin: 0;
+  overflow: hidden;
+  background: transparent;
+}

@@ -148,6 +148,43 @@ async function record(name, width) {
   writeFileSync(join(shots, `${name}.png`), animate(frames, FRAME_MS));
 }
 
+async function appears(page, selector, tries = 40) {
+  if (await run(page, `document.querySelector(${JSON.stringify(selector)}) !== null`)) {
+    return;
+  }
+  if (tries === 0) {
+    throw new Error(`${selector} did not appear`);
+  }
+  await sleep(250);
+  await appears(page, selector, tries - 1);
+}
+
+async function recordDesktop() {
+  const frames = await Array.fromAsync({ length: FRAMES }, async () => {
+    const image = await capture("cat.html");
+    await sleep(FRAME_MS / 2);
+    const { width, height } = image.getSize();
+    const stage = image.crop({ x: Math.round(width * 0.2), y: 0, width: Math.round(width * 0.45), height });
+    return stage.resize({ width: 720, quality: "good" }).toPNG();
+  });
+  writeFileSync(join(shots, "desktop.png"), animate(frames, FRAME_MS));
+}
+
+async function desktopCat() {
+  const set = (desktop) =>
+    run("index.html", `window.whipster.getState().then(({ settings }) => window.whipster.saveSettings({ ...settings, desktop: ${desktop} }))`);
+  const { steps } = await import("./demo.mjs");
+  await set(true);
+  await sleep(2500);
+  await steps.prompt();
+  await steps.tasks();
+  const recording = recordDesktop();
+  await sleep(800);
+  await steps.stop();
+  await recording;
+  await set(false);
+}
+
 async function main() {
   await import("../dist-electron/main.js");
   await app.whenReady();
@@ -158,7 +195,8 @@ async function main() {
   await steps.tasks();
   const safe = await steps.safe();
   const answer = steps.ask();
-  await sleep(1500);
+  await appears("index.html", ".approval");
+  await sleep(800);
   await shoot("index.html", "approval");
   await sleep(1500);
   await click("index.html", ".allow");
@@ -168,6 +206,7 @@ async function main() {
   const stopped = await steps.stop();
   await recording;
   await shoot("index.html", "panel");
+  await desktopCat();
   windowOf("index.html").setContentSize(980, 1500);
   await run("index.html", `window.whipster.saveRouting(${JSON.stringify(ROUTING)})`);
   await click("index.html", "#tab-router");

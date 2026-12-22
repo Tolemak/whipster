@@ -23,6 +23,7 @@ import {
   type Places,
 } from "./integrations.ts";
 import { loginStart, runsHeadless, startsHidden, writeEntry } from "./autostart.ts";
+import { CatWindow } from "./cat-window.ts";
 import { ConfigFile } from "./config.ts";
 import { settleChange, startJob } from "./jobs.ts";
 import { createBridgeServer, forgetClosed, listen, screenSpawn } from "./server.ts";
@@ -74,6 +75,7 @@ let notice: Notification | null = null;
 let quitting = false;
 let panel: BrowserWindow | null = null;
 let tray: Tray | null = null;
+let cat: CatWindow | null = null;
 
 const windows = new SessionWindows(process.platform);
 const usageLogs = new UsageLogs(places.home);
@@ -89,6 +91,7 @@ const supervisor = new Supervisor({
   headless,
 });
 const saveTasks = keeper(tasksFile, () => router.saved());
+const judges = new Map<string, { client: Client; startedAt: number }>();
 const router: Router = new Router({
   routing: () => config.routing,
   roles: () => config.roles(),
@@ -103,16 +106,22 @@ const router: Router = new Router({
   rememberCheck: (folder, check) =>
     config.saveSettings({ ...config.settings, checks: [...config.settings.checks, checkLine(folder, check)] }),
   canLaunch: (client) => connected[client],
-  launch: (job, finish, onPlace) =>
-    startJob(
+  launch: (job, finish, onPlace) => {
+    if (job.judges) {
+      judges.set(job.id, { client: job.client, startedAt: Date.now() });
+      broadcast();
+    }
+    return startJob(
       job,
       { folder: runsFolder, runners: config.commands, timeoutMs: JOB_LIMIT_MS },
       (result) => {
+        judges.delete(job.id);
         finish(result);
         void refreshLimits();
       },
       onPlace,
-    ),
+    );
+  },
   settle: (cwd, place, verdict, seal) => settleChange(runsFolder, cwd, place, verdict, seal),
   onChange: () => {
     saveTasks();
@@ -195,6 +204,21 @@ function activityAt(path: string): number {
   return statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0;
 }
 
+function tasksWithJudges(): AppState["tasks"] {
+  const tasks = router.snapshot();
+  if (judges.size === 0) {
+    return tasks;
+  }
+  const visible = tasks.slice();
+  for (const [index, task] of tasks.entries()) {
+    const judge = judges.get(task.id);
+    if (judge !== undefined) {
+      visible[index] = { ...task, judge };
+    }
+  }
+  return visible;
+}
+
 function state(): AppState {
   return {
     ...supervisor.snapshot(),
@@ -204,7 +228,7 @@ function state(): AppState {
     routerConnected,
     routing: config.routing,
     limits: limits(),
-    tasks: router.snapshot(),
+    tasks: tasksWithJudges(),
     history: router.past(),
     shift: currentShift(shift, Date.now()),
   };
@@ -212,6 +236,7 @@ function state(): AppState {
 
 function broadcast(): void {
   const current = state();
+  cat?.sync(!quitting && current.settings.desktop);
   for (const window of BrowserWindow.getAllWindows()) {
     window.webContents.send("state", current);
   }
@@ -261,7 +286,13 @@ function createPanel(): BrowserWindow {
     icon: join(root, "dist", "icon.png"),
     autoHideMenuBar: true,
     show: false,
-    webPreferences: { preload, autoplayPolicy: "no-user-gesture-required" },
+    webPreferences: {
+      preload,
+      autoplayPolicy: "no-user-gesture-required",
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+    },
   });
   created.on("focus", () => created.flashFrame(false));
   created.on("close", (event) => {
@@ -382,6 +413,8 @@ function registerIpc(): void {
   ipcMain.handle("decide-change", (_event, id: string, verdict: unknown, notes: unknown) => router.decideByUser(id, verdict, notes));
   ipcMain.handle("refresh-limits", refreshLimits);
   ipcMain.handle("get-usage", usage);
+  ipcMain.handle("open-panel", openPanel);
+  ipcMain.handle("catch-mouse", (event, caught: unknown) => cat?.catchMouse(event.sender, caught === true));
   ipcMain.handle("save-routing", (_event, value: unknown) => {
     config.saveRouting(value);
     broadcast();
@@ -411,6 +444,7 @@ async function start(): Promise<void> {
   registerIpc();
   if (!headless) {
     createTray();
+    cat = new CatWindow(preload, join(root, "dist", "cat.html"));
   }
   broadcast();
   config.watch(broadcast);

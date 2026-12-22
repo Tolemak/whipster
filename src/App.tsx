@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { PRESETS, suggestFlow } from "./core/flow.ts";
+import { liveAgents } from "./core/live.ts";
 import { CLIENTS, type AppState } from "./core/types.ts";
 import { CLIENT_NAMES, initialLang, isLang, MESSAGES, otherLang, SOURCE_NAMES, type Lang, type Messages } from "./i18n.ts";
 import { APP_NAME, AUTHOR_URL, LANG_KEY, REPO_URL, THEME_KEY } from "./keys.ts";
@@ -31,8 +32,13 @@ function prefersDark(): boolean {
 }
 
 function SessionsView({ state, text, hit }: ViewProps & { readonly hit: Hit | null }) {
+  const agents = liveAgents(state.sessions, state.tasks);
   return (
     <>
+      <div className="agent-counts">
+        <output aria-label={text.called}>{text.called}: {agents.called}</output>
+        <output aria-label={text.allAgents}>{text.allAgents}: {agents.all}</output>
+      </div>
       {state.approvals.length > 0 && (
         <section className="approvals">
           <h2>{text.approvals}</h2>
@@ -41,12 +47,12 @@ function SessionsView({ state, text, hit }: ViewProps & { readonly hit: Hit | nu
           ))}
         </section>
       )}
-      {state.sessions.length === 0 ? (
+      {agents.all === 0 ? (
         <p className="empty" data-platform="empty">
           {text.noSessions}
         </p>
       ) : (
-        <SessionList state={state} text={text} hit={hit} />
+        <SessionList state={state} agents={agents} text={text} hit={hit} />
       )}
     </>
   );
@@ -196,7 +202,7 @@ export function App() {
           </a>
         </footer>
       </main>
-      {state !== null && <Overseer state={state} text={text} onHit={onHit} />}
+      {state !== null && !state.settings.desktop && <Overseer state={state} text={text} onHit={onHit} />}
       <tolemak-bar
         app={APP_NAME}
         langs="pl,en"

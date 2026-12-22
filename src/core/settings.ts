@@ -57,6 +57,7 @@ export function parseSettings(value: unknown): Settings {
     whipMode: raw.whipMode === "manual" ? "manual" : "auto",
     maxWhips: typeof max === "number" && Number.isInteger(max) && max >= 1 && max <= MAX_WHIPS ? max : 3,
     walking: raw.walking !== false,
+    desktop: raw.desktop === true,
     sound: raw.sound !== false,
     startAtLogin: raw.startAtLogin !== false,
     hideAtLogin: raw.hideAtLogin !== false,

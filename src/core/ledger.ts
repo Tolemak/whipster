@@ -1,7 +1,7 @@
 import { amount, FAILURES, oneOf, STOP_REASONS, VERDICTS, type Failure, type StopReason, type Verdict } from "./history.ts";
 import { DIFFICULTIES, type Difficulty } from "./flow.ts";
 import { asArray, asObject, asString } from "./json.ts";
-import { SOURCES, type Source } from "./types.ts";
+import { SOURCES, type Client, type Source } from "./types.ts";
 
 export const TASK_STATES = ["queued", "working", "done", "failed"] as const;
 export type TaskState = (typeof TASK_STATES)[number];
@@ -26,6 +26,7 @@ export function parseRating(value: unknown): Rating | null {
 }
 
 export interface RouterTask {
+  readonly judge?: { readonly client: Client; readonly startedAt: number };
   readonly id: string;
   readonly from: string;
   readonly fromSource: Source;

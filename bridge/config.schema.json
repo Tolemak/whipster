@@ -141,7 +141,16 @@
         "walking": {
           "type": "boolean"
         },
+        "desktop": {
+          "type": "boolean"
+        },
         "sound": {
+          "type": "boolean"
+        },
+        "startAtLogin": {
+          "type": "boolean"
+        },
+        "hideAtLogin": {
           "type": "boolean"
         }
       }
