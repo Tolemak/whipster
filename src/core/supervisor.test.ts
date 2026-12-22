@@ -109,11 +109,11 @@ describe("whip", () => {
     expect(first.type === "continue" && first.reason).toContain(`${WHIP_PREFIX} 1 planned step(s)`);
     expect(first.type === "continue" && first.reason).toContain("- step 2");
     await fire("UserPromptSubmit", { from_whipster: true });
-    await fire("PostToolUse", { tool_name: "Read", tool_input: { file_path: "a.ts" } });
+    await ask("npm test");
     expect((await fire("Stop")).type).toBe("continue");
-    await fire("PostToolUse", { tool_name: "Read", tool_input: { file_path: "b.ts" } });
+    await ask("npm test");
     expect((await fire("Stop")).type).toBe("continue");
-    await fire("PostToolUse", { tool_name: "Read", tool_input: { file_path: "c.ts" } });
+    await ask("npm test");
     expect(await fire("Stop")).toEqual({ type: "none" });
     expect(session()?.state).toBe("idle");
     expect(session()?.whips).toBe(3);
@@ -122,7 +122,7 @@ describe("whip", () => {
     expect((await fire("Stop", { last_assistant_message: "Done for now." })).type).toBe("continue");
   });
 
-  it("reminds a waiting agent once, then only after it calls a tool or changes the plan", async () => {
+  it("reminds a waiting agent once, then only after it asks for approval or changes the plan", async () => {
     await plan("completed", "pending");
     const denied = ask("npm install x");
     supervisor.decide(supervisor.snapshot().approvals[0]?.id ?? "", "deny");
@@ -133,9 +133,9 @@ describe("whip", () => {
     expect(await fire("Stop", { last_assistant_message: "I will wait for your decision." })).toEqual({ type: "none" });
     expect(await fire("Stop", { last_assistant_message: "Je reste en attente." })).toEqual({ type: "none" });
     expect(session()).toMatchObject({ whips: 1, state: "idle" });
-    await fire("PostToolUse", { agent_id: "child", tool_name: "Read", tool_input: { file_path: "a.ts" } });
+    await fire("PermissionRequest", { agent_id: "child", tool_name: "Bash", tool_input: { command: "npm test" } });
     expect(await fire("Stop", { last_assistant_message: "Still waiting." })).toEqual({ type: "none" });
-    await fire("PostToolUse", { tool_name: "Read", tool_input: { file_path: "src/app.ts" } });
+    await ask("npm test");
     expect((await fire("Stop", { last_assistant_message: "Still waiting." })).type).toBe("continue");
     expect(await fire("Stop", { last_assistant_message: "Still waiting." })).toEqual({ type: "none" });
     await plan("completed", "pending");
@@ -149,6 +149,9 @@ describe("whip", () => {
     ["a question and then a quote", { last_assistant_message: "Should I wait for you?\n\n\"The choice is yours.\"" }],
     ["a question and then a quoted line", { last_assistant_message: "Should I wait for you?\n\n> The choice is yours." }],
     ["a question before the end of the paragraph", { last_assistant_message: "Which name should I keep? The choices are:\n- old\n- new" }],
+    ["a doubled question mark", { last_assistant_message: "Shall I go on??" }],
+    ["a doubled question mark before a note", { last_assistant_message: "Shall I go on?? One step is left." }],
+    ["a question that trails off", { last_assistant_message: "Shall I go on?..." }],
     ["a question that names a path", { last_assistant_message: "Should I open src/app.ts?" }],
     ["plan mode", { permission_mode: "plan" }],
     ["background work", { background_tasks: [{ id: "1" }] }],
@@ -173,8 +176,8 @@ describe("whip", () => {
     await plan("pending");
     const link = "See /api/search?q=1 and https://example.com/search?";
     expect((await fire("Stop", { last_assistant_message: link })).type).toBe("continue");
-    await fire("PostToolUse", { tool_name: "Read", tool_input: { file_path: "a.ts" } });
-    const code = "The value is items?.at(0).\n\n```ts\nconst url = \"https://ex.test/a?b=1\";\n```\n\nLeft the check as `ready?`.";
+    await ask("npm test");
+    const code = "The value is items?.at(0) ?? none.\n\n```ts\nconst url = \"https://ex.test/a?b=1\";\n```\n\nLeft the check as `ready?`.";
     expect((await fire("Stop", { last_assistant_message: code })).type).toBe("continue");
   });
 

@@ -62,4 +62,4 @@ The lead can call `rate_task` with `{"id":"1","outcome":"accepted","cause":"none
 
 ## When the whip stops
 
-The whip stops after three uses per prompt, at a question, in plan mode and during background work. After one reminder it stays quiet until the agent calls a tool, changes its plan or you send a new prompt. A question counts when the end of the reply asks one, even if a list of options or a closing quote follows, and a question mark in code or a URL does not. A whip you trigger yourself always lands.
+The whip stops after three uses per prompt, at a question, in plan mode and during background work. After one reminder it stays quiet until the agent asks for approval, starts a subagent, updates its plan or you send a new prompt. Other tool calls do not count, because the hooks do not report them. A question counts when the end of the reply asks one, even if a list of options or a closing quote follows, and a question mark in code or a URL does not. A whip you trigger yourself always lands.

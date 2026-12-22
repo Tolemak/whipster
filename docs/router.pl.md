@@ -62,4 +62,4 @@ Prowadzący może wywołać `rate_task` z argumentami `{"id":"1","outcome":"acce
 
 ## Kiedy bicz przestaje
 
-Bicz przestaje po trzech użyciach na polecenie, przy pytaniu, w trybie planowania i podczas pracy w tle. Po jednym przypomnieniu milczy, aż agent wywoła narzędzie, zmieni plan albo wyślesz nowe polecenie. Pytanie liczy się, gdy końcówka odpowiedzi o coś pyta, nawet gdy dalej jest lista opcji albo zamykający cytat, a znak zapytania w kodzie albo w adresie URL nie. Bicz, który uruchomisz sam, zawsze dochodzi.
+Bicz przestaje po trzech użyciach na polecenie, przy pytaniu, w trybie planowania i podczas pracy w tle. Po jednym przypomnieniu milczy, aż agent poprosi o zgodę, uruchomi podagenta, zaktualizuje plan albo wyślesz nowe polecenie. Inne użycia narzędzi się nie liczą, bo hooki ich nie zgłaszają. Pytanie liczy się, gdy końcówka odpowiedzi o coś pyta, nawet gdy dalej jest lista opcji albo zamykający cytat, a znak zapytania w kodzie albo w adresie URL nie. Bicz, który uruchomisz sam, zawsze dochodzi.

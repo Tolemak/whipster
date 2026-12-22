@@ -17,7 +17,7 @@ const LOCAL_LINE = /whipster:local:[ \t]*(\S[^\r\n]*)/iu;
 const FENCED_CODE = /```[\s\S]*?```/gu;
 const INLINE_CODE = /`[^`\n]*`/gu;
 const URL = /\b(?:https?:\/\/|www\.)[^\s)]+/giu;
-const NOT_A_QUESTION = /\?\?|\?[\w./=&%~:+#-]+/gu;
+const NOT_A_QUESTION = /\s\?\?=?(?=\s+\S)|(?<=\w)\?\?=?(?=[\w"'([{])|\?\.?[\w=&%/][\w./=&%~:+#-]*/gu;
 const LIST_ITEM = /^(?:[-*+•]\s+|\d{1,3}[.)]\s+)/u;
 const BLOCKQUOTE = /^>\s?/u;
 const QUOTED = /^(?:["“„«「『]|').+(?:["”»」』]|')$/u;
