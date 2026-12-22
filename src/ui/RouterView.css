@@ -229,8 +229,13 @@
 
 .tasks .decide {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   grid-column: 2;
+}
+
+.tasks .decide small {
+  flex-basis: 100%;
 }
 
 .tasks .decide input {

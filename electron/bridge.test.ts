@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { request, type Server } from "node:http";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -24,6 +24,7 @@ import { createBridgeServer, forgetClosed, listen, screenSpawn } from "./server.
 import { keeper, readJson, writeJson } from "./store.ts";
 import { SessionWindows, type Run } from "./windows.ts";
 import { makeHome, removeHome } from "./test-home.ts";
+import { repoOfWorktree } from "./worktree.ts";
 
 const TOKEN = "test-token";
 let home: string;
@@ -91,7 +92,7 @@ beforeEach(async () => {
     limits: () => currentLimits({}, {}, 0),
     sessions: () => supervisor.snapshot().sessions,
     inScope: () => true,
-    repoOf: () => null,
+    repoOf: repoOfWorktree,
     realPath: (path) => path,
     confirm: (session, { title, detail, remembers }, signal) => supervisor.confirm(session, { toolName: title, detail, remembers }, 20_000, signal),
     isKnownCheck: () => false,
@@ -173,7 +174,7 @@ describe("hook bridge", () => {
       server.close(done);
     });
     expect(await runHook("claude", safe)).toBe("");
-    rmSync(join(home, "bridge.json"));
+    await removeHome(join(home, "bridge.json"));
     expect(await runHook("claude", safe)).toBe("");
   });
 
@@ -284,6 +285,30 @@ describe("router over MCP", () => {
     expect(JSON.stringify(await speak("claude", [call("list_agents")], env))).toContain("Do it yourself");
   });
 
+  it("still sends work to another project under the opening folder after Claude moves into an external worktree", async ({ onTestFinished }) => {
+    const tree = makeHome("checkout");
+    onTestFinished(() => removeHome(tree));
+    const entry = join(home, "shop", ".git", "worktrees", "fix");
+    const folder = join(home, "menu");
+    mkdirSync(entry, { recursive: true });
+    mkdirSync(folder);
+    writeFileSync(join(tree, ".git"), `gitdir: ${entry}\n`);
+    writeFileSync(join(entry, "gitdir"), `${join(home, "bridge.json")}\n`);
+    vi.spyOn(windows, "match").mockResolvedValue(["claude-desktop:s"]);
+    vi.spyOn(supervisor, "confirm").mockResolvedValue("allow");
+    await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
+    await runHook("grok", { hook_event_name: "UserPromptSubmit", cwd: folder, session_id: "g" });
+    await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: tree });
+    const send = () => speak("claude", [call("send_task", { kind: "menu work", task: "Build the menu", folder })]);
+    const [refused] = await send();
+    expect(refused).toMatchObject({ result: { isError: true, content: [{ text: expect.stringContaining("Give the full path") }] } });
+    expect(router.snapshot()).toEqual([]);
+    writeFileSync(join(entry, "gitdir"), `${join(tree, ".git")}\n`);
+    const [reply] = await send();
+    expect(reply).toMatchObject({ result: { isError: false, content: [{ text: expect.stringContaining("Task 1 is waiting for grok") }] } });
+    expect(router.snapshot()).toMatchObject([{ cwd: folder, to: "grok:g", from: "claude-desktop:s" }]);
+  });
+
   it("does not take a session from another folder for the caller", async () => {
     await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: join(home, "shop") });
     expect(JSON.stringify(await speak("claude", [call("list_agents")]))).toContain("You are claude-desktop");
@@ -306,7 +331,7 @@ describe("router over MCP", () => {
 
   it("explains an unknown session and a closed app", async () => {
     expect(JSON.stringify(await speak("claude", [call("list_agents")], { GROK_SESSION_ID: "g" }))).toContain("cannot tell");
-    rmSync(join(home, "bridge.json"));
+    await removeHome(join(home, "bridge.json"));
     expect(JSON.stringify(await speak("claude", [call("list_agents")]))).toContain("not running");
   });
 });
@@ -340,7 +365,7 @@ describe("integrations", () => {
     expect(readJson(claude)).toEqual(original);
   });
 
-  it("brings hooks of connected tools up to date on start", () => {
+  it("brings hooks of connected tools up to date on start", async () => {
     connect("claude", places);
     const path = configPath("claude", home);
     const current = readJson(path);
@@ -349,7 +374,7 @@ describe("integrations", () => {
     expect(upgradeHooks(places)).toEqual(["claude"]);
     expect(readJson(path)).toEqual(current);
     writeJson(path, JSON.parse(JSON.stringify(current).replace("Workflow|", "")));
-    rmSync(`${path}.whipster.bak`);
+    await removeHome(`${path}.whipster.bak`);
     mkdirSync(`${path}.whipster.bak`);
     expect(upgradeHooks(places)).toEqual([]);
   });

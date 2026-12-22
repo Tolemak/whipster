@@ -74,6 +74,7 @@ describe("parseSettings", () => {
     expect(parsed.rules).toEqual(["npm test"]);
     expect([parsed.maxWhips, parsed.walking]).toEqual([3, false]);
     expect(parseSettings({ maxWhips: 5 }).maxWhips).toBe(5);
+    expect([parseSettings({}).desktop, parseSettings({ desktop: true }).desktop]).toEqual([false, true]);
   });
 });
 

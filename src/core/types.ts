@@ -47,6 +47,7 @@ export interface Session {
   readonly state: SessionState;
   readonly tasks: readonly Task[];
   readonly whips: number;
+  readonly worked?: boolean;
   readonly armed: boolean;
   readonly lastSeen: number;
   readonly transcript: string;
@@ -88,6 +89,7 @@ export interface Settings {
   readonly whipMode: "auto" | "manual";
   readonly maxWhips: number;
   readonly walking: boolean;
+  readonly desktop: boolean;
   readonly sound: boolean;
   readonly startAtLogin: boolean;
   readonly hideAtLogin: boolean;

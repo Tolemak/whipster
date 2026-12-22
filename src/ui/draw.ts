@@ -1,5 +1,5 @@
 import type { Effects } from "./effects.ts";
-import type { Roamer } from "./roamer.ts";
+import { HEAD_HEIGHT, type Roamer } from "./roamer.ts";
 import { BODY, FACE_ROWS, FIERCE_BODY, HEART, HIP_BODY, layers, LEG_HEIGHT, PALETTE, pixels, SHOULDER, type Pixel } from "./sprite.ts";
 
 const SCALE = 4;
@@ -176,4 +176,25 @@ export function draw(
   drawFigure(context, roamer, time);
   drawWhip(context, roamer, time);
   drawEffects(context, effects, width);
+}
+
+const BUBBLE_HEIGHT = 28;
+
+export function drawBubble(context: CanvasRenderingContext2D, roamer: Roamer, text: string, width: number): void {
+  context.font = "700 14px system-ui, sans-serif";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  const half = context.measureText(text).width / 2 + 12;
+  const center = Math.max(half + 4, Math.min(roamer.x, width - half - 4));
+  const middle = roamer.y - HEAD_HEIGHT - BUBBLE_HEIGHT;
+  context.fillStyle = "#fffafd";
+  context.strokeStyle = "#2a1a2c";
+  context.lineWidth = 2;
+  context.beginPath();
+  context.roundRect(center - half, middle - BUBBLE_HEIGHT / 2, half * 2, BUBBLE_HEIGHT, 10);
+  context.fill();
+  context.stroke();
+  context.fillStyle = "#2a1a2c";
+  context.fillText(text, center, middle);
+  context.textBaseline = "alphabetic";
 }

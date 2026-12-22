@@ -87,6 +87,14 @@ export function SettingsForm({ settings, text }: Props) {
         {text.walking}
       </label>
       <label className="inline">
+        <input
+          type="checkbox"
+          checked={settings.desktop}
+          onChange={(event) => change({ desktop: event.target.checked })}
+        />
+        {text.desktop}
+      </label>
+      <label className="inline">
         <input type="checkbox" checked={settings.sound} onChange={(event) => change({ sound: event.target.checked })} />
         {text.sound}
       </label>

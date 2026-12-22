@@ -48,11 +48,11 @@ function detailsOf(task: RouterTask, text: Messages, lang: Lang): string {
 
 const isWaiting = (task: RouterTask) => task.decision === "wait" && !isOpen(task);
 
-function Decision({ id, text }: { readonly id: string; readonly text: Messages }) {
+function Decision({ id, isChecked, text }: { readonly id: string; readonly isChecked: boolean; readonly text: Messages }) {
   const [notes, setNotes] = useState("");
   return (
     <span className="decide">
-      <button type="button" onClick={() => void window.whipster.decideChange(id, "accept")}>
+      <button type="button" disabled={!isChecked} onClick={() => void window.whipster.decideChange(id, "accept")}>
         {text.accept}
       </button>
       <button type="button" onClick={() => void window.whipster.decideChange(id, "reject")}>
@@ -62,47 +62,50 @@ function Decision({ id, text }: { readonly id: string; readonly text: Messages }
       <button type="button" disabled={notes.trim() === ""} onClick={() => void window.whipster.decideChange(id, "redo", notes)}>
         {text.sendBack}
       </button>
+      {!isChecked && <small>{text.acceptBlocked}</small>}
     </span>
   );
 }
 
 function Tasks({ state, text, lang }: Props & { readonly lang: Lang }) {
+  const [expanded, setExpanded] = useState(false);
+  const tasks = state.tasks.toReversed().filter((task, index) => expanded || index < SHOWN_TASKS || isWaiting(task));
   return (
     <section className="card tasks">
       <h2>{text.routed}</h2>
       {state.tasks.length === 0 && <p>{text.noTasks}</p>}
       <ul>
-        {state.tasks
-          .toReversed()
-          .filter((task, index) => index < SHOWN_TASKS || isWaiting(task))
-          .map((task) => {
-            const preset = PRESETS.find((name) => name === task.kind);
-            return (
-              <li key={task.id} className={task.state}>
-                <b>{text.taskStates[task.state]}</b>
-                <span>
-                  {SOURCE_NAMES[task.fromSource]} → {SOURCE_NAMES[task.toSource]} ·{" "}
-                  {preset === undefined ? task.kind : text.presets[preset]}
-                  {detailsOf(task, text, lang)}
-                  {task.role !== "" && ` · ${task.role}`}
-                </span>
-                {isWaiting(task) && <Decision id={task.id} text={text} />}
-                {task.background && isOpen(task) && (
-                  <button type="button" onClick={() => void window.whipster.cancelTask(task.id)}>
-                    {text.stop}
-                  </button>
-                )}
-                <small>{task.text}</small>
-                {task.result !== "" && (
-                  <details>
-                    <summary>{text.report}</summary>
-                    <pre>{[task.result, task.place, task.earlier].filter(Boolean).join("\n\n")}</pre>
-                  </details>
-                )}
-              </li>
-            );
-          })}
+        {tasks.map((task) => {
+          const preset = PRESETS.find((name) => name === task.kind);
+          return (
+            <li key={task.id} className={task.state}>
+              <b>{text.taskStates[task.state]}</b>
+              <span>
+                {SOURCE_NAMES[task.fromSource]} → {SOURCE_NAMES[task.toSource]} ·{" "}
+                {preset === undefined ? task.kind : text.presets[preset]}
+                {detailsOf(task, text, lang)}
+                {task.role !== "" && ` · ${task.role}`}
+              </span>
+              {isWaiting(task) && <Decision id={task.id} isChecked={task.failure === null} text={text} />}
+              {task.background && isOpen(task) && (
+                <button type="button" onClick={() => void window.whipster.cancelTask(task.id)}>
+                  {text.stop}
+                </button>
+              )}
+              <small>{task.text}</small>
+              {task.result !== "" && (
+                <details>
+                  <summary>{text.report}</summary>
+                  <pre>{[task.result, task.place, task.earlier].filter(Boolean).join("\n\n")}</pre>
+                </details>
+              )}
+            </li>
+          );
+        })}
       </ul>
+      {tasks.length < state.tasks.length && (
+        <button type="button" onClick={() => setExpanded(true)}>{text.showTasks}</button>
+      )}
     </section>
   );
 }

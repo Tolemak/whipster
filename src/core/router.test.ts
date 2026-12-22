@@ -80,6 +80,49 @@ describe("roles and task ratings", () => {
     ]);
   });
 
+  it("starts a queued task with the original instructions when its role is deleted while the agent is busy", async () => {
+    routing = using({ background: true, providers: ["codex"] });
+    const available = roles();
+    router = new Router({ ...options(), roles: () => available });
+    await send(lead);
+    await send(lead, { role: "example-role", task: "Check prices" });
+    expect(router.snapshot()[1]).toMatchObject({ state: "queued", role: "example-role" });
+    available.delete("example-role");
+    launch.mock.calls[0]?.[1](ended("Done"));
+    expect(launch.mock.calls[1]?.[0]).toMatchObject({ client: "codex", text: "Example instructions\n\nCheck prices" });
+  });
+
+  it("keeps a change pending when its role is missing after restart and retries with the restored instructions", async () => {
+    routing = using({ background: true, decider: "lead" });
+    const available = roles();
+    const configured = { ...options(), roles: () => available };
+    router = new Router(configured);
+    await send(lead, { role: "example-role", check: "npm test" });
+    launch.mock.calls[0]?.[1]({ ...ended("Done"), place: "C:/runs/cart" });
+    available.delete("example-role");
+    router = new Router({ ...configured, saved: router.saved() });
+    const redo = () => router.call(lead, "decide_change", { id: "1", verdict: "redo", notes: "Add prices" });
+    expect(await redo()).toEqual({ error: true, text: "Unknown role. Available roles: example-2" });
+    expect(router.snapshot()[0]).toMatchObject({ decision: "wait", rounds: 0, place: "C:/runs/cart" });
+    available.set("example-role", () => "Restored instructions");
+    await redo();
+    expect(launch.mock.calls[1]?.[0]).toMatchObject({
+      text: "Restored instructions\n\nTest the cart", place: "C:/runs/cart", notes: "Add prices",
+    });
+  });
+
+  it("delivers instructions longer than 2000 characters in full without reducing the task allowance", async () => {
+    routing = using({ background: true });
+    const instructions = "Review the cart. ".repeat(125) + "Check prices last.";
+    const task = "a".repeat(2000);
+    router = new Router({ ...options(), roles: () => new Map([["tester", () => instructions]]) });
+    expect(await send(lead, { role: "tester", task: task + "b" })).toEqual({
+      error: true, text: "Give a task of at most 2000 characters.",
+    });
+    await send(lead, { role: "tester", task });
+    expect(launch.mock.calls[0]?.[0].text).toBe(`${instructions}\n\n${task}`);
+  });
+
   it("omits unconfigured roles from discovery and refuses a role without a directory", async () => {
     expect((await router.call(lead, "list_agents", {})).text).not.toContain("Available roles:");
     expect(await send(lead, { role: "example-role" })).toEqual({ error: true, text: "rolesDir is not set. Available roles: none" });

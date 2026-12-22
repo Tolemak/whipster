@@ -17,6 +17,8 @@ export interface WhipsterApi {
   openConfig(): Promise<void>;
   refreshLimits(): Promise<void>;
   getUsage(): Promise<UsageReport>;
+  openPanel(): Promise<void>;
+  catchMouse(caught: boolean): Promise<void>;
 }
 
 declare global {

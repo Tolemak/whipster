@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { isObject, type JsonObject } from "../src/core/json.ts";
 
@@ -19,9 +19,10 @@ export function readJson(path: string): JsonObject {
 
 export function writeJson(path: string, value: object): void {
   mkdirSync(dirname(path), { recursive: true });
-  const draft = `${path}.whipster.tmp`;
+  const target = existsSync(path) ? realpathSync(path) : path;
+  const draft = `${target}.whipster.tmp`;
   writeFileSync(draft, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  renameSync(draft, path);
+  renameSync(draft, target);
 }
 
 export function keeper(path: string, value: () => object, retryMs = 2000): () => void {

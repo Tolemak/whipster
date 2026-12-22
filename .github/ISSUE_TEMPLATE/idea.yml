@@ -1,0 +1,27 @@
+name: Idea
+description: Something Whipster could do
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Do not paste tokens, prompts or private paths.
+
+        See [what will not be accepted](https://github.com/Tolemak/whipster/blob/main/CONTRIBUTING.md#what-will-not-be-accepted) first.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is the problem
+      description: Describe a situation in which you needed this.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What should happen
+    validations:
+      required: true
+  - type: textarea
+    id: now
+    attributes:
+      label: What you do now instead

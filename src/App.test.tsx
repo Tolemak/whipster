@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
 import { parseRouting } from "./core/flow.ts";
+import { parseTasks } from "./core/ledger.ts";
 import { currentLimits } from "./core/limits.ts";
 import { parseSettings } from "./core/settings.ts";
 import { currentShift } from "./core/shift.ts";
@@ -10,6 +11,8 @@ import { dayOf } from "./core/usage.ts";
 import type { AppState } from "./core/types.ts";
 import { AUTHOR_URL, LANG_KEY, REPO_URL, THEME_KEY } from "./keys.ts";
 import type { WhipsterApi } from "./ui/api.ts";
+import { DesktopCat } from "./ui/DesktopCat.tsx";
+import { Roamer } from "./ui/roamer.ts";
 
 const approval = {
   id: "1",
@@ -73,6 +76,8 @@ const api = {
   openConfig: vi.fn<WhipsterApi["openConfig"]>(() => Promise.resolve()),
   refreshLimits: vi.fn<WhipsterApi["refreshLimits"]>(() => Promise.resolve()),
   getUsage: vi.fn<WhipsterApi["getUsage"]>(() => Promise.resolve({ rows: [], at: 0 })),
+  openPanel: vi.fn<WhipsterApi["openPanel"]>(() => Promise.resolve()),
+  catchMouse: vi.fn<WhipsterApi["catchMouse"]>(() => Promise.resolve()),
 } satisfies WhipsterApi;
 
 async function mount(node: ReactNode): Promise<void> {
@@ -151,6 +156,38 @@ describe("App", () => {
     expect(document.documentElement.lang).toBe("pl");
   });
 
+  it("keeps a running agent visible after its caller closes and removes it when finished", () => {
+    const run = {
+      id: "1", from: approval.sessionId, fromSource: approval.source, toSource: "grok", cwd: "/src/cart",
+      background: true, state: "working", role: "developer", startedAt: Date.now() - 5000,
+    };
+    const tasks = parseTasks([run, { ...run, id: "2", state: "queued" }]);
+    act(() => push({ ...STATE, tasks }));
+    const card = container.querySelector('[data-session="claude-desktop:a"]');
+    expect(card?.querySelector("output")?.textContent).toBe("Wywołani: 1");
+    expect(card?.querySelector(".run")?.textContent).toMatch(/Grok.*cart.*developer.*5 s$/u);
+    expect(container.querySelector('.agent-counts output[aria-label="Wszyscy agenci"]')?.textContent).toBe("Wszyscy agenci: 3");
+    act(() => vi.advanceTimersByTime(1000));
+    expect(card?.querySelector(".run")?.textContent).toContain("6 s");
+    act(() => push({ ...STATE, sessions: [], tasks }));
+    expect(container.querySelector(".sessions > li")?.textContent).toMatch(/Sesja wywołująca: Claude/u);
+    act(() => push({ ...STATE, sessions: [], tasks: parseTasks([{ ...run, state: "done", endedAt: Date.now() }]) }));
+    expect(container.querySelector(".sessions")).toBeNull();
+    expect(container.querySelector(".agent-counts")?.textContent).toContain("Wywołani: 0");
+  });
+
+  it("shows the live reviewer and its own elapsed time while the author waits for a decision", () => {
+    const tasks = parseTasks([{
+      id: "1", from: approval.sessionId, fromSource: approval.source, toSource: "codex", cwd: "C:/work/shop",
+      background: true, state: "working", decision: "wait", startedAt: null,
+    }]);
+    const judge = { client: "grok", startedAt: Date.now() - 65000 } as const;
+    act(() => push({ ...STATE, tasks: tasks.map((task) => ({ ...task, judge })) }));
+    expect(container.querySelector(".run")?.textContent).toMatch(/Grok.*shop.*przegląd.*1 min 5 s/u);
+    act(() => push({ ...STATE, tasks }));
+    expect(container.querySelector(".agent-counts")?.textContent).toContain("Wywołani: 0");
+  });
+
   it("lists sessions and whips only where allowed", () => {
     const [first, , second] = container.querySelectorAll<HTMLButtonElement>(".sessions button");
     expect(container.querySelector(".sessions")?.textContent).toContain("shop");
@@ -172,17 +209,18 @@ describe("App", () => {
     const boxes = container.querySelectorAll<HTMLInputElement>(".settings input");
     act(() => boxes.forEach((box) => box.click()));
     expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ walking: false }));
+    expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ desktop: true }));
     change("select", "manual", "change");
     expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ whipMode: "manual" }));
     change("label:nth-of-type(2) select", "5", "change");
     expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ maxWhips: 5 }));
     expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ sound: false }));
     expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ startAtLogin: false }));
-    change("label:nth-of-type(7) textarea", "C:/a\n\n C:/b ", "focusout");
+    change("label:nth-of-type(8) textarea", "C:/a\n\n C:/b ", "focusout");
     expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ folders: ["C:/a", "C:/b"] }));
-    change("label:nth-of-type(8) textarea", "npm test", "focusout");
+    change("label:nth-of-type(9) textarea", "npm test", "focusout");
     expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ rules: ["npm test"] }));
-    change("label:nth-of-type(9) textarea", "browser\nops", "focusout");
+    change("label:nth-of-type(10) textarea", "browser\nops", "focusout");
     expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ ownAgents: ["browser", "ops"] }));
   });
 
@@ -466,9 +504,16 @@ describe("App", () => {
       });
       act(() => button("Odeślij").click());
       expect(api.decideChange).toHaveBeenLastCalledWith("1", "redo", "Dodaj ceny");
+      act(() => push({ ...STATE, tasks: [{ ...task, state: "failed", failure: "check", decision: "wait", place: "C:/copy", endedAt: 60_000 }] }));
+      expect(button("Przyjmij").disabled).toBe(true);
+      expect(button("Odrzuć").disabled).toBe(false);
+      expect(container.querySelector(".decide")?.textContent).toContain("Sprawdzenie nie przeszło");
       const newer = Array.from({ length: 9 }, (_, index) => ({ ...task, id: String(index + 2), state: "done", endedAt: 2000 }) as const);
       act(() => push({ ...STATE, tasks: [{ ...task, state: "done", decision: "wait", endedAt: 60_000 }, ...newer] }));
       expect(container.querySelectorAll(".tasks li")).toHaveLength(9);
+      expect(container.querySelectorAll(".decide")).toHaveLength(1);
+      act(() => button("Pokaż wszystkie zadania").click());
+      expect(container.querySelectorAll(".tasks li")).toHaveLength(10);
       expect(container.querySelectorAll(".decide")).toHaveLength(1);
       act(() => push({ ...STATE, tasks: [{ ...task, state: "failed", failure: "limit", endedAt: 305_000 }] }));
       expect(container.querySelector(".tasks")?.textContent).toContain("5 min 4 s · koniec limitu");
@@ -553,6 +598,51 @@ describe("approval card in the panel", () => {
     act(() => vi.advanceTimersByTime(600));
     act(() => button(label).click());
     expect(api.decide).toHaveBeenCalledWith("1", choice);
+  });
+});
+
+describe("desktop catgirl", () => {
+  const onDesktop: AppState = { ...STATE, settings: { ...STATE.settings, desktop: true } };
+  const pointer = (type: string, x: number, y: number) =>
+    act(() => {
+      dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, button: 0 }));
+      vi.advanceTimersByTime(40);
+    });
+
+  it("leaves the panel when she walks on the desktop", async () => {
+    await mount(<App />);
+    expect(container.querySelector(".overseer")).not.toBeNull();
+    act(() => push(onDesktop));
+    expect(container.querySelector(".overseer")).toBeNull();
+  });
+
+  it("catches the mouse only over herself and opens the panel on a click", async () => {
+    await mount(<DesktopCat />);
+    act(() => push({ ...onDesktop, settings: { ...onDesktop.settings, walking: false } }));
+    act(() => vi.advanceTimersByTime(3000));
+    const floor = innerHeight - 3;
+    pointer("pointermove", 600, 20);
+    expect(api.catchMouse).not.toHaveBeenCalledWith(true);
+    pointer("pointermove", 120, floor - 40);
+    expect(api.catchMouse).toHaveBeenLastCalledWith(true);
+    pointer("pointerdown", 120, floor - 40);
+    pointer("pointerup", 121, floor - 40);
+    expect(api.openPanel).toHaveBeenCalledTimes(1);
+    act(() => vi.advanceTimersByTime(2000));
+    pointer("pointerdown", 120, floor - 40);
+    pointer("pointermove", 300, 200);
+    pointer("pointerup", 300, 200);
+    expect(api.openPanel).toHaveBeenCalledTimes(1);
+    pointer("pointermove", 900, 5);
+    expect(api.catchMouse).toHaveBeenLastCalledWith(false);
+  });
+
+  it("runs to strike on the desktop floor after a real crack", async () => {
+    const send = vi.spyOn(Roamer.prototype, "send");
+    await mount(<DesktopCat />);
+    act(() => push({ ...onDesktop, cracks: 2, whipped: "a" }));
+    expect(send).toHaveBeenCalledWith({ platform: "floor", ratio: 0.4, strike: true, real: true });
+    send.mockRestore();
   });
 });
 

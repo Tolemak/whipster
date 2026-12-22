@@ -17,7 +17,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 let home: string;
 let shop: string;
-const SLOW_MS = 120_000;
+const GIT_TIMEOUT = { timeout: 120_000 };
 let template: string;
 const JOB: Job = { id: "1", client: "codex", cwd: "", text: "Fix the cart", check: "", place: "", notes: "", judges: false };
 const git = (...args: string[]) => execFileSync("git", ["-C", shop, ...args], { encoding: "utf8" });
@@ -44,35 +44,35 @@ function perform(job: Partial<Job>, runners: Runners = {}, timeoutMs = 50_000): 
 beforeAll(() => {
   template = makeHome("template");
   shop = template;
-  git("init", "-q");
+  git("init", "-q", "--template=");
   writeFileSync(join(shop, "cart.txt"), "old");
   git("add", "-A");
   git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "start");
-}, SLOW_MS);
+}, GIT_TIMEOUT.timeout);
 
-afterAll(() => removeHome(template), SLOW_MS);
+afterAll(() => removeHome(template));
 
 beforeEach(() => {
   home = makeHome("jobs");
   shop = join(home, "shop");
   cpSync(template, shop, { recursive: true });
-}, SLOW_MS);
+});
 
 afterEach(async () => {
   vi.mocked(existsSync).mockReset();
   vi.mocked(readdirSync).mockReset();
   vi.unstubAllEnvs();
   await removeHome(home);
-}, SLOW_MS);
+});
 
-describe("background jobs", { timeout: SLOW_MS }, () => {
+describe("background jobs", () => {
   it("reads without a check and cleans up its notes", async () => {
     fakeCodex('process.stdin.on("data", (d) => console.log("asked:", String(d).split("\\n")[0], process.env.WHIPSTER_RUN));');
     expect(await perform({})).toEqual({ failure: null, stopReason: null, report: "asked: Fix the cart 1", tokens: null, place: "" });
     expect(readdirSync(join(home, "runs"))).toEqual([]);
   });
 
-  it.each(["codex", "opencode"] as const)("finishes a %s review and edit without turn or resume flags", async (client) => {
+  it.each(["codex", "opencode"] as const)("finishes a %s review and edit without turn or resume flags", GIT_TIMEOUT, async (client) => {
     fakeAgent(client, `
       if (process.argv.some(arg => ["--max-turns", "--resume", "-r"].includes(arg))) process.exit(1);
       console.log("Cart reviewed");
@@ -84,7 +84,7 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     });
   });
 
-  it("checks the finished Claude edit after resuming and charges both turns without cache reads", async () => {
+  it("checks the finished Claude edit after resuming and charges both turns without cache reads", GIT_TIMEOUT, async () => {
     fakeAgent("claude", `
       import { readFileSync, writeFileSync } from "node:fs";
       const args = process.argv.join(" ");
@@ -195,7 +195,7 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     });
   });
 
-  it("keeps the unfinished Grok edit without running its check when the extra turns run out", async () => {
+  it("keeps the unfinished Grok edit without running its check when the extra turns run out", GIT_TIMEOUT, async () => {
     fakeAgent("grok", `
       import { readFileSync, writeFileSync } from "node:fs";
       const args = process.argv.join(" ");
@@ -234,7 +234,7 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     });
   });
 
-  it("changes files in a separate worktree and tries again when the check fails", async () => {
+  it("changes files in a separate worktree and tries again when the check fails", GIT_TIMEOUT, async () => {
     fakeCodex(`
       import { existsSync, writeFileSync } from "node:fs";
       writeFileSync("cart.txt", existsSync("tried") ? "good" : "bad");
@@ -251,7 +251,7 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     expect(readFileSync(join(place, "cart.txt"), "utf8")).toBe("good");
   });
 
-  it("reports a failed check and removes an unchanged worktree", async () => {
+  it("reports a failed check and removes an unchanged worktree", GIT_TIMEOUT, async () => {
     fakeCodex('console.log("nothing to do");');
     const { failure, report } = await perform({ check: "node -e \"console.log('1 failed');process.exit(1)\"" });
     expect(failure).toBe("check");
@@ -260,7 +260,7 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     expect(readdirSync(join(home, "runs"))).toEqual([]);
   });
 
-  it("links ignored folders into the worktree and never takes or removes them", async () => {
+  it("links ignored folders into the worktree and never takes or removes them", GIT_TIMEOUT, async () => {
     writeFileSync(join(shop, ".gitignore"), "var/\n.venv/\n");
     git("add", "-A");
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "ignore");
@@ -287,7 +287,7 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     expect(readFileSync(join(shop, "var", "prices", "btc.csv"), "utf8")).toBe("1,2");
   });
 
-  it("links only folders that Git ignores", async () => {
+  it("links only folders that Git ignores", GIT_TIMEOUT, async () => {
     mkdirSync(join(shop, "src"));
     fakeCodex('console.log("nothing");');
     const [inside, missing] = await Promise.all(["src", "missing"].map((path) => perform({ check: "node -e 0", share: [path] })));
@@ -296,7 +296,7 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     expect(readdirSync(join(home, "runs"))).toEqual([]);
   });
 
-  it("runs commands in the real folder and writes results only where it may", async () => {
+  it("runs commands in the real folder and writes results only where it may", GIT_TIMEOUT, async () => {
     writeFileSync(join(shop, ".gitignore"), "var/\nresults/\n");
     git("add", "-A");
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "ignore");
@@ -318,7 +318,7 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     expect((await perform({ output: "res", cwd: home })).report).toMatch(/calm\n\nResults are in .+res:\n\(no files\)/su);
   });
 
-  it("fails clearly when the agent fails or the folder is not a repository", async () => {
+  it("fails clearly when the agent fails or the folder is not a repository", GIT_TIMEOUT, async () => {
     fakeCodex('console.error("You hit your limit\\ntokens used\\n26 386");process.exit(3);');
     expect(await perform({})).toMatchObject({ failure: "limit", stopReason: "limit", tokens: 26_386 });
     expect((await perform({ check: "npm test" })).report).toContain("hit your limit");
@@ -352,19 +352,39 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     expect(await summary({ stopReason: "timeout" }, 2)).toMatchObject({ failure: "timeout", stopReason: "timeout" });
   });
 
+  it.each([
+    { tests: "fail", failure: "check" },
+    { tests: "not run", failure: "check" },
+    { tests: "none", failure: "check" },
+    { tests: undefined, failure: "check" },
+    { tests: "pass", failure: null },
+  ])("keeps the worktree and reports failure $failure when a custom command exits successfully with tests=$tests", async ({ tests, failure }) => {
+    const tool = join(home, "own.mjs");
+    const command = [process.execPath, tool];
+    writeFileSync(tool, `console.log(${JSON.stringify(JSON.stringify({ worktree: "C:/copy", tests }))});`);
+    const result = await perform({ check: "npm test" }, { codex: { read: command, run: [], edit: command, report: [] } });
+    expect(result).toMatchObject({ failure, place: "C:/copy" });
+  });
+
   it("stops the agent on request and after the time limit", async () => {
     const mark = join(home, "survived");
-    fakeCodex(`setTimeout(() => (await import("node:fs")).writeFileSync(${JSON.stringify(mark)}, ""), 2500);`.replace("() =>", "async () =>"));
+    fakeCodex(`
+      import { writeFileSync } from "node:fs";
+      writeFileSync("running", "yes");
+      setTimeout(() => writeFileSync(${JSON.stringify(mark)}, ""), 2500);
+    `);
     const late = await perform({}, {}, 600);
     expect(late.report).toContain("ran out of time");
     expect(late).toMatchObject({ failure: "timeout", stopReason: "timeout" });
+    rmSync(join(shop, "running"), { force: true });
     const finish = vi.fn<(result: JobResult) => void>();
     const stop = startJob(
       { ...JOB, cwd: shop },
       { folder: join(home, "runs"), runners: {}, timeoutMs: 20_000 },
       finish,
     );
-    setTimeout(stop, 500);
+    await vi.waitFor(() => expect(readFileSync(join(shop, "running"), "utf8")).toBe("yes"), 15_000);
+    stop();
     await vi.waitFor(() => expect(finish).toHaveBeenCalledTimes(1), 30_000);
     expect(finish.mock.calls[0]?.[0].failure).toBe("agent");
     await new Promise((resolve) => setTimeout(resolve, 2600));
@@ -386,18 +406,18 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("old");
   });
 
-  it("does not start the agent when it is stopped while the worktree is made", async () => {
+  it("does not start the agent when it is stopped while the worktree is made", GIT_TIMEOUT, async () => {
     const mark = join(home, "started");
     fakeCodex(`import { writeFileSync } from "node:fs";writeFileSync(${JSON.stringify(mark)}, "");`);
     await new Promise<JobResult>((resolve) => {
       const stop = startJob({ ...JOB, cwd: shop, check: "npm test" }, { folder: join(home, "runs"), runners: {}, timeoutMs: 20_000 }, resolve);
-      setTimeout(stop, 5);
+      stop();
     });
     expect(existsSync(mark)).toBe(false);
     expect(readdirSync(join(home, "runs"))).toEqual([]);
   });
 
-  describe("a worktree after an error", () => {
+  describe("a worktree after an error", GIT_TIMEOUT, () => {
     const worktrees = () => git("worktree", "list", "--porcelain").match(/^worktree /gmu)?.length;
 
     it("refuses an existing destination and preserves its files", async () => {
@@ -536,7 +556,7 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
     });
   });
 
-  describe("a finished change", () => {
+  describe("a finished change", GIT_TIMEOUT, () => {
     const check = "node --version";
     const work = `
       import { appendFileSync, writeFileSync } from "node:fs";
@@ -557,6 +577,7 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
         ${code}
         process.stdout.write(content);
       `);
+      mkdirSync(join(shop, ".git", "info"), { recursive: true });
       writeFileSync(join(shop, ".git", "info", "attributes"), "cart.txt filter=cart\n");
       git("config", `filter.cart.${direction === "clean" ? "smudge" : "clean"}`, "cat");
       git("config", `filter.cart.${direction}`, `node "${script.replaceAll("\\", "/")}"`);
@@ -656,7 +677,7 @@ describe("background jobs", { timeout: SLOW_MS }, () => {
       writeFileSync(join(place, "late.txt"), "late");
       await expect(settleChange(join(home, "runs"), shop, place, "accept", seal)).rejects.toThrow("after they were judged");
       expect(existsSync(join(shop, "menu.txt"))).toBe(false);
-      rmSync(join(place, "late.txt"));
+      await removeHome(join(place, "late.txt"));
       writeFileSync(join(shop, "mine.txt"), "mine");
       await expect(settle(shop, "reject")).rejects.toThrow("not a separate worktree");
       expect(git("diff", "--cached", "--name-only")).toBe("");

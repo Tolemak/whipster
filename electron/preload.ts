@@ -22,6 +22,8 @@ const api: WhipsterApi = {
   openConfig: () => ipcRenderer.invoke("open-config"),
   refreshLimits: () => ipcRenderer.invoke("refresh-limits"),
   getUsage: () => ipcRenderer.invoke("get-usage"),
+  openPanel: () => ipcRenderer.invoke("open-panel"),
+  catchMouse: (caught) => ipcRenderer.invoke("catch-mouse", caught),
 };
 
 contextBridge.exposeInMainWorld("whipster", api);
