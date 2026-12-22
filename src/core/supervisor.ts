@@ -13,11 +13,12 @@ const FORGET_AFTER_MS = 12 * 60 * 60 * 1000;
 const DETAIL_LIMIT = 2000;
 const MINUTE_MS = 60_000;
 const QUIET_AFTER_MINUTES = 10;
+const TOO_FAST_FOR_WORK_MS = 60_000;
 const LOCAL_LINE = /whipster:local:[ \t]*(\S[^\r\n]*)/iu;
 const FENCED_CODE = /```[\s\S]*?```/gu;
 const INLINE_CODE = /`[^`\n]*`/gu;
 const URL = /\b(?:https?:\/\/|www\.)[^\s)]+/giu;
-const NOT_A_QUESTION = /\?\?|\?[\w./=&%~:+#-]+/gu;
+const NOT_A_QUESTION = /(?<=\s)\?\?(?=\s+\S)|\?\?(?=[\w([{])|\?[\w./=&%~:+#-]+/gu;
 const LIST_ITEM = /^(?:[-*+•]\s+|\d{1,3}[.)]\s+)/u;
 const BLOCKQUOTE = /^>\s?/u;
 const QUOTED = /^(?:["“„«「『]|').+(?:["”»」』]|')$/u;
@@ -163,7 +164,7 @@ export class Supervisor {
           ...session,
           state: "working",
           whips: event.fromWhipster ? session.whips : 0,
-          ...(event.fromWhipster ? {} : { worked: true }),
+          ...(event.fromWhipster ? {} : { whippedAt: null }),
         });
         return NONE;
       case "tasks":
@@ -173,7 +174,7 @@ export class Supervisor {
           if (session.whips > 0 && delivered > 0) {
             this.options.onCount("delivered", delivered);
           }
-          this.save({ ...session, state: "working", tasks, worked: true });
+          this.save({ ...session, state: "working", tasks, whippedAt: null });
         }
         return NONE;
       case "notification":
@@ -379,12 +380,12 @@ export class Supervisor {
       this.crack(session.id);
     }
     this.options.onCount("whips", 1);
-    this.save({ ...session, state: "working", armed: false, whips: session.whips + 1, worked: false });
+    this.save({ ...session, state: "working", armed: false, whips: session.whips + 1, whippedAt: this.options.now() });
     return { type: "continue", reason: whipReason(session) };
   }
 
   private seen(session: Session, event: AgentEvent): Session {
-    return event.fromSubagent ? session : { ...session, worked: true };
+    return event.fromSubagent ? session : { ...session, whippedAt: null };
   }
 
   private shouldWhip(session: Session, event: AgentEvent): boolean {
@@ -395,7 +396,7 @@ export class Supervisor {
     if (session.armed) {
       return true;
     }
-    if (session.worked === false) {
+    if (this.options.now() - (session.whippedAt ?? -Infinity) < TOO_FAST_FOR_WORK_MS) {
       return false;
     }
     return whipMode === "auto" && !waitsForUser(event) && event.backgroundTasks === 0 && openTasks(session.tasks).length > 0;

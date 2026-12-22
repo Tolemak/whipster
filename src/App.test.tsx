@@ -499,6 +499,9 @@ describe("App", () => {
       });
       act(() => button("Odeślij").click());
       expect(api.decideChange).toHaveBeenLastCalledWith("1", "redo", "Dodaj ceny");
+      act(() => push({ ...STATE, tasks: [{ ...task, state: "failed", failure: "check", decision: "wait", place: "C:/copy", endedAt: 60_000 }] }));
+      expect(button("Przyjmij").disabled).toBe(true);
+      expect(button("Odrzuć").disabled).toBe(false);
       const newer = Array.from({ length: 9 }, (_, index) => ({ ...task, id: String(index + 2), state: "done", endedAt: 2000 }) as const);
       act(() => push({ ...STATE, tasks: [{ ...task, state: "done", decision: "wait", endedAt: 60_000 }, ...newer] }));
       expect(container.querySelectorAll(".tasks li")).toHaveLength(9);

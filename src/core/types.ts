@@ -47,7 +47,7 @@ export interface Session {
   readonly state: SessionState;
   readonly tasks: readonly Task[];
   readonly whips: number;
-  readonly worked?: boolean;
+  readonly whippedAt?: number | null;
   readonly armed: boolean;
   readonly lastSeen: number;
   readonly transcript: string;

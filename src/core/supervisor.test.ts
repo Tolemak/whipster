@@ -144,6 +144,7 @@ describe("whip", () => {
 
   it.each([
     ["a question", { last_assistant_message: "Shall I go on? " }],
+    ["a question with two question marks", { last_assistant_message: "Shall I go on??" }],
     ["a question and then options", { last_assistant_message: "Which name should I keep?\n\n- old\n- new" }],
     ["a numbered question and then options", { last_assistant_message: "Which name should I keep?\n\n1. old\n2. new" }],
     ["a question and then a quote", { last_assistant_message: "Should I wait for you?\n\n\"The choice is yours.\"" }],
@@ -171,7 +172,7 @@ describe("whip", () => {
 
   it("still reminds when a question mark belongs only to code or a link", async () => {
     await plan("pending");
-    const link = "See /api/search?q=1 and https://example.com/search?";
+    const link = "See /api/search?q=1, a ?? b and https://example.com/search?";
     expect((await fire("Stop", { last_assistant_message: link })).type).toBe("continue");
     await fire("PostToolUse", { tool_name: "Read", tool_input: { file_path: "a.ts" } });
     const code = "The value is items?.at(0).\n\n```ts\nconst url = \"https://ex.test/a?b=1\";\n```\n\nLeft the check as `ready?`.";
@@ -185,6 +186,15 @@ describe("whip", () => {
     expect(supervisor.whip(ID)).toBe(true);
     expect((await fire("Stop", { last_assistant_message: "Nadal czekam." })).type).toBe("continue");
     expect(session()?.whips).toBe(2);
+  });
+
+  it("reminds again after a long turn, because the hooks do not report every tool", async () => {
+    await plan("pending");
+    expect((await fire("Stop")).type).toBe("continue");
+    now += 59_000;
+    expect(await fire("Stop")).toEqual({ type: "none" });
+    now += 1000;
+    expect((await fire("Stop")).type).toBe("continue");
   });
 
   it("strikes once when the user arms it", async () => {

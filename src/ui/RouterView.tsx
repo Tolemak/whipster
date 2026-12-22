@@ -48,11 +48,11 @@ function detailsOf(task: RouterTask, text: Messages, lang: Lang): string {
 
 const isWaiting = (task: RouterTask) => task.decision === "wait" && !isOpen(task);
 
-function Decision({ id, text }: { readonly id: string; readonly text: Messages }) {
+function Decision({ id, passed, text }: { readonly id: string; readonly passed: boolean; readonly text: Messages }) {
   const [notes, setNotes] = useState("");
   return (
     <span className="decide">
-      <button type="button" onClick={() => void window.whipster.decideChange(id, "accept")}>
+      <button type="button" disabled={!passed} title={passed ? undefined : text.failures.check} onClick={() => void window.whipster.decideChange(id, "accept")}>
         {text.accept}
       </button>
       <button type="button" onClick={() => void window.whipster.decideChange(id, "reject")}>
@@ -85,7 +85,7 @@ function Tasks({ state, text, lang }: Props & { readonly lang: Lang }) {
                 {detailsOf(task, text, lang)}
                 {task.role !== "" && ` · ${task.role}`}
               </span>
-              {isWaiting(task) && <Decision id={task.id} text={text} />}
+              {isWaiting(task) && <Decision id={task.id} passed={task.failure === null} text={text} />}
               {task.background && isOpen(task) && (
                 <button type="button" onClick={() => void window.whipster.cancelTask(task.id)}>
                   {text.stop}
