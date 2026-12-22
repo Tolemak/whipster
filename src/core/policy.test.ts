@@ -165,6 +165,23 @@ describe("isSafeCall", () => {
     },
   );
 
+  it.each(["**/*.ts", "*.{ts,tsx}", "src/**", "*"])("allows the file filter %s", (glob) => {
+    expect(safe("Grep", { path: CWD, pattern: "x", glob })).toBe(true);
+    expect(safe("Glob", { pattern: glob })).toBe(true);
+  });
+
+  it.each([".env", "**/.env*", "**/*.pem", "*.{ts,pem}", "{a,.env}", "*.e*", "*.*", "../**", "C:/Users/**", "/etc/*", "~/.ssh/*", "**/id_rsa"])(
+    "asks about the file filter %s",
+    (glob) => {
+      expect(safe("Grep", { path: CWD, pattern: "x", glob })).toBe(false);
+      expect(safe("Glob", { pattern: glob })).toBe(false);
+    },
+  );
+
+  it.each(["git diff --outp x", "git log --ext", "git show --textcon", "git diff --no-inde a b"])("asks about the shortened option in %s", (command) => {
+    expect(isSafeCommand(command, DEFAULT_RULES)).toBe(false);
+  });
+
   it("asks for everything else", () => {
     expect(safe("Write", { file_path: "C:/work/app/a.ts" })).toBe(false);
     expect(safe("mcp__mail__send", {})).toBe(false);

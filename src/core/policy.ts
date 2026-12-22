@@ -19,7 +19,7 @@ export const DEFAULT_RULES: readonly string[] = [
 ];
 
 const SHELL_SYNTAX = /[;&|<>`$(){}\r\n%^!\\"'*?[\]#]/u;
-const UNSAFE_ARGUMENT = /^(?:--output|--ext-diff|--textconv|--no-index)|\.\.|^[/~]|^[a-z]:/iu;
+const UNSAFE_ARGUMENT = /^(?:--outp|--ext|--textc|--no-ind)|\.\.|^[/~]|^[a-z]:/iu;
 const HIDDEN_PATH = /(?:[=:,]|^-\w+)[/~]|[=,][a-z]:/iu;
 const CHECKER =
   /^(?:npm|pnpm|yarn|bun|node|deno|tsc|vitest|jest|eslint|oxlint|pytest|python3?|py|uv|ruff|mypy|cargo|go|php|composer|phpunit|make|dotnet|mvn|gradle|bundle|rake|(?:\.\/)?(?:gradlew|mvnw|vendor\/bin\/[\w-]+))$/u;
@@ -44,6 +44,9 @@ const FETCHERS: readonly (readonly [RegExp, RegExp])[] = [
 const OUTWARD = /(?:^|:)(?:publish|unpublish|deploy|release|push|upload|login)(?:$|:)|^(?:-g|--global|--location=global)$/iu;
 const SENSITIVE =
   /(?:^|[\\/:=])(?:\.env[^\\/]*|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.git-credentials|auth\.json|credentials[^\\/]*|secrets?[^\\/]*|id_(?:rsa|ed25519|ecdsa)[^\\/]*|[^\\/]*\.(?:pem|key|pfx|p12|kdbx))(?:$|[\\/])/iu;
+const OUTSIDE_GLOB = /\.\.|^[/~\\]|^[a-z]:/iu;
+const HIDDEN_GLOB = /(?:^|[\\/])\.|\.[^\\/]*[*?[\]]/u;
+const GLOB_FIELDS: Readonly<Record<string, string>> = { Glob: "pattern", Grep: "glob" };
 const READ_TOOLS: Readonly<Record<string, string>> = { Read: "file_path", Glob: "path", Grep: "path" };
 
 export function canonical(path: string): string {
@@ -117,6 +120,11 @@ export function isPlainCheck(check: string): boolean {
   });
 }
 
+function isSafeGlob(glob: string): boolean {
+  const parts = glob.split(/[{},\s]+/u).filter((part) => part !== "");
+  return parts.every((part) => ![OUTSIDE_GLOB, HIDDEN_GLOB, SENSITIVE].some((pattern) => pattern.test(part)) && !SENSITIVE.test(`.${part}`));
+}
+
 export function isSafeCall(
   toolName: string,
   input: Readonly<Record<string, unknown>>,
@@ -128,6 +136,9 @@ export function isSafeCall(
   }
   const field = READ_TOOLS[toolName];
   if (field === undefined) {
+    return false;
+  }
+  if (!isSafeGlob(asString(input[GLOB_FIELDS[toolName] ?? ""]))) {
     return false;
   }
   const path = asString(input[field]);
