@@ -57,6 +57,10 @@ export interface RouterTask {
   readonly tokens: number | null;
   readonly returned: boolean;
   readonly hops: number;
+  readonly parentId: string | null;
+  readonly rootId: string;
+  readonly delegate: boolean;
+  readonly children: number;
   readonly background: boolean;
   readonly cwd: string;
   readonly sentAt: number;
@@ -127,6 +131,10 @@ function parseTask(value: unknown): RouterTask | null {
     tokens: amount(raw.tokens),
     returned: raw.returned === true,
     hops: amount(raw.hops) ?? 1,
+    parentId: asString(raw.parentId) || null,
+    rootId: asString(raw.rootId) || id,
+    delegate: raw.delegate === true,
+    children: amount(raw.children) ?? 0,
     background: raw.background === true,
     cwd: asString(raw.cwd),
     sentAt: amount(raw.sentAt) ?? 0,

@@ -4,6 +4,7 @@ import { normalize } from "../src/core/normalize.ts";
 import { asObject, asString } from "../src/core/json.ts";
 import { isInside } from "../src/core/policy.ts";
 import { formatReply } from "../src/core/replies.ts";
+import type { RouterTask } from "../src/core/ledger.ts";
 import type { Router } from "../src/core/router.ts";
 import { keyOf, type Supervisor } from "../src/core/supervisor.ts";
 import { clientOf } from "../src/core/limits.ts";
@@ -70,8 +71,18 @@ async function sessionsOf(client: Client, pid: number, cwd: string, { supervisor
   return found.length === 1 ? found : near;
 }
 
+function runSession({ to, toSource, cwd }: RouterTask): Session {
+  return { id: to, source: toSource, cwd, state: "working", tasks: [], whips: 0, armed: false, lastSeen: Date.now(), transcript: "", quietMinutes: 0 };
+}
+
 async function route(client: Client, payload: unknown, bridge: Bridge, signal: AbortSignal): Promise<object> {
   const raw = asObject(payload);
+  if (raw.run !== undefined) {
+    const task = bridge.router.taskOfRun(asString(raw.run), client);
+    return task === null
+      ? { text: "The access of this run is no longer valid. Do it yourself.", error: true }
+      : bridge.router.call(runSession(task), asString(raw.tool), asObject(raw.args), signal);
+  }
   forgetClosed(bridge);
   const found = await sessionsOf(client, Number(raw.pid), asString(raw.cwd), bridge);
   const [session] = found;

@@ -490,6 +490,7 @@ describe("App", () => {
         id: "1", from: "a", fromSource: "claude-desktop", to: "b", toSource: "codex", kind: "tests",
         role: "example-role", rating: null,
         text: "Test the cart", state: "working", result: "Half done", returned: true, hops: 1, background: true, cwd: "",
+        parentId: null, rootId: "1", delegate: false, children: 0,
         wanted: null, flow: "f", pool: "tests", brief: "", check: "", output: "", share: [], notes: "", difficulty: null, failure: null, stopReason: null, earlier: "", failed: [], place: "", decision: null, rounds: 0,
         tokens: null, sentAt: 1000, startedAt: 1000, endedAt: null,
       } as const;

@@ -54,6 +54,10 @@ const TOOLS = [
         description: "Full path of the project folder when it is not your current folder, such as one project in a folder of many. It must be inside your session's folder, or be a Git worktree of a repository there. Work that changes files needs a Git project.",
       },
       to: { type: "string", description: "Optional agent name from list_agents." },
+      delegate: {
+        type: "boolean",
+        description: "Only for the lead: true lets the background agent of this task use Whipster itself. It works only in a pool where the user turned delegation on, and is off by default.",
+      },
       difficulty: {
         enum: ["light", "standard", "hard"],
         description: "How hard the task is. It picks the model and effort the user set for the agent: light for lookups and small edits, standard by default, hard only for work that needs the strongest setup.",
@@ -135,10 +139,11 @@ function ask(body) {
 
 async function call({ name, arguments: args = {} }) {
   try {
-    if (process.env.WHIPSTER_RUN) {
+    const { WHIPSTER_RUN: started, WHIPSTER_DELEGATE: delegates, WHIPSTER_RUN_TOKEN: run } = process.env;
+    if (started && !(delegates === "1" && run)) {
       throw new Error("This task was started by Whipster. Do it yourself.");
     }
-    const reply = await ask({ tool: name, args, pid: process.ppid, cwd: process.cwd() });
+    const reply = await ask({ tool: name, args, pid: process.ppid, cwd: process.cwd(), ...(started ? { run } : {}) });
     return { content: [{ type: "text", text: reply.text }], isError: reply.error };
   } catch (error) {
     return { content: [{ type: "text", text: error.message }], isError: true };

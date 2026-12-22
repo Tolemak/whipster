@@ -31,6 +31,10 @@ Podaj zarówno `read`, jak i `edit`. Pierwszy element to program, kolejne to jeg
 - `{brief}` to ścieżka do tymczasowego pliku z zadaniem. Odczytaj go przed zakończeniem programu.
 - `{check}` to cała komenda sprawdzająca zmiany. Twój program sam tworzy osobny worktree, sprawdza zmiany i w razie potrzeby ponawia próbę. Zostaw tam zmiany do decyzji.
 
+## Przekazywanie pracy dalej
+
+Przy zadaniu, które może przekazywać pracę dalej, Whipster ustawia w środowisku Twojej komendy `WHIPSTER_DELEGATE=1` i `WHIPSTER_RUN_TOKEN`. Komenda musi przekazać obie zmienne mostkowi MCP agenta i niczemu więcej: ani komendzie sprawdzającej, ani logom, plikom, raportom czy argumentom poleceń. Token działa tylko w tym uruchomieniu. Bez obu zmiennych mostek odrzuca każde wywołanie. Na razie taki agent może tylko wyświetlić listę agentów i czekać na wyniki.
+
 ## Co wypisać
 
 Na standardowe wyjście wypisz zwykły raport albo jeden obiekt JSON. Logi kieruj na wyjście błędów. Po sukcesie zwróć kod zero, po błędzie kod różny od zera.

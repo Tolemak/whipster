@@ -33,7 +33,7 @@ function place(providers: readonly Source[], source: Source, before: Source | nu
 }
 
 function emptyPool(name: string): Pool {
-  return { id: crypto.randomUUID(), name, providers: [], pick: "smart", ask: true, background: true, shared: false, decider: "lead", models: {} };
+  return { id: crypto.randomUUID(), name, providers: [], pick: "smart", ask: true, background: true, shared: false, delegate: false, decider: "lead", models: {} };
 }
 
 function deciderName(decider: Decider, text: Messages): string {

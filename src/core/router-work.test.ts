@@ -593,3 +593,107 @@ describe("history", () => {
     expect([median([]), median([3, 1, 2])]).toEqual([0, 2]);
   });
 });
+
+describe("the token of a run", () => {
+  const delegating = () => flow({ delegate: true });
+  const token = (at = 0) => launch.mock.calls[at]?.[0].token ?? "";
+
+  beforeEach(() => {
+    routing = delegating();
+  });
+
+  it("needs both the pool and the lead, and is 256 random bits", async () => {
+    await send();
+    expect(launch.mock.calls[0]?.[0].token).toBeUndefined();
+    end(0);
+    routing = flow();
+    await send({ delegate: true });
+    expect(launch.mock.calls[1]?.[0].token).toBeUndefined();
+    end(1);
+    routing = delegating();
+    await send({ delegate: true });
+    expect(token(2)).toMatch(/^[0-9a-f]{64}$/u);
+    expect(router.snapshot().map(({ delegate }) => delegate)).toEqual([false, false, true]);
+  });
+
+  it("names its task only for its own client and only while that attempt runs", async () => {
+    await send({ delegate: true });
+    expect(router.taskOfRun(token(), "codex")).toMatchObject({ id: "1", to: "background:1", cwd: FOLDER });
+    expect(router.taskOfRun(token(), "grok")).toBeNull();
+    expect(router.taskOfRun(`${token().slice(1)}x`, "codex")).toBeNull();
+    expect(router.taskOfRun("", "codex")).toBeNull();
+    end(0, { failure: "limit" });
+    expect(token(1)).not.toBe(token(0));
+    expect(router.taskOfRun(token(0), "codex")).toBeNull();
+    expect(router.taskOfRun(token(0), "grok")).toBeNull();
+    expect(router.taskOfRun(token(1), "grok")).toMatchObject({ id: "1" });
+    end(1);
+    expect(router.taskOfRun(token(1), "grok")).toBeNull();
+  });
+
+  it("dies when the task is cancelled, judged or sent back, and when the pool stops allowing it", async () => {
+    await send({ delegate: true });
+    router.cancel("1");
+    expect(router.taskOfRun(token(0), "codex")).toBeNull();
+    await send({ delegate: true, check: "npm run known" });
+    routing = flow();
+    expect(router.taskOfRun(token(1), "codex")).toBeNull();
+    routing = delegating();
+    end(1, { place: "C:/runs/a" });
+    await decide("redo", "again", "2");
+    expect(router.taskOfRun(token(1), "codex")).toBeNull();
+    expect(router.taskOfRun(token(2), "codex")).toMatchObject({ id: "2" });
+    routing = flow({ delegate: true, decider: "grok" });
+    end(2, { place: "C:/runs/a" });
+    expect(router.taskOfRun(token(2), "codex")).toBeNull();
+    expect(launch.mock.calls[3]?.[0]).toMatchObject({ judges: true });
+    expect(launch.mock.calls[3]?.[0].token).toBeUndefined();
+  });
+
+  it("is never saved or reported", async () => {
+    await send({ delegate: true });
+    expect(JSON.stringify(router.saved())).not.toContain(token());
+    end(0);
+    expect(await read()).not.toContain(token());
+  });
+
+  it("gives a session of a run only the list and its own reports", async () => {
+    await send({ delegate: true });
+    const run: Session = { ...lead, id: "background:1", source: "codex" };
+    expect((await router.call(run, "list_agents", {})).text).toContain("a worker in this flow");
+    const tools = ["send_task", "rate_task", "decide_change", "wait_for_task", "finish_task"];
+    const replies = await Promise.all(tools.map((tool) => router.call(run, tool, { kind: "code", task: "x", report: "x" })));
+    expect(replies).toEqual(tools.map(() => ({ text: expect.stringContaining("Do it yourself"), error: true })));
+    expect((await router.call(run, "wait_for_result", { id: "1" })).text).toBe("You have no task with this id.");
+    expect(router.snapshot()).toMatchObject([{ state: "working" }]);
+  });
+});
+
+describe("the family of a task", () => {
+  it("loads old tasks as roots without delegation", () => {
+    const old = { id: "7", from: "a", fromSource: "claude-desktop", to: "b", toSource: "codex", state: "done", returned: true };
+    expect(parseTasks([old])).toMatchObject([{ parentId: null, rootId: "7", delegate: false, children: 0 }]);
+    const [pool] = flow().flows[0]?.pools ?? [];
+    expect(pool?.delegate).toBe(false);
+  });
+
+  it("counts every descendant on the root, finished ones too", async () => {
+    const grok: Session = { ...lead, id: "grok:1", source: "grok" };
+    routing = flow({ shared: true, background: false });
+    sessions = [lead, worker, grok];
+    await send({ to: "codex" });
+    router.onStop(worker, "", false);
+    await router.call(worker, "send_task", { kind: "code", task: "Part" });
+    router.onStop(grok, "", false);
+    router.onStop(grok, "done", false);
+    await router.call(worker, "send_task", { kind: "code", task: "Another part" });
+    router.onStop(grok, "", false);
+    await router.call(grok, "send_task", { kind: "code", task: "Smaller part" });
+    expect(router.snapshot()).toMatchObject([
+      { id: "1", parentId: null, rootId: "1", children: 3 },
+      { id: "2", parentId: "1", rootId: "1", children: 0, state: "done" },
+      { id: "3", parentId: "1", rootId: "1", children: 0 },
+      { id: "4", parentId: "3", rootId: "1", children: 0 },
+    ]);
+  });
+});

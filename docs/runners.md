@@ -31,6 +31,10 @@ Give both `read` and `edit`. The first item is the program, followed by its argu
 - `{brief}` is a temporary file with the task. Read it before the command exits.
 - `{check}` is the whole check command for an edit. Your program creates the separate worktree, runs the check and handles retries itself. Leave the changes there for a decision.
 
+## Passing work on
+
+For a task that may pass work on, Whipster sets `WHIPSTER_DELEGATE=1` and `WHIPSTER_RUN_TOKEN` in the environment of your command. Your command must pass both to the agent's MCP bridge and to nothing else: not to the check command, logs, files, reports or command arguments. The token works only for this run. Without both variables the bridge refuses every call. For now such an agent can only list agents and wait for results.
+
 ## What to print
 
 Print a plain report or one JSON object on standard output. Send logs to standard error. Exit with zero on success and a nonzero code on failure.

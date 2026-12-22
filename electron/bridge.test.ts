@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRouting } from "../src/core/flow.ts";
 import { currentLimits } from "../src/core/limits.ts";
-import { Router } from "../src/core/router.ts";
+import { Router, type RouterOptions } from "../src/core/router.ts";
 import { parseSettings } from "../src/core/settings.ts";
 import { Supervisor } from "../src/core/supervisor.ts";
 import { CLIENTS, type Client } from "../src/core/types.ts";
@@ -46,6 +46,8 @@ const FLOW = {
   ],
 };
 const listProcesses = vi.fn<Run>(() => Promise.resolve(""));
+const launch = vi.fn<RouterOptions["launch"]>(() => () => {});
+let routing: object;
 
 function runHook(client: string, payload: object, env: Record<string, string> = {}): Promise<string> {
   return new Promise((done, fail) => {
@@ -75,6 +77,10 @@ function status(path: string, headers: Record<string, string>, method = "POST", 
 
 beforeEach(async () => {
   vi.stubEnv("WHIPSTER_RUN", undefined);
+  vi.stubEnv("WHIPSTER_DELEGATE", undefined);
+  vi.stubEnv("WHIPSTER_RUN_TOKEN", undefined);
+  launch.mockClear();
+  routing = FLOW;
   listProcesses.mockImplementation(() => Promise.resolve(""));
   home = makeHome("bridge");
   places = { home, data: home, bridge: resolve("bridge") };
@@ -88,7 +94,7 @@ beforeEach(async () => {
     handOver: (session, lastMessage, waits) => router.onStop(session, lastMessage, waits),
   });
   router = new Router({
-    routing: () => parseRouting(FLOW),
+    routing: () => parseRouting(routing),
     limits: () => currentLimits({}, {}, 0),
     sessions: () => supervisor.snapshot().sessions,
     inScope: () => true,
@@ -100,8 +106,8 @@ beforeEach(async () => {
     settle: () => Promise.resolve(""),
     now: Date.now,
     onChange: keeper(join(home, "tasks.json"), () => router.saved()),
-    canLaunch: () => false,
-    launch: () => () => {},
+    canLaunch: () => true,
+    launch,
     waitMs: () => 5000,
   });
   windows = new SessionWindows("win32", listProcesses);
@@ -283,6 +289,30 @@ describe("router over MCP", () => {
   it("stays away from agents that Whipster started itself", async () => {
     const env = { WHIPSTER_RUN: "1" };
     expect(JSON.stringify(await speak("claude", [call("list_agents")], env))).toContain("Do it yourself");
+  });
+
+  it("knows a run by its token alone, and only while it lasts", async () => {
+    const pool = { id: "b", name: "team", providers: ["codex"], ask: false, background: true, delegate: true };
+    routing = { active: "f", flows: [{ id: "f", main: "claude-desktop", pools: [pool] }] };
+    const lead = {
+      id: "claude-desktop:lead", source: "claude-desktop", cwd: home, state: "working", tasks: [], whips: 0, armed: false, lastSeen: 1, transcript: "", quietMinutes: 0,
+    } as const;
+    await router.call(lead, "send_task", { kind: "team", task: "Build the menu", delegate: true });
+    const token = launch.mock.calls[0]?.[0].token ?? "";
+    const env = { WHIPSTER_RUN: "1", WHIPSTER_DELEGATE: "1", WHIPSTER_RUN_TOKEN: token };
+    const said = async (client: string, tool: string, extra: Record<string, string> = {}) =>
+      JSON.stringify(await speak(client, [call(tool, { kind: "team", task: "x" })], { ...env, ...extra }));
+    expect(await said("codex", "list_agents")).toContain("You are codex, a worker");
+    expect(await said("codex", "send_task")).toContain("Do it yourself");
+    expect(supervisor.snapshot().sessions).toEqual([]);
+    expect(await said("grok", "list_agents")).toContain("no longer valid");
+    expect(await said("codex", "list_agents", { WHIPSTER_DELEGATE: "" })).toContain("Do it yourself");
+    expect(await said("codex", "list_agents", { WHIPSTER_RUN_TOKEN: "" })).toContain("Do it yourself");
+    await runHook("codex", { hook_event_name: "UserPromptSubmit", cwd: home });
+    expect(await said("codex", "list_agents", { WHIPSTER_RUN_TOKEN: "0".repeat(64) })).toContain("no longer valid");
+    launch.mock.calls[0]?.[1]({ failure: null, stopReason: null, report: "done", tokens: null, place: "" });
+    expect(await said("codex", "list_agents")).toContain("no longer valid");
+    expect(readFileSync(join(home, "tasks.json"), "utf8")).not.toContain(token);
   });
 
   it("still sends work to another project under the opening folder after Claude moves into an external worktree", async ({ onTestFinished }) => {

@@ -15,6 +15,7 @@ export interface Job {
   readonly judges: boolean;
   readonly output?: string;
   readonly share?: readonly string[];
+  readonly token?: string;
 }
 
 export type Mode = "read" | "run" | "edit";

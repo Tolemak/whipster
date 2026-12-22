@@ -67,6 +67,9 @@ const SHARE_LIMIT = 8;
 const RUN_KEY = "(run: commands and network)";
 const PLAIN_PATH = /^(?![\\/]|[a-z]:)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$))[^\r\n*?"<>|]+$/iu;
 export const LOCAL_MARK = "whipster:local:";
+const RUN_SESSION = "background:";
+const RUN_TOOLS: ReadonlySet<string> = new Set(["list_agents", "wait_for_result"]);
+const TOKEN_BYTES = 32;
 const NOBODY = "Nobody can take this now: the providers are paused, out of limit or not in this pool. Call list_agents for details.";
 
 class RouterError extends Error {}
@@ -75,6 +78,16 @@ class BadCall extends RouterError {}
 const sameFolder = (a: string, b: string) => isInside(a, b) && isInside(b, a);
 const related = (a: string, b: string) => isInside(a, b) || isInside(b, a);
 const joined = (...parts: readonly string[]) => parts.filter((part) => part !== "").join("\n");
+
+const newToken = () => Array.from(crypto.getRandomValues(new Uint8Array(TOKEN_BYTES)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+
+function isSame(known: string, given: string): boolean {
+  let difference = known.length ^ given.length;
+  for (let at = 0; at < known.length; at += 1) {
+    difference |= known.charCodeAt(at) ^ given.charCodeAt(at);
+  }
+  return difference === 0;
+}
 
 function roleList(roles: ReadonlyMap<string, () => string> | null): string {
   return `Available roles: ${Array.from(roles?.keys() ?? []).sort().join(", ") || "none"}`;
@@ -134,6 +147,7 @@ export class Router {
   private readonly prefixes = new Map<string, string>();
   private readonly settling = new Set<string>();
   private readonly judges = new Map<string, Client>();
+  private readonly tokens = new Map<string, string>();
   private stopping = false;
   private readonly released = new Set<string>();
   private readonly asking = new Set<string>();
@@ -176,6 +190,13 @@ export class Router {
       }
       throw error;
     }
+  }
+
+  taskOfRun(token: string, client: Client): RouterTask | null {
+    const [id] = Array.from(this.tokens).find(([, known]) => isSame(known, token)) ?? [];
+    const task = id === undefined ? undefined : this.find(id);
+    const isLive = task?.state === "working" && clientOf(task.toSource) === client && this.poolOf(task)?.delegate === true;
+    return isLive ? task : null;
   }
 
   screen(session: Session): string | null {
@@ -261,6 +282,7 @@ export class Router {
     this.stopping = true;
     this.running.forEach((stop) => stop());
     this.running.clear();
+    this.tokens.clear();
   }
 
   dispatch(): void {
@@ -292,6 +314,9 @@ export class Router {
     if (!(isMember || isSender) || !this.options.inScope(session)) {
       throw new RouterError("This session is not part of the active flow.");
     }
+    if (session.id.startsWith(RUN_SESSION) && !RUN_TOOLS.has(tool)) {
+      throw new RouterError("Whipster does not let a background agent use this yet. Do it yourself.");
+    }
     switch (tool) {
       case "list_agents":
         return this.list(session, flow);
@@ -315,7 +340,7 @@ export class Router {
   private list(session: Session, flow: Flow): string {
     const routing = this.options.routing();
     const limits = this.options.limits();
-    const isMain = flow.main === session.source;
+    const isMain = flow.main === session.source && !session.id.startsWith(RUN_SESSION);
     const describe = (source: Source, pool: Pool) => {
       const left = remainingOf(limits, clientOf(source));
       const tiers = pool.background ? describeTiers(pool, source) : "";
@@ -482,7 +507,7 @@ export class Router {
       id,
       from: session.id,
       fromSource: session.source,
-      to: target?.id ?? `background:${id}`,
+      to: target?.id ?? `${RUN_SESSION}${id}`,
       toSource: takers[0] ?? session.source,
       wanted: asString(args.to) === "" ? null : (takers[0] ?? null),
       flow: flow.id,
@@ -509,6 +534,10 @@ export class Router {
       tokens: null,
       returned: false,
       hops: (parent?.hops ?? 0) + 1,
+      parentId: parent?.id ?? null,
+      rootId: parent?.rootId ?? id,
+      delegate: pool.delegate && pool.background && args.delegate === true && flow.main === session.source,
+      children: 0,
       background: pool.background,
       cwd: place.cwd,
       sentAt: this.options.now(),
@@ -518,7 +547,10 @@ export class Router {
     if (role !== "") {
       this.prefixes.set(id, prefix);
     }
-    this.update([...trimmed(this.tasks, this.options.now()), task]);
+    const kept = trimmed(this.tasks, this.options.now());
+    const at = kept.findIndex((item) => item.id === parent?.rootId);
+    const root = kept[at];
+    this.update([...(root === undefined ? kept : kept.with(at, { ...root, children: root.children + 1 })), task]);
     if (target !== null) {
       return `Task ${id} is waiting for ${target.source}. It starts when that session ends its turn or calls wait_for_task. Call wait_for_result with id ${id} to wait for the report.`;
     }
@@ -568,6 +600,11 @@ export class Router {
     this.replace({ ...task, state: "working", toSource: source, startedAt: this.options.now() });
     const pool = this.poolOf(task);
     const choice = pool === undefined ? { model: "", effort: null } : choiceFor(pool, source, task.difficulty);
+    const token = task.delegate && pool?.delegate === true ? newToken() : "";
+    this.tokens.delete(task.id);
+    if (token !== "") {
+      this.tokens.set(task.id, token);
+    }
     const job: Job = {
       id: task.id,
       client: clientOf(source),
@@ -581,6 +618,7 @@ export class Router {
       judges: false,
       output: task.output,
       share: task.share,
+      ...(token === "" ? {} : { token }),
     };
     const onPlace = (place: string) => {
       const current = this.find(task.id);
@@ -596,6 +634,7 @@ export class Router {
     if (found === undefined) {
       return;
     }
+    this.tokens.delete(id);
     const isRedo = found.notes !== "";
     const place = left === "" && isRedo && failure !== null ? found.place : left;
     const spent = tokens === null ? found.tokens : (found.tokens ?? 0) + tokens;
@@ -983,6 +1022,7 @@ export class Router {
     }
     const stop = this.running.get(task.id);
     this.running.delete(task.id);
+    this.tokens.delete(task.id);
     this.asking.delete(task.id);
     const state = failure === null ? "done" : "failed";
     const closed = this.pending({ ...task, state, failure, decision: failure === null ? task.decision : null, result: shorten(result), endedAt: this.options.now() });
