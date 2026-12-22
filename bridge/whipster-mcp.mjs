@@ -54,6 +54,10 @@ const TOOLS = [
         description: "Full path of the project folder when it is not your current folder, such as one project in a folder of many. It must be inside your session's folder, or be a Git worktree of a repository there. Work that changes files needs a Git project.",
       },
       to: { type: "string", description: "Optional agent name from list_agents." },
+      delegate: {
+        type: "boolean",
+        description: "Only for the lead: true lets the background agent of this task pass parts of it on. It needs a background pool where the user turned this on, and Claude Code or an agent with its own command in the config file. Off by default.",
+      },
       difficulty: {
         enum: ["light", "standard", "hard"],
         description: "How hard the task is. It picks the model and effort the user set for the agent: light for lookups and small edits, standard by default, hard only for work that needs the strongest setup.",
@@ -81,7 +85,7 @@ const TOOLS = [
   ),
   tool(
     "decide_change",
-    "Decides about a finished change that a background agent made for you. Read the change in its worktree first.",
+    "Decides about a finished change that a background agent made for you. Read the change in its worktree first. An agent that Whipster started may only send the change of its own part back with redo; its lead accepts or rejects.",
     {
       id: { type: "string", description: "The task id returned by send_task." },
       verdict: {
@@ -135,10 +139,11 @@ function ask(body) {
 
 async function call({ name, arguments: args = {} }) {
   try {
-    if (process.env.WHIPSTER_RUN) {
+    const { WHIPSTER_RUN: started, WHIPSTER_DELEGATE: delegates, WHIPSTER_RUN_TOKEN: run } = process.env;
+    if (started && !(delegates === "1" && run)) {
       throw new Error("This task was started by Whipster. Do it yourself.");
     }
-    const reply = await ask({ tool: name, args, pid: process.ppid, cwd: process.cwd() });
+    const reply = await ask({ tool: name, args, pid: process.ppid, cwd: process.cwd(), ...(started ? { run } : {}) });
     return { content: [{ type: "text", text: reply.text }], isError: reply.error };
   } catch (error) {
     return { content: [{ type: "text", text: error.message }], isError: true };

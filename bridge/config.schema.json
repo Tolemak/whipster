@@ -282,6 +282,11 @@
                       "default": false,
                       "description": "Workers may pass on parts of a task."
                     },
+                    "delegate": {
+                      "type": "boolean",
+                      "default": false,
+                      "description": "A background agent may pass on parts of a task, when the lead also asks for it."
+                    },
                     "models": {
                       "type": "object",
                       "description": "Model and effort per agent for light, standard and hard tasks in the background.",

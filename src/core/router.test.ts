@@ -262,7 +262,7 @@ describe("parseRouting", () => {
         id: "a",
         name: "Flow",
         main: "claude-desktop",
-        pools: [{ id: "1", name: "big refactor", providers: ["grok", "codex"], pick: "limit", decider: "lead", ask: true, background: false, shared: false, models: {} }],
+        pools: [{ id: "1", name: "big refactor", providers: ["grok", "codex"], pick: "limit", decider: "lead", ask: true, background: false, shared: false, delegate: false, models: {} }],
       },
     ]);
   });

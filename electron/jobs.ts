@@ -36,6 +36,7 @@ const IS_WINDOWS = process.platform === "win32";
 const LIMIT_WORDS = /rate[ _-]?limit|usage limit|hit your limit|quota exceeded|too many requests/iu;
 const TOKENS = /tokens used:?\s+(\d[\d\s.,]*)/giu;
 const SHARED_FILE = "whipster-shared";
+const DROPPED = /^(?:(?:CLAUDECODE|CLAUDE_CODE_|CLAUDE_PID|CODEX_THREAD_ID)|WHIPSTER_(?:RUN_TOKEN|DELEGATE)$)/iu;
 
 export interface JobOptions {
   readonly folder: string;
@@ -84,9 +85,13 @@ function killTree(child: ChildProcess): void {
 }
 
 function environment(temp?: string): NodeJS.ProcessEnv {
-  const kept = Object.entries(process.env).filter(([name]) => !/^(?:CLAUDECODE|CLAUDE_CODE_|CLAUDE_PID|CODEX_THREAD_ID)/u.test(name));
+  const kept = Object.entries(process.env).filter(([name]) => !DROPPED.test(name));
   const own = temp === undefined ? {} : { TEMP: temp, TMP: temp, TMPDIR: temp };
   return { ...Object.fromEntries(kept), ...own, WHIPSTER_RUN: "1" };
+}
+
+function grantOf({ token }: Job): NodeJS.ProcessEnv {
+  return token === undefined ? {} : { WHIPSTER_RUN_TOKEN: token, WHIPSTER_DELEGATE: "1" };
 }
 
 function execute(
@@ -252,7 +257,7 @@ async function builtIn(run: Run, cwd: string, text: string, session = ""): Promi
   writeFileSync(brief, text, { mode: 0o600 });
   const stream = job.client === "grok" ? new GrokStream() : null;
   const parts: string[] = [];
-  const outcome = await execute(defaultCommand(job, brief, session), cwd, text, signal, temp, {}, (part) => {
+  const outcome = await execute(defaultCommand(job, brief, session), cwd, text, signal, temp, grantOf(job), (part) => {
     stream?.push(part);
     if (job.client === "claude") {
       parts.push(part);
@@ -646,7 +651,7 @@ async function read(run: Run, text: string): Promise<JobResult> {
   const own = ownRunner(options.runners, job);
   if (own !== undefined) {
     writeFileSync(brief, text, { mode: 0o600 });
-    const result = ownResult(await execute(ownCommand(own, job, brief, name), job.cwd, "", signal), own.report, job.check);
+    const result = ownResult(await execute(ownCommand(own, job, brief, name), job.cwd, "", signal, undefined, grantOf(job)), own.report, job.check);
     return signal.aborted ? { ...result, report: `${result.report}\n\nThe stopped run was called ${name}.` } : result;
   }
   return builtIn(run, job.cwd, text);
@@ -729,8 +734,11 @@ export function startJob(
       onPlace(next);
     },
   };
-  const complete = (result: JobResult) =>
-    finish(late.aborted ? { ...result, failure: "timeout", stopReason: "timeout", report: `It ran out of time.\n\n${result.report}` } : result);
+  const complete = (result: JobResult) => {
+    const report = job.token === undefined ? result.report : result.report.replaceAll(job.token, "***");
+    const safe = { ...result, report };
+    finish(late.aborted ? { ...safe, failure: "timeout", stopReason: "timeout", report: `It ran out of time.\n\n${report}` } : safe);
+  };
   perform(run).then(
     complete,
     (error: unknown) => complete({ failure: "setup", stopReason: null, report: String(error), tokens: null, place }),

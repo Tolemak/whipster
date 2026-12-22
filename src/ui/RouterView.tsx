@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { PRESETS, type Flow, type Routing } from "../core/flow.ts";
 import { isOpen, type RouterTask } from "../core/ledger.ts";
 import { clientOf } from "../core/limits.ts";
@@ -33,7 +33,7 @@ function newFlow(name: string, connected: AppState["connected"]): Flow {
     id: crypto.randomUUID(),
     name,
     main,
-    pools: [{ id: crypto.randomUUID(), name: "tests", providers, pick: "smart", ask: true, background: true, shared: false, decider: "lead", models: {} }],
+    pools: [{ id: crypto.randomUUID(), name: "tests", providers, pick: "smart", ask: true, background: true, shared: false, delegate: false, decider: "lead", models: {} }],
   };
 }
 
@@ -67,43 +67,64 @@ function Decision({ id, isChecked, text }: { readonly id: string; readonly isChe
   );
 }
 
+function Task({ task, text, lang, children }: { readonly task: RouterTask; readonly text: Messages; readonly lang: Lang; readonly children?: ReactNode }) {
+  const preset = PRESETS.find((name) => name === task.kind);
+  return (
+    <li className={task.state}>
+      <b>{text.taskStates[task.state]}</b>
+      <span>
+        {task.parentId !== null && `${text.partFrom} `}
+        {SOURCE_NAMES[task.fromSource]} → {SOURCE_NAMES[task.toSource]} ·{" "}
+        {preset === undefined ? task.kind : text.presets[preset]}
+        {detailsOf(task, text, lang)}
+        {task.role !== "" && ` · ${task.role}`}
+      </span>
+      {isWaiting(task) && <Decision id={task.id} isChecked={task.failure === null} text={text} />}
+      {task.background && isOpen(task) && (
+        <button type="button" onClick={() => void window.whipster.cancelTask(task.id)}>
+          {text.stop}
+        </button>
+      )}
+      <small>{task.text}</small>
+      {task.result !== "" && (
+        <details>
+          <summary>{text.report}</summary>
+          <pre>{[task.result, task.place, task.earlier].filter(Boolean).join("\n\n")}</pre>
+        </details>
+      )}
+      {children}
+    </li>
+  );
+}
+
 function Tasks({ state, text, lang }: Props & { readonly lang: Lang }) {
   const [expanded, setExpanded] = useState(false);
-  const tasks = state.tasks.toReversed().filter((task, index) => expanded || index < SHOWN_TASKS || isWaiting(task));
+  const tasks = state.tasks.toReversed();
+  const ids = new Set(tasks.map(({ id }) => id));
+  const isPart = (task: RouterTask) => task.parentId !== null && ids.has(task.rootId);
+  const isLive = (task: RouterTask) => isOpen(task) || isWaiting(task);
+  const families = tasks
+    .filter((task) => !isPart(task))
+    .map((root) => ({ root, parts: tasks.filter((task) => isPart(task) && task.rootId === root.id).toReversed() }))
+    .filter(({ root, parts }, index) => expanded || index < SHOWN_TASKS || [root, ...parts].some(isLive))
+    .map(({ root, parts }) => ({ root, parts: expanded ? parts : parts.filter(isLive) }));
+  const shown = families.reduce((count, { parts }) => count + 1 + parts.length, 0);
   return (
     <section className="card tasks">
       <h2>{text.routed}</h2>
       {state.tasks.length === 0 && <p>{text.noTasks}</p>}
       <ul>
-        {tasks.map((task) => {
-          const preset = PRESETS.find((name) => name === task.kind);
-          return (
-            <li key={task.id} className={task.state}>
-              <b>{text.taskStates[task.state]}</b>
-              <span>
-                {SOURCE_NAMES[task.fromSource]} → {SOURCE_NAMES[task.toSource]} ·{" "}
-                {preset === undefined ? task.kind : text.presets[preset]}
-                {detailsOf(task, text, lang)}
-                {task.role !== "" && ` · ${task.role}`}
-              </span>
-              {isWaiting(task) && <Decision id={task.id} isChecked={task.failure === null} text={text} />}
-              {task.background && isOpen(task) && (
-                <button type="button" onClick={() => void window.whipster.cancelTask(task.id)}>
-                  {text.stop}
-                </button>
-              )}
-              <small>{task.text}</small>
-              {task.result !== "" && (
-                <details>
-                  <summary>{text.report}</summary>
-                  <pre>{[task.result, task.place, task.earlier].filter(Boolean).join("\n\n")}</pre>
-                </details>
-              )}
-            </li>
-          );
-        })}
+        {families.map(({ root, parts }) => (
+          <Task key={root.id} task={root} text={text} lang={lang}>
+            {parts.length > 0 && (
+              <ul className="parts">
+                {parts.map((part) => <Task key={part.id} task={part} text={text} lang={lang} />)}
+              </ul>
+            )}
+          </Task>
+        ))}
       </ul>
-      {tasks.length < state.tasks.length && (
+      {shown < state.tasks.length && (
         <button type="button" onClick={() => setExpanded(true)}>{text.showTasks}</button>
       )}
     </section>

@@ -743,3 +743,41 @@ describe("background jobs", () => {
     });
   });
 });
+
+describe("the token of a run", () => {
+  const TOKEN = "a1".repeat(32);
+  const seen = "process.env.WHIPSTER_RUN, process.env.WHIPSTER_DELEGATE, process.env.WHIPSTER_RUN_TOKEN";
+  const show = `node -e "console.log(${seen}); process.exit(1)"`;
+
+  beforeEach(() => {
+    vi.stubEnv("WHIPSTER_DELEGATE", "1");
+    vi.stubEnv("WHIPSTER_RUN_TOKEN", "parent-token");
+  });
+
+  it("reaches the agent and not its check, and is left out of the report", GIT_TIMEOUT, async () => {
+    fakeCodex(`
+      import { writeFileSync } from "node:fs";
+      writeFileSync("cart.txt", [${seen}].join(" "));
+      console.log("saw", ${seen});
+    `);
+    const result = await perform({ token: TOKEN, check: show });
+    expect(result.failure).toBe("check");
+    expect(result.report).toContain("saw 1 1 ***");
+    expect(result.report).toContain("1 undefined undefined");
+    expect(result.report).not.toContain(TOKEN);
+    expect(readFileSync(join(result.place, "cart.txt"), "utf8")).toBe(`1 1 ${TOKEN}`);
+  });
+
+  it("is not taken over from the environment of Whipster", async () => {
+    fakeCodex(`console.log("saw", ${seen});`);
+    expect((await perform({})).report).toBe("saw 1 undefined undefined");
+  });
+
+  it("reaches an own command", async () => {
+    const script = join(home, "own.mjs");
+    writeFileSync(script, `console.log("saw", ${seen});`);
+    const words = [process.execPath, script];
+    const runners = { codex: { read: words, run: [], edit: words, report: [] } };
+    expect((await perform({ token: TOKEN }, runners)).report).toBe("saw 1 1 ***");
+  });
+});

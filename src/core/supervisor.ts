@@ -315,9 +315,11 @@ export class Supervisor {
   }
 
   private async ask(session: Session, question: Question, waitMs: number, signal?: AbortSignal): Promise<Reply> {
+    const isGuest = question.handover && !this.sessions.has(session.id);
+    const mark = (state: Session["state"]) => (isGuest ? this.options.onChange() : this.save({ ...session, state }));
     if (this.options.headless === true) {
       this.options.onCount("denied", 1);
-      this.save({ ...session, state: "working" });
+      mark("working");
       return { type: "deny", message: NOBODY_TO_ASK };
     }
     this.sequence += 1;
@@ -337,7 +339,7 @@ export class Supervisor {
       giveUp();
     }
     this.pending.set(id, { approval, resolve });
-    this.save({ ...session, state: "waiting" });
+    mark("waiting");
     const reply = await promise;
     clearTimeout(timer);
     signal?.removeEventListener("abort", giveUp);

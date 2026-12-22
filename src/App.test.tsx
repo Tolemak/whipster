@@ -370,6 +370,17 @@ describe("App", () => {
       expect(container.querySelector('[aria-selected="true"]')?.id).toBe("tab-connections");
     });
 
+    it("lets the user allow agents of a background pool to pass work on", () => {
+      const box = () => [...container.querySelectorAll("label")].find((label) => label.textContent === "Agenci mogą przekazywać pracę dalej")?.querySelector("input");
+      expect(box()?.checked).toBe(false);
+      expect(container.querySelector(".pool")?.textContent).toContain("16");
+      act(() => box()?.click());
+      apply();
+      expect(pool()).toMatchObject({ delegate: true });
+      press("w tle");
+      expect(box()).toBeUndefined();
+    });
+
     it("adds, names and removes pools of any kind", () => {
       press("+ Własny zbiornik");
       press("+ Własny zbiornik");
@@ -485,14 +496,33 @@ describe("App", () => {
       expect(spent()).toContain("—");
     });
 
+    it("keeps a running root in the short list and hides its finished parts", () => {
+      const base = { fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "working" };
+      const parts = Array.from({ length: 9 }, (_, index) => ({ ...base, id: String(index + 2), parentId: "1", rootId: "1", state: index < 8 ? "done" : "working" }));
+      const others = Array.from({ length: 8 }, (_, index) => ({ ...base, id: String(index + 20), state: "done" }));
+      act(() => push({ ...STATE, tasks: parseTasks([{ ...base, id: "1" }, ...parts, ...others]) }));
+      expect(container.querySelectorAll(".tasks > ul > li")).toHaveLength(9);
+      expect(container.querySelectorAll(".tasks .parts li")).toHaveLength(1);
+      expect(container.querySelectorAll(".tasks li button")).toHaveLength(2);
+      act(() => button("Pokaż wszystkie zadania").click());
+      expect(container.querySelectorAll(".tasks .parts li")).toHaveLength(9);
+    });
+
     it("shows the role and report of a delegated task and lets the user decide about its change", () => {
       const task = {
         id: "1", from: "a", fromSource: "claude-desktop", to: "b", toSource: "codex", kind: "tests",
         role: "example-role", rating: null,
         text: "Test the cart", state: "working", result: "Half done", returned: true, hops: 1, background: true, cwd: "",
+        parentId: null, rootId: "1", delegate: false, children: 0,
         wanted: null, flow: "f", pool: "tests", brief: "", check: "", output: "", share: [], notes: "", difficulty: null, failure: null, stopReason: null, earlier: "", failed: [], place: "", decision: null, rounds: 0,
         tokens: null, sentAt: 1000, startedAt: 1000, endedAt: null,
       } as const;
+      const part = { ...task, id: "2", parentId: "1", from: "background:1", fromSource: "codex", toSource: "grok", text: "Part" } as const;
+      act(() => push({ ...STATE, tasks: [task, part] }));
+      expect(container.querySelectorAll(".tasks > ul > li")).toHaveLength(1);
+      expect(container.querySelector(".tasks .parts li")?.textContent).toContain("część od Codex → Grok");
+      act(() => push({ ...STATE, tasks: [part] }));
+      expect(container.querySelector(".tasks > ul > li")?.textContent).toContain("część od Codex → Grok");
       act(() => push({ ...STATE, tasks: [task] }));
       expect(container.querySelector(".tasks")?.textContent).toContain("Claude Desktop → Codex · testy");
       expect(container.querySelector(".tasks")?.textContent).toContain("example-role");

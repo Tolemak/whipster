@@ -34,6 +34,7 @@ export interface Pool {
   readonly ask: boolean;
   readonly background: boolean;
   readonly shared: boolean;
+  readonly delegate: boolean;
   readonly models: Models;
 }
 
@@ -148,6 +149,7 @@ function parseFlow(value: unknown, order: unknown): Flow | null {
           ask: pool.ask !== false,
           background: pool.background === true,
           shared: pool.shared === true,
+          delegate: pool.delegate === true,
           models: parseModels(pool.models, providers),
         };
       })
@@ -199,7 +201,7 @@ export function suggestFlow(connected: Readonly<Record<Client, boolean>>, seen: 
   const pools = SUGGESTED.map(({ name: kind, clients, ask }): Pool => {
     const helpers = clients.filter((client) => client !== lead).flatMap(worker);
     const providers = helpers.length > 0 ? helpers : worker(lead);
-    return { id: kind, name: kind, providers, pick: "smart", ask, background: true, shared: false, decider: "lead", models: {} };
+    return { id: kind, name: kind, providers, pick: "smart", ask, background: true, shared: false, delegate: false, decider: "lead", models: {} };
   }).filter(({ providers }) => providers.length > 0);
   return main === undefined || pools.length === 0 ? null : { id: "suggested", name, main, pools };
 }
@@ -211,7 +213,7 @@ export function routesOf(flow: Flow): readonly Pool[] {
     return flow.pools;
   }
   const providers = Array.from(new Set(flow.pools.filter(({ background }) => background).flatMap(({ providers: own }) => own)));
-  const route: Pool = { id: DEFAULT_POOL, name: DEFAULT_POOL, providers, pick: "smart", decider: "lead", ask: false, background: true, shared: false, models: {} };
+  const route: Pool = { id: DEFAULT_POOL, name: DEFAULT_POOL, providers, pick: "smart", decider: "lead", ask: false, background: true, shared: false, delegate: false, models: {} };
   return providers.length === 0 ? flow.pools : [...flow.pools, route];
 }
 

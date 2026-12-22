@@ -2,10 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRouting, type Routing } from "./flow.ts";
 import { median, parseHistory, scores, trustIn, type Answer, type RunRecord } from "./history.ts";
 import { asObject } from "./json.ts";
-import { parseTasks, shorten, trimmed } from "./ledger.ts";
+import { parseTasks, shorten, trimmed, type RouterTask } from "./ledger.ts";
 import { currentLimits, typedReading } from "./limits.ts";
 import { Router, type Request, type RouterOptions } from "./router.ts";
-import { briefOf, judgeBrief, verdictIn, type JobResult } from "./runners.ts";
+import { briefOf, judgeBrief, verdictIn, type JobResult, type Runners } from "./runners.ts";
 import { checkLine, isKnownCheck, parseSettings } from "./settings.ts";
 import type { Session } from "./types.ts";
 
@@ -30,10 +30,14 @@ let limits: Record<string, number>;
 let sessions: Session[];
 let now: number;
 let router: Router;
+let turbo: boolean;
+const OWN = { read: ["own"], run: [], edit: ["own"], report: [] };
+let runners: Runners;
 
 const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}) =>
   new Router({
     routing: () => routing,
+    turbo: () => turbo,
     limits: () => currentLimits(Object.fromEntries(Object.entries(limits).map(([client, left]) => [client, typedReading(left, now)])), {}, now),
     sessions: () => sessions,
     repoOf: () => null,
@@ -49,6 +53,7 @@ const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}) =
     waitMs: () => 20,
     now: () => now,
     saved,
+    runners: () => runners,
   });
 const send = (extra: object = {}) => router.call(lead, "send_task", { kind: "code", task: "Fix the cart", ...extra });
 const read = async (id = "1") => (await router.call(lead, "wait_for_result", { id })).text;
@@ -58,6 +63,8 @@ const clients = () => launch.mock.calls.map(([job]) => job.client);
 
 beforeEach(() => {
   now = 1_000_000;
+  turbo = false;
+  runners = { codex: OWN, grok: OWN };
   routing = flow();
   limits = {};
   sessions = [lead];
@@ -591,5 +598,616 @@ describe("history", () => {
       { name: "grok", runs: 1, done: 1, moved: 0, accepted: 0, decided: 0, ms: 10, tokens: null },
     ]);
     expect([median([]), median([3, 1, 2])]).toEqual([0, 2]);
+  });
+});
+
+describe("the token of a run", () => {
+  const delegating = () => flow({ delegate: true });
+  const token = (at = 0) => launch.mock.calls[at]?.[0].token ?? "";
+
+  beforeEach(() => {
+    routing = delegating();
+  });
+
+  it("needs both the pool and the lead, and is 256 random bits", async () => {
+    await send();
+    expect(launch.mock.calls[0]?.[0].token).toBeUndefined();
+    end(0);
+    routing = flow();
+    expect(await send({ delegate: true })).toEqual({ text: expect.stringContaining("Delegation is off for the pool code"), error: true });
+    routing = flow({ delegate: true, background: false });
+    expect((await send({ delegate: true })).text).toContain("work in the background");
+    expect(launch).toHaveBeenCalledTimes(1);
+    routing = delegating();
+    await send({ delegate: true });
+    expect(token(1)).toMatch(/^[0-9a-f]{64}$/u);
+    expect(router.snapshot().map(({ delegate }) => delegate)).toEqual([false, true]);
+  });
+
+  it("names its task only for its own client and only while that attempt runs", async () => {
+    await send({ delegate: true });
+    expect(router.taskOfRun(token(), "codex")).toMatchObject({ id: "1", to: "background:1", cwd: FOLDER });
+    expect(router.taskOfRun(token(), "grok")).toBeNull();
+    expect(router.taskOfRun(`${token().slice(1)}x`, "codex")).toBeNull();
+    expect(router.taskOfRun("", "codex")).toBeNull();
+    end(0, { failure: "limit" });
+    expect(token(1)).not.toBe(token(0));
+    expect(router.taskOfRun(token(0), "codex")).toBeNull();
+    expect(router.taskOfRun(token(0), "grok")).toBeNull();
+    expect(router.taskOfRun(token(1), "grok")).toMatchObject({ id: "1" });
+    end(1);
+    expect(router.taskOfRun(token(1), "grok")).toBeNull();
+  });
+
+  it("dies when the task is cancelled, judged or sent back, and when the pool stops allowing it", async () => {
+    await send({ delegate: true });
+    router.cancel("1");
+    expect(router.taskOfRun(token(0), "codex")).toBeNull();
+    await send({ delegate: true, check: "npm run known" });
+    routing = flow();
+    expect(router.taskOfRun(token(1), "codex")).toBeNull();
+    routing = delegating();
+    end(1, { place: "C:/runs/a" });
+    await decide("redo", "again", "2");
+    expect(router.taskOfRun(token(1), "codex")).toBeNull();
+    expect(router.taskOfRun(token(2), "codex")).toMatchObject({ id: "2" });
+    routing = flow({ delegate: true, decider: "grok" });
+    end(2, { place: "C:/runs/a" });
+    expect(router.taskOfRun(token(2), "codex")).toBeNull();
+    expect(launch.mock.calls[3]?.[0]).toMatchObject({ judges: true });
+    expect(launch.mock.calls[3]?.[0].token).toBeUndefined();
+  });
+
+  it("is never saved or reported", async () => {
+    await send({ delegate: true });
+    expect(JSON.stringify(router.saved())).not.toContain(token());
+    end(0);
+    expect(await read()).not.toContain(token());
+  });
+
+  it("gives a session of a run only the list and its own reports", async () => {
+    await send({ delegate: true });
+    const run: Session = { ...lead, id: "background:1", source: "codex" };
+    expect((await router.call(run, "list_agents", {})).text).toContain("a worker in this flow");
+    const tools = ["rate_task", "wait_for_task", "finish_task"];
+    const replies = await Promise.all(tools.map((tool) => router.call(run, tool, { kind: "code", task: "x", report: "x" })));
+    expect(replies).toEqual(tools.map(() => ({ text: expect.stringContaining("Do it yourself"), error: true })));
+    expect((await router.call(run, "wait_for_result", { id: "1" })).text).toBe("You have no task with this id.");
+    expect(router.snapshot()).toMatchObject([{ state: "working" }]);
+  });
+});
+
+describe("the family of a task", () => {
+  it("loads old tasks as roots without delegation", () => {
+    const old = { id: "7", from: "a", fromSource: "claude-desktop", to: "b", toSource: "codex", state: "done", returned: true };
+    expect(parseTasks([old])).toMatchObject([{ parentId: null, rootId: "7", delegate: false, children: 0 }]);
+    const [pool] = flow().flows[0]?.pools ?? [];
+    expect(pool?.delegate).toBe(false);
+  });
+
+  it("counts every descendant on the root, finished ones too", async () => {
+    const grok: Session = { ...lead, id: "grok:1", source: "grok" };
+    routing = flow({ shared: true, background: false });
+    sessions = [lead, worker, grok];
+    await send({ to: "codex" });
+    router.onStop(worker, "", false);
+    await router.call(worker, "send_task", { kind: "code", task: "Part" });
+    router.onStop(grok, "", false);
+    router.onStop(grok, "done", false);
+    await router.call(worker, "send_task", { kind: "code", task: "Another part" });
+    router.onStop(grok, "", false);
+    await router.call(grok, "send_task", { kind: "code", task: "Smaller part" });
+    expect(router.snapshot()).toMatchObject([
+      { id: "1", parentId: null, rootId: "1", children: 3 },
+      { id: "2", parentId: "1", rootId: "1", children: 0, state: "done" },
+      { id: "3", parentId: "1", rootId: "1", children: 0 },
+      { id: "4", parentId: "3", rootId: "1", children: 0 },
+    ]);
+  });
+});
+
+describe("a manager", () => {
+  const team = (code: object = {}, hire: object = {}): Routing =>
+    parseRouting({
+      active: "f",
+      flows: [{
+        id: "f",
+        main: "claude-desktop",
+        pools: [
+          { name: "team", providers: ["codex"], ask: false, background: true, delegate: true, ...hire },
+          { name: "code", providers: ["grok", "claude-cli"], pick: "order", ask: false, background: true, ...code },
+        ],
+      }],
+    });
+  const manager = (id = "1", source: Session["source"] = "codex"): Session => ({ ...lead, id: `background:${id}`, source });
+  const hire = () => send({ kind: "team", delegate: true });
+  const pass = (extra: object = {}, from = manager()) => router.call(from, "send_task", { kind: "code", task: "Part", ...extra });
+  const passMany = async (count: number, first = 1): Promise<void> => {
+    if (count > 0) {
+      expect((await pass()).error).toBe(false);
+      end(first);
+      await passMany(count - 1, first + 1);
+    }
+  };
+  const states = () => router.snapshot().map(({ state }) => state);
+  const task = (id: string) => router.snapshot().find((item) => item.id === id);
+
+  beforeEach(() => {
+    routing = team();
+  });
+
+  it("passes work to a free agent at once and reads its report", async () => {
+    await hire();
+    expect((await router.call(manager(), "list_agents", {})).text).toMatch(/a worker in this flow[\s\S]*- code: grok/u);
+    expect((await pass()).text).toContain("Task 2 was started in the background by grok");
+    expect(launch.mock.calls[1]?.[0].token).toBeUndefined();
+    expect(router.snapshot()).toMatchObject([{ children: 1 }, { parentId: "1", rootId: "1", from: "background:1", delegate: false, state: "working" }]);
+    end(1, { report: "part done" });
+    expect((await router.call(manager(), "wait_for_result", { id: "2" })).text).toContain("part done");
+  });
+
+  it("is never the lead, even with the lead's source, and cannot make managers", async () => {
+    await hire();
+    const posing = manager("1", "claude-desktop");
+    expect((await router.call(posing, "list_agents", {})).text).toContain("a worker in this flow");
+    expect(router.screen(posing)).toBeNull();
+    expect((await pass({ delegate: true })).text).toContain("Only the lead");
+    routing = team({ delegate: true });
+    expect((await pass({ delegate: true }, posing)).text).toContain("Only the lead");
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses only background pools, inside its own folder", async () => {
+    await hire();
+    routing = team({ background: false });
+    sessions = [lead, { ...lead, id: "grok:1", source: "grok" }];
+    expect((await pass()).text).toContain("only to pools that work in the background");
+    routing = team();
+    expect((await pass({ folder: "C:/work/other" })).text).toContain("Give the full path");
+    expect((await pass({ folder: `${FOLDER}/api` })).error).toBe(false);
+  });
+
+  it("needs a delegating task that still runs", async () => {
+    await send({ kind: "team" });
+    expect((await pass()).error).toBe(true);
+    end(0);
+    await hire();
+    routing = team({}, { delegate: false });
+    expect((await pass({}, manager("2"))).error).toBe(true);
+    routing = team();
+    end(1);
+    expect((await pass({}, manager("2"))).error).toBe(true);
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  it("starts a plain check without asking, like the lead", async () => {
+    await hire();
+    expect((await pass({ check: "npm test" })).error).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+  });
+
+  it.each([["lead", "npm install left-pad"], ["user", "npm test"]])("asks the user when the decider is %s and the check is %s", async (decider, check) => {
+    routing = team({ decider });
+    await hire();
+    await pass({ check });
+    expect(confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "background:1" }),
+      expect.objectContaining({ detail: expect.stringContaining("background agent of task 1"), remembers: true }),
+      expect.anything(),
+    );
+    end(1);
+    routing = team({ ask: true });
+    confirm.mockResolvedValueOnce("deny");
+    expect((await pass()).text).toContain("did not approve");
+    expect(router.snapshot()).toMatchObject([{ children: 1 }, {}]);
+  });
+
+  it("says in the lead's approval that the task may pass work on", async () => {
+    routing = team({}, { ask: true });
+    await hire();
+    expect(confirm.mock.calls[0]?.[1].detail).toContain("may pass work on to other agents");
+  });
+
+  it("has a waiting approval withdrawn when its task ends", async () => {
+    await hire();
+    routing = team({ ask: true });
+    let withdrawn = false;
+    confirm.mockImplementationOnce((...[, , signal]: Parameters<RouterOptions["confirm"]>) =>
+      new Promise((resolve) => {
+        signal?.addEventListener("abort", () => {
+          withdrawn = true;
+          resolve("expired");
+        });
+      }),
+    );
+    const sent = pass();
+    router.cancel("1");
+    expect(await sent).toEqual({ text: expect.stringContaining("no longer running"), error: true });
+    expect(withdrawn).toBe(true);
+    expect(router.snapshot()).toHaveLength(1);
+  });
+
+  it("checks again after an approval, so two sends at once cannot take the same place", async () => {
+    await hire();
+    routing = team({ ask: true, providers: ["grok"] });
+    const answers: ((answer: Answer) => void)[] = [];
+    confirm.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    const sent = [pass(), pass()];
+    expect(answers).toHaveLength(2);
+    answers.forEach((answer) => answer("allow"));
+    expect((await Promise.all(sent)).map(({ error }) => error)).toEqual([false, true]);
+    expect(router.snapshot()).toMatchObject([{ children: 1 }, { state: "working" }]);
+  });
+
+  it("starts at most 16 parts of one task, finished ones included", async () => {
+    await hire();
+    await passMany(15);
+    routing = team({ ask: true });
+    const sent = await Promise.all([pass(), pass()]);
+    expect(sent.map(({ error }) => error)).toEqual([false, true]);
+    expect(sent[1]?.text).toContain("16");
+    expect(task("1")?.children).toBe(16);
+  });
+
+  it("has at most 8 open parts", async () => {
+    turbo = true;
+    await hire();
+    const sent = await Promise.all(Array.from({ length: 9 }, () => pass()));
+    expect(sent.map(({ error }) => error)).toEqual([...Array.from({ length: 8 }, () => false), true]);
+    expect(task("1")?.children).toBe(8);
+  });
+
+  it("never waits in a queue: no free agent means no task and no budget spent", async () => {
+    await hire();
+    await pass();
+    await pass();
+    expect(await pass()).toEqual({ text: expect.stringContaining("try later or do the work yourself"), error: true });
+    expect(states()).toEqual(["working", "working", "working"]);
+    expect(task("1")?.children).toBe(2);
+  });
+
+  it("counts its own client as busy, so a tree of one client is refused", async () => {
+    routing = team({ providers: ["claude-desktop"] }, { providers: ["claude-cli"] });
+    await hire();
+    expect((await pass({}, manager("1", "claude-cli"))).text).toContain("try later");
+    expect(states()).toEqual(["working"]);
+  });
+
+  it("does not let two trees block each other", async () => {
+    routing = team({ providers: ["grok"] }, { providers: ["codex", "claude-cli"] });
+    await hire();
+    await hire();
+    expect((await pass()).error).toBe(false);
+    expect((await pass({}, manager("2", "claude-cli"))).text).toContain("try later");
+    end(2);
+    expect((await pass({}, manager("2", "claude-cli"))).error).toBe(false);
+    end(3);
+    end(0);
+    end(1);
+    expect(states()).toEqual(["done", "done", "done", "done"]);
+  });
+
+  it.each([
+    ["finishes", () => end(0)],
+    ["fails", () => end(0, { failure: "timeout" })],
+    ["moves to another agent", () => end(0, { failure: "limit" })],
+    ["is cancelled", () => router.cancel("1")],
+    ["loses the lead's session", () => router.drop(lead.id)],
+    ["ends with the app", () => router.stopAll()],
+  ])("stops its open parts when its task %s, and nothing brings them back", async (_name, finish) => {
+    const stops: string[] = [];
+    launch.mockImplementation((job) => () => stops.push(job.id));
+    routing = team({}, { providers: ["codex", "opencode"] });
+    await hire();
+    await pass();
+    finish();
+    expect(stops).toContain("2");
+    const launched = launch.mock.calls.length;
+    end(1, { failure: "agent" });
+    expect(launch).toHaveBeenCalledTimes(launched);
+    expect(task("2")?.state).not.toBe("queued");
+  });
+
+  it.each(["lead", "grok"])("keeps a finished change of a part when its task is cancelled (decider %s)", async (decider) => {
+    routing = team({ providers: ["claude-cli"], decider });
+    await hire();
+    await pass({ check: "npm run known" });
+    end(1, { place: "C:/runs/a" });
+    router.cancel("1");
+    expect(task("2")).toMatchObject({ state: "done", decision: "wait", place: "C:/runs/a" });
+  });
+
+  it("ignores a stopped judge that answers after its change was sent back", async () => {
+    const stops: string[] = [];
+    launch.mockImplementation((job) => () => stops.push(job.id));
+    routing = team({ providers: ["claude-cli"], decider: "grok" });
+    await hire();
+    await pass({ check: "npm run known" });
+    end(1, { place: "C:/runs/a" });
+    expect(launch.mock.calls[2]?.[0]).toMatchObject({ judges: true, client: "grok" });
+    router.cancel("1");
+    await decide("redo", "again", "2");
+    end(2, { failure: "agent" });
+    stops.length = 0;
+    router.cancel("2");
+    expect(stops).toEqual(["2"]);
+  });
+
+  it("keeps the next judge busy when a stopped one answers late", async () => {
+    routing = team({ providers: ["claude-cli"], decider: "grok" }, { providers: ["codex", "grok"] });
+    await hire();
+    await pass({ check: "npm run known" });
+    end(1, { place: "C:/runs/a" });
+    router.cancel("1");
+    await decide("redo", "again", "2");
+    end(3, { place: "C:/runs/a" });
+    expect(launch.mock.calls[4]?.[0]).toMatchObject({ judges: true, client: "grok" });
+    end(2, { failure: "agent" });
+    await send({ kind: "team", to: "grok" });
+    expect(launch).toHaveBeenCalledTimes(5);
+    expect(task("3")?.state).toBe("queued");
+  });
+
+  it("moves a failed part to a free agent at once, or ends it", async () => {
+    const queued: boolean[] = [];
+    router = open(undefined, () => queued.push(router?.snapshot().some(({ parentId, state }) => parentId !== null && state === "queued")));
+    await hire();
+    await pass();
+    end(1, { failure: "limit" });
+    expect(task("2")).toMatchObject({ state: "working", toSource: "claude-cli" });
+    end(2);
+    await pass();
+    await pass();
+    end(3, { failure: "limit" });
+    expect(task("3")).toMatchObject({ state: "failed", failure: "limit", result: expect.stringContaining("No agent is free") });
+    expect(queued).not.toContain(true);
+  });
+
+  it("leaves the decision about a part to the lead of the root task", async () => {
+    await hire();
+    await pass({ check: "npm run known" });
+    end(1, { place: "C:/runs/a" });
+    expect((await router.call(manager(), "wait_for_result", { id: "2" })).text).toContain("You cannot accept or reject it");
+    expect((await decide("accept", "", "2")).error).toBe(false);
+    expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "accept", undefined);
+  });
+
+  it("shows the lead the changes of the parts and lets only its sender decide", async () => {
+    await hire();
+    await pass({ check: "npm run known" });
+    end(1, { place: "C:/runs/a" });
+    expect((await router.call(manager(), "decide_change", { id: "2", verdict: "accept" })).error).toBe(true);
+    expect((await router.call({ ...lead, id: "claude-desktop:2" }, "decide_change", { id: "2", verdict: "accept" })).error).toBe(true);
+    end(0);
+    expect(await read()).toContain("- task 2 · grok · done · change waits for a decision");
+    expect(await read("2")).toContain("call decide_change with id 2");
+  });
+
+  it("sends a part back only to a free agent, else keeps the change waiting", async () => {
+    routing = team({ providers: ["grok"] });
+    await hire();
+    await pass({ check: "npm run known" });
+    end(1, { place: "C:/runs/a" });
+    end(0);
+    await send({ to: "grok" });
+    expect((await decide("redo", "again", "2")).text).toContain("No agent is free");
+    expect(task("2")).toMatchObject({ state: "done", decision: "wait", rounds: 0 });
+    end(2);
+    expect((await decide("redo", "again", "2")).error).toBe(false);
+    expect(task("2")).toMatchObject({ state: "working", rounds: 1 });
+    router.drop(lead.id);
+    expect(task("2")?.state).toBe("failed");
+  });
+
+  it("asks a pool's deciding agent only when it can start at once", async () => {
+    routing = team({ providers: ["claude-cli", "grok"], decider: "grok" });
+    await hire();
+    await send({ to: "grok" });
+    await pass({ check: "npm run known" });
+    end(2, { place: "C:/runs/a" });
+    expect(launch).toHaveBeenCalledTimes(3);
+    expect(task("3")).toMatchObject({ state: "done", decision: "wait" });
+  });
+
+  it("marks open parts like any task after a restart", async () => {
+    await hire();
+    await pass();
+    router = open(JSON.parse(JSON.stringify(router.saved())));
+    expect(router.snapshot().map(({ state, failure }) => [state, failure])).toEqual([["failed", "restart"], ["failed", "restart"]]);
+  });
+});
+
+describe("the root of a family", () => {
+  it("is not dropped while its parts are open or wait for a decision", () => {
+    const base = { fromSource: "claude-desktop", toSource: "codex", state: "done", returned: true };
+    const others = Array.from({ length: 40 }, (_, at) => ({ ...base, id: String(at + 10) }));
+    const kept = (child: object) => trimmed(parseTasks([{ ...base, id: "1" }, { ...base, id: "2", parentId: "1", rootId: "1", ...child }, ...others]), now);
+    const ids = (tasks: readonly RouterTask[]) => tasks.map(({ id }) => id);
+    expect(ids(kept({ state: "working" }))).toContain("1");
+    expect(ids(kept({ decision: "wait" }))).toContain("1");
+    expect(ids(kept({}))).not.toContain("1");
+  });
+});
+
+describe("a manager's say about its parts", () => {
+  const team = (code: object = {}, hire: object = {}): Routing =>
+    parseRouting({
+      active: "f",
+      flows: [{
+        id: "f",
+        main: "claude-desktop",
+        pools: [
+          { name: "team", providers: ["codex"], ask: false, background: true, delegate: true, ...hire },
+          { name: "code", providers: ["grok", "claude-cli"], pick: "order", ask: false, background: true, ...code },
+        ],
+      }],
+    });
+  const manager = (id = "1"): Session => ({ ...lead, id: `background:${id}`, source: "codex" });
+  const hire = () => send({ kind: "team", delegate: true });
+  const pass = (extra: object = {}) => router.call(manager(), "send_task", { kind: "code", task: "Part", ...extra });
+  const say = (verdict: string, notes = "", id = "2", from = manager()) => router.call(from, "decide_change", { id, verdict, notes });
+  const hear = async (id = "2") => (await router.call(manager(), "wait_for_result", { id })).text;
+  const part = async () => {
+    await hire();
+    await pass({ check: "npm test" });
+    end(1, { place: "C:/runs/a" });
+  };
+
+  beforeEach(() => {
+    routing = team();
+  });
+
+  it("can send a change back, at most twice, and nothing else", async () => {
+    await part();
+    const heard = await hear();
+    expect(heard).toContain("verdict redo and notes, or leave it to the lead");
+    const refused = { text: expect.stringContaining("The lead decides"), error: true };
+    expect(await Promise.all([say("accept"), say("reject")])).toEqual([refused, refused]);
+    expect((await say("redo")).text).toContain("Give notes");
+    expect((await say("redo", "again")).error).toBe(false);
+    expect(launch.mock.calls[2]?.[0]).toMatchObject({ notes: "again" });
+    end(2, { place: "C:/runs/a" });
+    await say("redo", "once more");
+    end(3, { place: "C:/runs/a" });
+    expect((await say("redo", "third")).text).toContain("sent back 2 times. Leave it to the lead.");
+    expect(settle).not.toHaveBeenCalled();
+    expect((await router.call(manager(), "finish_task", { report: "x" })).error).toBe(true);
+    expect((await router.call(manager(), "rate_task", { id: "2" })).error).toBe(true);
+    expect((await router.call(manager(), "wait_for_task", {})).error).toBe(true);
+  });
+
+  it("speaks only of its own parts, only while it runs, and never for the user", async () => {
+    await part();
+    await hire();
+    expect((await say("redo", "x", "2", manager("3"))).error).toBe(true);
+    routing = team({ decider: "user" });
+    expect((await say("redo", "x")).text).toContain("The user decides");
+    routing = team();
+    end(0);
+    expect((await say("redo", "x")).error).toBe(true);
+    expect(launch).toHaveBeenCalledTimes(3);
+  });
+
+  it("is summed up for the lead, one line a part, with what the manager did not read", async () => {
+    await part();
+    await hear();
+    await pass();
+    end(2, { report: "found it" });
+    await pass();
+    end(0);
+    const text = await read();
+    expect(text).toContain("- task 2 · grok · done · change waits for a decision\n");
+    expect(text).toContain("- task 3 · grok · done · report not read by the manager");
+    expect(text).toContain("- task 4 · grok · failed (closed) · report not read by the manager");
+    expect(text).not.toContain("found it");
+    expect(await read("3")).toContain("found it");
+    expect(await read()).toContain("- task 3 · grok · done · report not read by the manager");
+  });
+
+  it("does not count as read what reaches a manager that has ended", async () => {
+    await hire();
+    await pass();
+    const waiting = hear();
+    end(0);
+    await waiting;
+    expect(await read()).toContain("- task 2 · grok · failed (closed) · report not read by the manager");
+  });
+
+  it("keeps the parts of an unread root for its summary", () => {
+    const base = { fromSource: "claude-desktop", toSource: "codex", state: "done", returned: true };
+    const others = Array.from({ length: 40 }, (_, at) => ({ ...base, id: String(at + 10) }));
+    const saved = [{ ...base, id: "1", returned: false, endedAt: now }, { ...base, id: "2", parentId: "1", rootId: "1" }, ...others];
+    expect(trimmed(parseTasks(saved), now).map(({ id }) => id)).toContain("2");
+  });
+
+  it("is given only to agents that can pass work on", async () => {
+    runners = {};
+    expect(await hire()).toEqual({ text: expect.stringContaining("built-in command"), error: true });
+    expect(launch).not.toHaveBeenCalled();
+    routing = team({}, { providers: ["codex", "grok", "claude-cli"], pick: "order" });
+    await hire();
+    expect(clients()).toEqual(["claude"]);
+    end(0, { failure: "agent" });
+    expect(clients()).toEqual(["claude"]);
+    runners = { grok: OWN };
+    await hire();
+    expect(clients()).toEqual(["claude", "grok"]);
+    end(1, { failure: "agent" });
+    expect(clients()).toEqual(["claude", "grok", "claude"]);
+    await send({ kind: "team", to: "codex" });
+    expect(clients().at(-1)).toBe("codex");
+  });
+});
+
+describe("a part of a manager, after the settings or its folder change", () => {
+  const team = (code: object = {}, hire: object = {}, rest: object = {}): Routing => {
+    const pools = [
+      { name: "team", providers: ["codex"], ask: false, background: true, delegate: true, ...hire },
+      { name: "code", providers: ["grok"], ask: true, background: true, ...code },
+    ];
+    return parseRouting({ active: "f", flows: [{ id: "f", main: "claude-desktop", pools }, { id: "g", main: "claude-desktop", pools }], ...rest });
+  };
+  const WORK = "C:/runs/manager";
+  const manager = { ...lead, id: "background:1", source: "codex", workdir: WORK } as const;
+  const hire = () => send({ kind: "team", delegate: true });
+  const pass = (extra: object = {}) => router.call(manager, "send_task", { kind: "code", task: "Review", ...extra });
+
+  beforeEach(() => {
+    routing = team({ ask: false });
+  });
+
+  it("reads the manager's folder, unless it has a check or output", async () => {
+    await hire();
+    await pass();
+    expect(launch.mock.calls[1]?.[0].cwd).toBe(WORK);
+    expect(router.snapshot()[1]).toMatchObject({ cwd: FOLDER, workdir: WORK });
+    end(1);
+    await pass({ folder: `${FOLDER}/api` });
+    expect(launch.mock.calls[2]?.[0].cwd).toBe(`${WORK}/api`);
+    end(2);
+    await pass({ check: "npm run known" });
+    expect(launch.mock.calls[3]?.[0].cwd).toBe(FOLDER);
+    end(3);
+    await pass({ output: "var/out" });
+    expect(launch.mock.calls[4]?.[0].cwd).toBe(FOLDER);
+  });
+
+  it("fails clearly when that folder is gone, at the start and on takeover", async () => {
+    routing = team({ ask: false, providers: ["grok", "claude-cli"], pick: "order" });
+    await hire();
+    await pass();
+    realPath.mockImplementation((path) => (path === WORK ? null : path));
+    end(1, { failure: "agent" });
+    expect(router.snapshot()[1]).toMatchObject({ state: "failed", failure: "setup", result: expect.stringContaining("folder") });
+    expect((await pass()).text).toContain("folder");
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["the agent is paused", () => team({}, {}, { paused: ["grok"] })],
+    ["the agent left the pool", () => team({ providers: ["claude-cli"] })],
+    ["the pool is gone", () => team({ name: "other" })],
+    ["the flow was switched", () => team({}, {}, { active: "g" })],
+    ["delegation was turned off", () => team({}, { delegate: false })],
+  ])("does not start after an approval when %s", async (_name, change) => {
+    routing = team();
+    await hire();
+    confirm.mockImplementationOnce(() => {
+      routing = change();
+      return Promise.resolve("allow");
+    });
+    expect((await pass({ to: "grok" })).error).toBe(true);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(router.snapshot()).toMatchObject([{ children: 0 }]);
+  });
+
+  it("does not take the lead's task into a flow switched during the approval", async () => {
+    routing = team();
+    confirm.mockImplementationOnce(() => {
+      routing = team({}, {}, { active: "g" });
+      return Promise.resolve("allow");
+    });
+    expect((await send()).text).toContain("flow changed");
+    expect(launch).not.toHaveBeenCalled();
   });
 });

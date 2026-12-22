@@ -33,7 +33,7 @@ function place(providers: readonly Source[], source: Source, before: Source | nu
 }
 
 function emptyPool(name: string): Pool {
-  return { id: crypto.randomUUID(), name, providers: [], pick: "smart", ask: true, background: true, shared: false, decider: "lead", models: {} };
+  return { id: crypto.randomUUID(), name, providers: [], pick: "smart", ask: true, background: true, shared: false, delegate: false, decider: "lead", models: {} };
 }
 
 function deciderName(decider: Decider, text: Messages): string {
@@ -237,6 +237,15 @@ export function Pools({ flow, state, text, onChange, onConnect }: Props) {
               <input type="checkbox" checked={pool.shared} onChange={(event) => change(pool, { shared: event.target.checked })} />
               {text.shared}
             </label>
+            {pool.background && (
+              <>
+                <label className="inline">
+                  <input type="checkbox" checked={pool.delegate} onChange={(event) => change(pool, { delegate: event.target.checked })} />
+                  {text.delegate}
+                </label>
+                <p className="hint">{text.delegateHint}</p>
+              </>
+            )}
             {pool.background && (
               <label className="inline" title={text.deciderHint}>
                 {text.decider}

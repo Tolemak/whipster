@@ -192,8 +192,28 @@
 
 .tasks li {
   display: grid;
-  grid-template-columns: 8rem 1fr;
+  grid-template-columns: 8rem minmax(0, 1fr);
   gap: 0 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.tasks .parts {
+  grid-column: 1 / -1;
+  padding-left: 1.5rem;
+}
+
+@media (max-width: 480px) {
+  .tasks li {
+    grid-template-columns: 5.5rem minmax(0, 1fr);
+  }
+
+  .tasks .parts {
+    padding-left: 0.75rem;
+  }
+
+  .tasks .decide input {
+    flex-basis: 100%;
+  }
 }
 
 .tasks small {
@@ -203,11 +223,11 @@
   white-space: nowrap;
 }
 
-.tasks .working b {
+.tasks .working > b {
   color: #ffb13d;
 }
 
-.tasks .done b {
+.tasks .done > b {
   color: #3fcf7f;
 }
 
@@ -223,7 +243,7 @@
   white-space: pre-wrap;
 }
 
-.tasks .failed b {
+.tasks .failed > b {
   color: #e0525c;
 }
 

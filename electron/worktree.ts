@@ -1,6 +1,6 @@
-import { readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
-import { isInside, mainRepoOf } from "../src/core/policy.ts";
+import { readFileSync, realpathSync, statSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { canonical, isInside, mainRepoOf } from "../src/core/policy.ts";
 
 export function belongsToFolder(cwd: string, folder: string): boolean {
   if (isInside(cwd, folder)) {
@@ -31,5 +31,33 @@ export function repoOfWorktree(folder: string): string | null {
     return isInside(known, own) && isInside(own, known) ? repo : null;
   } catch {
     return null;
+  }
+}
+
+function checkoutOf(folder: string): { readonly root: string; readonly repo: string } | null {
+  const found = statSync(join(folder, ".git"), { throwIfNoEntry: false });
+  if (found === undefined) {
+    return dirname(folder) === folder ? null : checkoutOf(dirname(folder));
+  }
+  const repo = found.isDirectory() ? folder : repoOfWorktree(folder);
+  return repo === null ? null : { root: folder, repo: canonical(realpathSync.native(repo)) };
+}
+
+export function copyOf(folder: string, reported: string, place = ""): string {
+  try {
+    const own = realpathSync.native(folder);
+    const real = realpathSync.native(reported);
+    if (place !== "" && !isInside(real, realpathSync.native(place))) {
+      return "";
+    }
+    const task = checkoutOf(own);
+    const caller = checkoutOf(real);
+    if (task === null || caller === null || task.repo !== caller.repo || canonical(task.root) === canonical(caller.root)) {
+      return "";
+    }
+    const copy = join(caller.root, relative(task.root, own));
+    return isInside(real, copy) ? copy : "";
+  } catch {
+    return "";
   }
 }
