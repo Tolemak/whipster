@@ -82,6 +82,19 @@ describe("approvals", () => {
     expect(current === undefined ? null : await supervisor.confirm(current, { toolName: "send_task", detail: "x", remembers: false }, 60_000)).toBe("deny");
   });
 
+  it("asks for a background agent without listing it as a session", async () => {
+    const guest = {
+      id: "background:1", source: "codex", cwd: "C:/work", state: "working", tasks: [], whips: 0, armed: false, lastSeen: now, transcript: "", quietMinutes: 0,
+    } as const;
+    const answer = supervisor.confirm(guest, { toolName: "send_task", detail: "x", remembers: false }, 60_000);
+    expect(supervisor.snapshot().sessions).toEqual([]);
+    const [approval] = supervisor.snapshot().approvals;
+    expect(approval).toMatchObject({ sessionId: "background:1" });
+    supervisor.decide(approval?.id ?? "", "allow");
+    expect(await answer).toBe("allow");
+    expect(supervisor.snapshot().sessions).toEqual([]);
+  });
+
   it("ignores a decision for an unknown request", () => {
     expect(() => supervisor.decide("nope", "allow")).not.toThrow();
   });

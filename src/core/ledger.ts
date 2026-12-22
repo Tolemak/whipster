@@ -87,8 +87,9 @@ export function shorten(text: string, limit = RESULT_LIMIT): string {
 }
 
 export function trimmed(tasks: readonly RouterTask[], now: number): readonly RouterTask[] {
-  const isWanted = ({ returned, decision, endedAt }: RouterTask) =>
-    decision === "wait" || (!returned && (endedAt ?? now) > now - UNREAD_FOR_MS);
+  const roots = new Set(tasks.filter((task) => isOpen(task) || task.decision === "wait").map(({ rootId }) => rootId));
+  const isWanted = ({ id, returned, decision, endedAt }: RouterTask) =>
+    roots.has(id) || decision === "wait" || (!returned && (endedAt ?? now) > now - UNREAD_FOR_MS);
   const latest = new Set(tasks.filter((task) => !isOpen(task) && !isWanted(task)).slice(-MAX_KEPT));
   return tasks.filter((task) => isOpen(task) || isWanted(task) || latest.has(task));
 }

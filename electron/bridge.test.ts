@@ -303,7 +303,7 @@ describe("router over MCP", () => {
     const said = async (client: string, tool: string, extra: Record<string, string> = {}) =>
       JSON.stringify(await speak(client, [call(tool, { kind: "team", task: "x" })], { ...env, ...extra }));
     expect(await said("codex", "list_agents")).toContain("You are codex, a worker");
-    expect(await said("codex", "send_task")).toContain("Do it yourself");
+    expect(await said("codex", "finish_task")).toContain("Do it yourself");
     expect(supervisor.snapshot().sessions).toEqual([]);
     expect(await said("grok", "list_agents")).toContain("no longer valid");
     expect(await said("codex", "list_agents", { WHIPSTER_DELEGATE: "" })).toContain("Do it yourself");

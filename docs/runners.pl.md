@@ -33,7 +33,7 @@ Podaj zarówno `read`, jak i `edit`. Pierwszy element to program, kolejne to jeg
 
 ## Przekazywanie pracy dalej
 
-Przy zadaniu, które może przekazywać pracę dalej, Whipster ustawia w środowisku Twojej komendy `WHIPSTER_DELEGATE=1` i `WHIPSTER_RUN_TOKEN`. Komenda musi przekazać obie zmienne mostkowi MCP agenta i niczemu więcej: ani komendzie sprawdzającej, ani logom, plikom, raportom czy argumentom poleceń. Token działa tylko w tym uruchomieniu. Bez obu zmiennych mostek odrzuca każde wywołanie. Na razie taki agent może tylko wyświetlić listę agentów i czekać na wyniki.
+Przy zadaniu, które może przekazywać pracę dalej, Whipster ustawia w środowisku Twojej komendy `WHIPSTER_DELEGATE=1` i `WHIPSTER_RUN_TOKEN`. Komenda musi przekazać obie zmienne mostkowi MCP agenta i niczemu więcej: ani komendzie sprawdzającej, ani logom, plikom, raportom czy argumentom poleceń. Token działa tylko w tym uruchomieniu. Bez obu zmiennych mostek odrzuca każde wywołanie. Taki agent może wyświetlić listę agentów, przekazać dalej części zadania i czekać na ich raporty; ograniczenia opisuje [Router i ustawienia](router.pl.md#przekazywanie-pracy-dalej).
 
 ## Co wypisać
 

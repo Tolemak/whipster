@@ -32,6 +32,17 @@ The subagent check uses the `PreToolUse` hook of Claude Code, Codex and Grok. Op
 
 Checked with real tools: Claude Code passing a task to Codex in the background, with approval, a separate worktree, the check and the report. Handing a task to an open session was checked with a real Claude Code and a simulated Codex. Grok, OpenCode and Claude Code as background workers have not been tried yet.
 
+## Passing work on
+
+A background agent can be allowed to pass parts of its task to other background agents. It is off by default. Two things are needed: the pool has `"delegate": true` in the config file, and the lead asks for it with `delegate: true` in `send_task`. The approval, when there is one, says so.
+
+- Such an agent sends parts only to background pools of the same flow, inside the folder of its own task. Its parts cannot pass work on again.
+- You are asked as for the lead when the pool asks or a check command is new. A plain check command is asked about too.
+- One task can start at most 16 parts in total, with at most 8 open at once. The Normal and Turbo limits still count. In Normal the agent that passes work on is busy, so a part goes to someone else.
+- A part never waits in a queue. When nobody is free, it is refused and the agent does the work itself or tries later. The same holds when a part moves to another agent or is sent back.
+- When the task ends in any way, its unfinished parts are stopped. Finished changes stay and wait for a decision.
+- The agent never accepts or rejects a change of its part. The lead of the task does, or you in the Router tab.
+
 ## One config file
 
 Everything you set in the app is in `~/.whipster/config.json`. Open it from the **Settings** tab. Saved changes work at once, and editors that know JSON Schema suggest the names.

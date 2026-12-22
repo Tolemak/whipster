@@ -32,6 +32,17 @@ Kontrola podagentów korzysta z hooka `PreToolUse` w Claude Code, Codeksie i Gro
 
 Sprawdzone z prawdziwymi narzędziami: Claude Code przekazał zadanie Codexowi w tle, ze zgodą, osobnym worktree, sprawdzeniem i raportem. Przekazanie do otwartej sesji sprawdzono z prawdziwym Claude Code i symulowanym Codexem. Grok, OpenCode i Claude Code jako wykonawcy w tle nie były jeszcze próbowane.
 
+## Przekazywanie pracy dalej
+
+Agentowi w tle można pozwolić przekazywać części zadania innym agentom w tle. Domyślnie jest to wyłączone. Potrzebne są dwie rzeczy: pula ma `"delegate": true` w pliku konfiguracyjnym, a lead prosi o to przez `delegate: true` w `send_task`. Jeśli pojawia się prośba o zgodę, mówi o tym.
+
+- Taki agent wysyła części tylko do pul w tle z tego samego układu, w folderze swojego zadania. Jego części nie mogą przekazywać pracy dalej.
+- Dostajesz pytanie tak jak przy leadzie, gdy pula pyta albo komenda sprawdzająca jest nowa. O zwykłą komendę sprawdzającą też.
+- Jedno zadanie może uruchomić łącznie najwyżej 16 części, a naraz otwartych może być najwyżej 8. Limity trybów Normal i Turbo nadal obowiązują. W trybie Normal agent, który przekazuje pracę, jest zajęty, więc część trafia do kogoś innego.
+- Część nigdy nie czeka w kolejce. Gdy nikt nie jest wolny, dostaje odmowę i agent robi to sam albo próbuje później. Tak samo, gdy część przechodzi do innego agenta albo wraca do poprawki.
+- Gdy zadanie kończy się w dowolny sposób, jego niedokończone części są zatrzymywane. Gotowe zmiany zostają i czekają na decyzję.
+- Agent nigdy nie przyjmuje ani nie odrzuca zmiany swojej części. Robi to lead zadania albo Ty w zakładce Router.
+
 ## Jeden plik ustawień
 
 Wszystko, co ustawiasz w apce, jest w `~/.whipster/config.json`. Otworzysz go z zakładki **Ustawienia**. Zapisane zmiany działają od razu, a edytory znające JSON Schema podpowiadają nazwy.
