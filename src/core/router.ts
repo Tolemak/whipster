@@ -272,7 +272,7 @@ export class Router {
       if (task?.state === "queued") {
         const able = this.heirs(task);
         const same = task.notes === "" ? [] : able.filter((source) => source === task.toSource);
-        const free = [...same, ...this.spread(task, able)].find((source) => !this.isBusy(clientOf(source), task.cwd, task.output));
+        const free = [...same, ...able].find((source) => !this.isBusy(clientOf(source), task.cwd, task.output));
         if (able.length === 0) {
           this.close(task, "nobody", NOBODY);
         } else if (free !== undefined && !this.isFull()) {
@@ -330,7 +330,7 @@ export class Router {
     const rows = routesOf(flow)
       .filter(({ shared }) => isMain || shared)
       .map((pool) => {
-        const order = ranked(pool, limits, this.trust(pool)).filter((source) => source !== session.source);
+        const order = this.spread(pool, ranked(pool, limits, this.trust(pool))).filter((source) => source !== session.source);
         const name = isNamed(pool, DEFAULT_POOL) ? `${pool.name} (default route: any work, and every kind no other pool fits)` : pool.name;
         return `- ${name}: ${order.map((source) => describe(source, pool)).join("; ") || "nobody"}`;
       });
@@ -349,7 +349,15 @@ export class Router {
   }
 
   private recipients(pool: Pool, from: Source): readonly Source[] {
-    return recipients(pool, from, this.options.routing(), this.options.limits(), this.trust(pool));
+    return this.spread(pool, recipients(pool, from, this.options.routing(), this.options.limits(), this.trust(pool)));
+  }
+
+  private spread(pool: Pool, order: readonly Source[]): readonly Source[] {
+    if (!this.isTurbo() || !pool.background || pool.pick !== "smart") {
+      return order;
+    }
+    const load = (source: Source) => this.atWork().filter((task) => this.workerOf(task) === clientOf(source)).length;
+    return order.toSorted((a, b) => load(a) - load(b));
   }
 
   private readiness(session: Session, source: Source, pool: Pool): string {
@@ -780,14 +788,6 @@ export class Router {
   private isBusy(client: Client, cwd: string, output = ""): boolean {
     const here = this.atWork().filter((task) => this.workerOf(task) === client && related(task.cwd, cwd));
     return this.isTurbo() ? output !== "" && here.some((task) => task.output !== "") : here.length > 0;
-  }
-
-  private spread(task: RouterTask, able: readonly Source[]): readonly Source[] {
-    if (!this.isTurbo() || this.poolOf(task)?.pick !== "smart") {
-      return able;
-    }
-    const load = (source: Source) => this.atWork().filter((task) => this.workerOf(task) === clientOf(source)).length;
-    return able.toSorted((a, b) => load(a) - load(b));
   }
 
   private mayStart(session: Session, flow: Flow, pool: Pool): RouterTask | undefined {

@@ -693,6 +693,18 @@ describe("background work", () => {
       expect(working()).toHaveLength(4);
     });
 
+    it("names the least busy agent first in the list and in the question, and starts that one", async () => {
+      routing = using({ background: true, ask: true, providers: ["codex", "grok"] });
+      const firstTaker = async () => /- tests.*?: (\w+)/u.exec((await router.call(lead, "list_agents", {})).text)?.[1];
+      const before = await firstTaker();
+      await send(lead, { folder: `${FOLDER}/project-1` });
+      expect(working()[0]?.toSource).toBe(before);
+      const after = await firstTaker();
+      expect(after).not.toBe(before);
+      await send(lead);
+      expect(working()[1]?.toSource).toBe(after);
+    });
+
     it("keeps the user's own order of agents in Turbo", async () => {
       routing = using({ background: true, pick: "order", providers: ["codex", "grok"] });
       await sendMany(3);
