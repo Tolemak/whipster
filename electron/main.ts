@@ -94,6 +94,7 @@ const saveTasks = keeper(tasksFile, () => router.saved());
 const judges = new Map<string, { client: Client; startedAt: number }>();
 const router: Router = new Router({
   routing: () => config.routing,
+  turbo: () => config.settings.turbo,
   roles: () => config.roles(),
   limits,
   sessions: () => supervisor.snapshot().sessions,
@@ -396,6 +397,7 @@ function registerIpc(): void {
   ipcMain.handle("save-settings", (_event, value: unknown) => {
     config.saveSettings(value);
     applyLoginStart();
+    router.dispatch();
     broadcast();
   });
   ipcMain.handle("set-connected", async (_event, client: Client, wanted: boolean) => {
@@ -447,7 +449,10 @@ async function start(): Promise<void> {
     cat = new CatWindow(preload, join(root, "dist", "cat.html"));
   }
   broadcast();
-  config.watch(broadcast);
+  config.watch(() => {
+    router.dispatch();
+    broadcast();
+  });
   setInterval(() => {
     forgetClosed({ supervisor, windows, router });
     supervisor.refresh(activityAt);

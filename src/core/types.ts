@@ -88,6 +88,7 @@ export interface Settings {
   readonly checks: readonly string[];
   readonly whipMode: "auto" | "manual";
   readonly maxWhips: number;
+  readonly turbo: boolean;
   readonly walking: boolean;
   readonly desktop: boolean;
   readonly sound: boolean;

@@ -26,9 +26,11 @@ const PATCH_LIMIT = 60_000;
 const TAIL = 3000;
 const LISTED = 40;
 const ROUNDS = 2;
+const CHECKS_AT_ONCE = 2;
 const GIT_LIMIT_MS = 60_000;
 const KILL_GRACE_MS = 1000;
 const REMOVAL = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 } as const;
+const checks = { running: 0, waiting: new Set<() => void>() };
 const applying = new Map<string, Promise<string>>();
 const IS_WINDOWS = process.platform === "win32";
 const LIMIT_WORDS = /rate[ _-]?limit|usage limit|hit your limit|quota exceeded|too many requests/iu;
@@ -125,6 +127,28 @@ function execute(
     child.stdin.on("error", () => {});
     child.stdin.end(input);
   });
+}
+
+async function inTurn(signal: AbortSignal, check: () => Promise<Outcome>): Promise<Outcome> {
+  if (checks.running >= CHECKS_AT_ONCE && !signal.aborted) {
+    await new Promise<void>((resolve) => {
+      const wake = () => {
+        checks.waiting.delete(wake);
+        signal.removeEventListener("abort", wake);
+        resolve();
+      };
+      checks.waiting.add(wake);
+      signal.addEventListener("abort", wake, { once: true });
+    });
+    return inTurn(signal, check);
+  }
+  checks.running += 1;
+  try {
+    return await check();
+  } finally {
+    checks.running -= 1;
+    checks.waiting.values().next().value?.();
+  }
 }
 
 function reportOf({ stdout, stderr }: Outcome): string {
@@ -580,7 +604,7 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
     if (result.failure !== null) {
       return result;
     }
-    const check = await execute(job.check, cwd, "", signal, temp);
+    const check = await inTurn(signal, () => execute(job.check, cwd, "", signal, temp));
     const tail = `${check.stdout}\n${check.stderr}`.trim().slice(-TAIL);
     if (!check.ok && !signal.aborted && round < ROUNDS) {
       return attempt(round + 1, retryOf(job, tail));

@@ -20,6 +20,7 @@ Planned as 0.1.0, the first release.
 ### Router
 
 - Pools of work with your agents in them. The router picks an agent by the limit it has left and its past results, or in your order. When an agent fails or runs out of its limit, the next one takes over.
+- A Turbo switch: up to 12 background agents at once instead of 4.
 - Tasks run in the background or in an open session. Agents pass them on over MCP.
 - A task that changes files runs in a separate Git worktree and must pass your check command. Nothing is committed for you.
 - A finished change can be accepted, sent back with notes or rejected, by the lead, another agent or you.

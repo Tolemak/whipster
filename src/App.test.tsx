@@ -204,6 +204,17 @@ describe("App", () => {
     expect(api.setConnected).toHaveBeenCalledWith("codex", true);
   });
 
+  it("turns Turbo on and off on the main page", () => {
+    const toggle = () => container.querySelector<HTMLInputElement>('input[role="switch"]')!;
+    expect(toggle().checked).toBe(false);
+    act(() => toggle().click());
+    expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ turbo: true, folders: ["C:/work"] }));
+    act(() => push({ ...STATE, settings: { ...STATE.settings, turbo: true } }));
+    expect(toggle().checked).toBe(true);
+    act(() => toggle().click());
+    expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ turbo: false }));
+  });
+
   it("saves settings", () => {
     openTab("Ustawienia");
     const boxes = container.querySelectorAll<HTMLInputElement>(".settings input");
