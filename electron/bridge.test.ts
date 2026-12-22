@@ -319,6 +319,8 @@ describe("router over MCP", () => {
   it("lets a part read where its manager works, only within the same project", async ({ onTestFinished }) => {
     const tree = makeHome("manager");
     onTestFinished(() => removeHome(tree));
+    const other = makeHome("other");
+    onTestFinished(() => removeHome(other));
     const project = join(home, "shop", "api");
     const link = (folder: string, name: string) => {
       const entry = join(home, "shop", ".git", "worktrees", name);
@@ -328,6 +330,7 @@ describe("router over MCP", () => {
       writeFileSync(join(entry, "gitdir"), `${join(folder, ".git")}\n`);
     };
     link(tree, "fix");
+    link(other, "other");
     mkdirSync(join(project, "deep"), { recursive: true });
     const forged = join(home, "forged");
     mkdirSync(join(forged, "api"), { recursive: true });
@@ -355,6 +358,9 @@ describe("router over MCP", () => {
     expect(await readsFrom(tree)).toBe(real(project));
     expect(await readsFrom(join(forged, "api"))).toBe(real(project));
     expect(await readsFrom(join(home, "shop"))).toBe(real(project));
+    launch.mock.calls[0]?.[2](tree);
+    expect(await readsFrom(join(tree, "api"))).toBe(real(join(tree, "api")));
+    expect(await readsFrom(join(other, "api"))).toBe(real(project));
   });
 
   it("still sends work to another project under the opening folder after Claude moves into an external worktree", async ({ onTestFinished }) => {

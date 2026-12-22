@@ -42,7 +42,7 @@ Agentowi w tle można pozwolić przekazywać części zadania innym agentom w tl
 - Część bez `check` i `output` czyta folder, w którym pracuje agent, razem z jego niezacommitowanymi zmianami. Część z `check` albo `output` startuje od samego projektu (z `check` od ostatniego commita), więc ich nie widzi, a przyjęta zmiana trafia do folderu projektu.
 - Część nigdy nie czeka w kolejce. Gdy nikt nie jest wolny, dostaje odmowę i agent robi to sam albo próbuje później. Tak samo, gdy część przechodzi do innego agenta albo wraca do poprawki.
 - Gdy zadanie kończy się w dowolny sposób, jego niedokończone części są zatrzymywane. Gotowe zmiany zostają i czekają na decyzję.
-- Agent nigdy nie przyjmuje ani nie odrzuca zmiany swojej części. Dopóki działa, może ją tylko odesłać z uwagami, w ramach tych samych dwóch rund, albo zostawić. Decyduje lead zadania albo Ty w zakładce Router.
+- Agent nigdy nie przyjmuje ani nie odrzuca zmiany swojej części. Dopóki działa, może ją tylko odesłać z uwagami, w ramach tych samych dwóch rund, albo zostawić. Decyduje lead zadania, agent wybrany do decyzji w puli tej części albo Ty w zakładce Router.
 - Raport całego zadania kończy się jedną linią na każdą część i mówi, których raportów agent nie przeczytał. Zakładka Router pokazuje części pod zadaniem; zatrzymanie zadania zatrzymuje też je.
 - Włączasz to dla puli w tle przełącznikiem **Agenci mogą przekazywać pracę dalej**. Z wbudowanych komend potrafi to tylko Claude Code; inni agenci potrzebują [własnej komendy](runners.pl.md#przekazywanie-pracy-dalej).
 

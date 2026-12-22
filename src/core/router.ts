@@ -867,9 +867,12 @@ export class Router {
     this.replace(task);
     const job: Job = { id: task.id, client: clientOf(source), cwd: task.cwd, text: task.brief, check: "", place: task.place, notes: "", judges: true };
     const onJudged = ({ failure, stopReason, report: text, seal }: JobResult) => {
-      this.judges.delete(task.id);
       const current = this.find(task.id);
-      if (current === undefined || !isOpen(current) || current.rounds !== task.rounds) {
+      if (current !== undefined && current.rounds !== task.rounds) {
+        return;
+      }
+      this.judges.delete(task.id);
+      if (current === undefined || !isOpen(current)) {
         return;
       }
       this.running.delete(task.id);
@@ -977,6 +980,7 @@ export class Router {
       }
     }
     this.decided(task, "redo");
+    this.judges.delete(task.id);
     const again: RouterTask = { ...task, state: "queued", failure: null, decision: null, rounds: task.rounds + 1, notes, returned: false, startedAt: null, endedAt: null };
     if (free === undefined) {
       this.replace(again);

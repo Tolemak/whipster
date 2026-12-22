@@ -43,10 +43,13 @@ function checkoutOf(folder: string): { readonly root: string; readonly repo: str
   return repo === null ? null : { root: folder, repo: canonical(realpathSync.native(repo)) };
 }
 
-export function copyOf(folder: string, reported: string): string {
+export function copyOf(folder: string, reported: string, place = ""): string {
   try {
     const own = realpathSync.native(folder);
     const real = realpathSync.native(reported);
+    if (place !== "" && !isInside(real, realpathSync.native(place))) {
+      return "";
+    }
     const task = checkoutOf(own);
     const caller = checkoutOf(real);
     if (task === null || caller === null || task.repo !== caller.repo || canonical(task.root) === canonical(caller.root)) {

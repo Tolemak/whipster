@@ -81,7 +81,7 @@ async function route(client: Client, payload: unknown, bridge: Bridge, signal: A
     const task = bridge.router.taskOfRun(asString(raw.run), client);
     return task === null
       ? { text: "The access of this run is no longer valid. Do it yourself.", error: true }
-      : bridge.router.call({ ...runSession(task), workdir: copyOf(task.cwd, asString(raw.cwd)) }, asString(raw.tool), asObject(raw.args), signal);
+      : bridge.router.call({ ...runSession(task), workdir: copyOf(task.cwd, asString(raw.cwd), task.place) }, asString(raw.tool), asObject(raw.args), signal);
   }
   forgetClosed(bridge);
   const found = await sessionsOf(client, Number(raw.pid), asString(raw.cwd), bridge);

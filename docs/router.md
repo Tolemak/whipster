@@ -42,7 +42,7 @@ A background agent can be allowed to pass parts of its task to other background 
 - A part without `check` and `output` reads the folder the agent works in, with its uncommitted changes. A part with `check` or `output` starts from the project itself (with `check` from the last commit), so it does not see them, and an accepted change goes to the project folder.
 - A part never waits in a queue. When nobody is free, it is refused and the agent does the work itself or tries later. The same holds when a part moves to another agent or is sent back.
 - When the task ends in any way, its unfinished parts are stopped. Finished changes stay and wait for a decision.
-- The agent never accepts or rejects a change of its part. While it runs, it may only send it back with notes, within the same two rounds, or leave it. The lead of the task decides, or you in the Router tab.
+- The agent never accepts or rejects a change of its part. While it runs, it may only send it back with notes, within the same two rounds, or leave it. The lead of the task decides, or the agent chosen to decide in the pool of that part, or you in the Router tab.
 - The report of the whole task ends with one line for each part, and says which reports the agent did not read. The Router tab shows parts under their task; stopping the task stops them.
 - Turn it on for a background pool with **Agents may pass work on**. Built in, only Claude Code can pass work on; other agents need [their own command](runners.md#passing-work-on).
 

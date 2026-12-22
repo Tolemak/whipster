@@ -933,6 +933,21 @@ describe("a manager", () => {
     expect(stops).toEqual(["2"]);
   });
 
+  it("keeps the next judge busy when a stopped one answers late", async () => {
+    routing = team({ providers: ["claude-cli"], decider: "grok" }, { providers: ["codex", "grok"] });
+    await hire();
+    await pass({ check: "npm run known" });
+    end(1, { place: "C:/runs/a" });
+    router.cancel("1");
+    await decide("redo", "again", "2");
+    end(3, { place: "C:/runs/a" });
+    expect(launch.mock.calls[4]?.[0]).toMatchObject({ judges: true, client: "grok" });
+    end(2, { failure: "agent" });
+    await send({ kind: "team", to: "grok" });
+    expect(launch).toHaveBeenCalledTimes(5);
+    expect(task("3")?.state).toBe("queued");
+  });
+
   it("moves a failed part to a free agent at once, or ends it", async () => {
     const queued: boolean[] = [];
     router = open(undefined, () => queued.push(router?.snapshot().some(({ parentId, state }) => parentId !== null && state === "queued")));
