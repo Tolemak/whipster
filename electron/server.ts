@@ -10,7 +10,7 @@ import { keyOf, type Supervisor } from "../src/core/supervisor.ts";
 import { clientOf } from "../src/core/limits.ts";
 import { CLIENTS, type Client, type Session } from "../src/core/types.ts";
 import type { SessionWindows } from "./windows.ts";
-import { belongsToFolder } from "./worktree.ts";
+import { belongsToFolder, copyOf } from "./worktree.ts";
 
 const BODY_LIMIT = 4 * 1024 * 1024;
 export const ROUTER_PROGRAM = /whipster-mcp\.mjs"? [a-z]+$/u;
@@ -81,7 +81,7 @@ async function route(client: Client, payload: unknown, bridge: Bridge, signal: A
     const task = bridge.router.taskOfRun(asString(raw.run), client);
     return task === null
       ? { text: "The access of this run is no longer valid. Do it yourself.", error: true }
-      : bridge.router.call(runSession(task), asString(raw.tool), asObject(raw.args), signal);
+      : bridge.router.call({ ...runSession(task), workdir: copyOf(task.cwd, asString(raw.cwd)) }, asString(raw.tool), asObject(raw.args), signal);
   }
   forgetClosed(bridge);
   const found = await sessionsOf(client, Number(raw.pid), asString(raw.cwd), bridge);

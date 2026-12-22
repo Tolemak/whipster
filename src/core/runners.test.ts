@@ -48,6 +48,7 @@ describe("runners", () => {
     const text = briefOf({ ...job, token: "t" });
     expect(text).toContain("You lead this task");
     expect(text).toContain("wait_for_result");
+    expect(text).toContain("uncommitted");
     expect(briefOf(job)).not.toContain("You lead this task");
     expect(retryOf({ ...job, token: "t" }, "failed")).toContain("You lead this task");
   });

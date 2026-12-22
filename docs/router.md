@@ -39,6 +39,7 @@ A background agent can be allowed to pass parts of its task to other background 
 - Such an agent sends parts only to background pools of the same flow, inside the folder of its own task. Its parts cannot pass work on again.
 - You are asked as for the lead: when the pool asks, or a check command is new and not a plain one of a known build or test tool in a pool where an agent decides.
 - One task can start at most 16 parts in total, with at most 8 open at once. The Normal and Turbo limits still count. In Normal the agent that passes work on is busy, so a part goes to someone else.
+- A part without `check` and `output` reads the folder the agent works in, with its uncommitted changes. A part with `check` or `output` starts from the project itself (with `check` from the last commit), so it does not see them, and an accepted change goes to the project folder.
 - A part never waits in a queue. When nobody is free, it is refused and the agent does the work itself or tries later. The same holds when a part moves to another agent or is sent back.
 - When the task ends in any way, its unfinished parts are stopped. Finished changes stay and wait for a decision.
 - The agent never accepts or rejects a change of its part. While it runs, it may only send it back with notes, within the same two rounds, or leave it. The lead of the task decides, or you in the Router tab.

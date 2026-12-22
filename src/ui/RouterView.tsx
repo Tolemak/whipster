@@ -99,29 +99,32 @@ function Task({ task, text, lang, children }: { readonly task: RouterTask; reado
 
 function Tasks({ state, text, lang }: Props & { readonly lang: Lang }) {
   const [expanded, setExpanded] = useState(false);
-  const tasks = state.tasks.toReversed().filter((task, index) => expanded || index < SHOWN_TASKS || isWaiting(task));
-  const listed = new Set(tasks.map(({ id }) => id));
-  const roots = tasks.filter((task) => task.parentId === null || !listed.has(task.rootId));
-  const partsOf = (root: RouterTask) => tasks.filter((task) => task.parentId !== null && task.rootId === root.id).toReversed();
+  const tasks = state.tasks.toReversed();
+  const ids = new Set(tasks.map(({ id }) => id));
+  const isPart = (task: RouterTask) => task.parentId !== null && ids.has(task.rootId);
+  const isLive = (task: RouterTask) => isOpen(task) || isWaiting(task);
+  const families = tasks
+    .filter((task) => !isPart(task))
+    .map((root) => ({ root, parts: tasks.filter((task) => isPart(task) && task.rootId === root.id).toReversed() }))
+    .filter(({ root, parts }, index) => expanded || index < SHOWN_TASKS || [root, ...parts].some(isLive))
+    .map(({ root, parts }) => ({ root, parts: expanded ? parts : parts.filter(isLive) }));
+  const shown = families.reduce((count, { parts }) => count + 1 + parts.length, 0);
   return (
     <section className="card tasks">
       <h2>{text.routed}</h2>
       {state.tasks.length === 0 && <p>{text.noTasks}</p>}
       <ul>
-        {roots.map((root) => {
-          const parts = partsOf(root);
-          return (
-            <Task key={root.id} task={root} text={text} lang={lang}>
-              {parts.length > 0 && (
-                <ul className="parts">
-                  {parts.map((part) => <Task key={part.id} task={part} text={text} lang={lang} />)}
-                </ul>
-              )}
-            </Task>
-          );
-        })}
+        {families.map(({ root, parts }) => (
+          <Task key={root.id} task={root} text={text} lang={lang}>
+            {parts.length > 0 && (
+              <ul className="parts">
+                {parts.map((part) => <Task key={part.id} task={part} text={text} lang={lang} />)}
+              </ul>
+            )}
+          </Task>
+        ))}
       </ul>
-      {tasks.length < state.tasks.length && (
+      {shown < state.tasks.length && (
         <button type="button" onClick={() => setExpanded(true)}>{text.showTasks}</button>
       )}
     </section>

@@ -39,6 +39,7 @@ Agentowi w tle można pozwolić przekazywać części zadania innym agentom w tl
 - Taki agent wysyła części tylko do pul w tle z tego samego układu, w folderze swojego zadania. Jego części nie mogą przekazywać pracy dalej.
 - Dostajesz pytanie tak jak przy leadzie: gdy pula pyta albo komenda sprawdzająca jest nowa i nie jest zwykłą komendą znanego narzędzia do budowania lub testów w puli, w której decyduje agent.
 - Jedno zadanie może uruchomić łącznie najwyżej 16 części, a naraz otwartych może być najwyżej 8. Limity trybów Normal i Turbo nadal obowiązują. W trybie Normal agent, który przekazuje pracę, jest zajęty, więc część trafia do kogoś innego.
+- Część bez `check` i `output` czyta folder, w którym pracuje agent, razem z jego niezacommitowanymi zmianami. Część z `check` albo `output` startuje od samego projektu (z `check` od ostatniego commita), więc ich nie widzi, a przyjęta zmiana trafia do folderu projektu.
 - Część nigdy nie czeka w kolejce. Gdy nikt nie jest wolny, dostaje odmowę i agent robi to sam albo próbuje później. Tak samo, gdy część przechodzi do innego agenta albo wraca do poprawki.
 - Gdy zadanie kończy się w dowolny sposób, jego niedokończone części są zatrzymywane. Gotowe zmiany zostają i czekają na decyzję.
 - Agent nigdy nie przyjmuje ani nie odrzuca zmiany swojej części. Dopóki działa, może ją tylko odesłać z uwagami, w ramach tych samych dwóch rund, albo zostawić. Decyduje lead zadania albo Ty w zakładce Router.

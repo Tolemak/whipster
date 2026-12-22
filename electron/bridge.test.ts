@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { request, type Server } from "node:http";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -198,10 +198,10 @@ describe("hook bridge", () => {
 });
 
 describe("router over MCP", () => {
-  function speak(client: string, lines: readonly unknown[], env: Record<string, string> = {}): Promise<Record<string, unknown>[]> {
+  function speak(client: string, lines: readonly unknown[], env: Record<string, string> = {}, cwd = home): Promise<Record<string, unknown>[]> {
     return new Promise((done, fail) => {
       const child = spawn(process.execPath, [resolve("bridge/whipster-mcp.mjs"), client], {
-        cwd: home,
+        cwd,
         env: { ...process.env, WHIPSTER_HOME: home, HOME: home, USERPROFILE: home, GROK_SESSION_ID: "", ...env },
       });
       let output = "";
@@ -314,6 +314,47 @@ describe("router over MCP", () => {
     launch.mock.calls[0]?.[1]({ failure: null, stopReason: null, report: "done", tokens: null, place: "" });
     expect(await said("codex", "list_agents")).toContain("no longer valid");
     expect(readFileSync(join(home, "tasks.json"), "utf8")).not.toContain(token);
+  });
+
+  it("lets a part read where its manager works, only within the same project", async ({ onTestFinished }) => {
+    const tree = makeHome("manager");
+    onTestFinished(() => removeHome(tree));
+    const project = join(home, "shop", "api");
+    const link = (folder: string, name: string) => {
+      const entry = join(home, "shop", ".git", "worktrees", name);
+      mkdirSync(entry, { recursive: true });
+      mkdirSync(join(folder, "api"), { recursive: true });
+      writeFileSync(join(folder, ".git"), `gitdir: ${entry}\n`);
+      writeFileSync(join(entry, "gitdir"), `${join(folder, ".git")}\n`);
+    };
+    link(tree, "fix");
+    mkdirSync(join(project, "deep"), { recursive: true });
+    const forged = join(home, "forged");
+    mkdirSync(join(forged, "api"), { recursive: true });
+    writeFileSync(join(forged, ".git"), readFileSync(join(tree, ".git")));
+    const pools = [
+      { id: "b", name: "team", providers: ["codex"], ask: false, background: true, delegate: true },
+      { id: "c", name: "code", providers: ["grok"], ask: false, background: true },
+    ];
+    routing = { active: "f", flows: [{ id: "f", main: "claude-desktop", pools }] };
+    const lead = {
+      id: "claude-desktop:lead", source: "claude-desktop", cwd: project, state: "working", tasks: [], whips: 0, armed: false, lastSeen: 1, transcript: "", quietMinutes: 0,
+    } as const;
+    await router.call(lead, "send_task", { kind: "team", task: "Build the menu", delegate: true });
+    const env = { WHIPSTER_RUN: "1", WHIPSTER_DELEGATE: "1", WHIPSTER_RUN_TOKEN: launch.mock.calls[0]?.[0].token ?? "" };
+    const readsFrom = async (cwd: string) => {
+      const at = launch.mock.calls.length;
+      await speak("codex", [call("send_task", { kind: "code", task: "Review" })], env, cwd);
+      const [job, finish] = launch.mock.calls[at] ?? [];
+      finish?.({ failure: null, stopReason: null, report: "done", tokens: null, place: "" });
+      return realpathSync.native(job?.cwd ?? "");
+    };
+    const real = (path: string) => realpathSync.native(path);
+    expect(await readsFrom(join(tree, "api"))).toBe(real(join(tree, "api")));
+    expect(await readsFrom(join(project, "deep"))).toBe(real(project));
+    expect(await readsFrom(tree)).toBe(real(project));
+    expect(await readsFrom(join(forged, "api"))).toBe(real(project));
+    expect(await readsFrom(join(home, "shop"))).toBe(real(project));
   });
 
   it("still sends work to another project under the opening folder after Claude moves into an external worktree", async ({ onTestFinished }) => {

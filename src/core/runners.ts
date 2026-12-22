@@ -40,7 +40,7 @@ export type Runners = Readonly<Partial<Record<Client, Runner>>>;
 
 const BRIDGE_TOOLS = ["list_agents", "send_task", "wait_for_result", "decide_change"].map((name) => `mcp__whipster__${name}`).join(",");
 const LEADING =
-  "You lead this task. You may pass parts of it on to other agents with list_agents and send_task of the whipster MCP server. Wait for every part with wait_for_result before you end, because ending stops the unfinished ones. Check their reports yourself. You may only send a change back, with decide_change, verdict redo and notes; accepting and rejecting is for your lead. Return one report for the whole task.";
+  "You lead this task. You may pass parts of it on to other agents with list_agents and send_task of the whipster MCP server. Wait for every part with wait_for_result before you end, because ending stops the unfinished ones. Check their reports yourself. You may only send a change back, with decide_change, verdict redo and notes; accepting and rejecting is for your lead. A part without check and output reads your current folder, uncommitted changes included; a part with check or output starts from the project itself, a check from its last commit, and does not see them. Return one report for the whole task.";
 
 const DEFAULTS: Readonly<Record<Client, Readonly<Record<Mode, string>>>> = {
   claude: {

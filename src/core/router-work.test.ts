@@ -1123,3 +1123,76 @@ describe("a manager's say about its parts", () => {
     expect(clients().at(-1)).toBe("codex");
   });
 });
+
+describe("a part of a manager, after the settings or its folder change", () => {
+  const team = (code: object = {}, hire: object = {}, rest: object = {}): Routing => {
+    const pools = [
+      { name: "team", providers: ["codex"], ask: false, background: true, delegate: true, ...hire },
+      { name: "code", providers: ["grok"], ask: true, background: true, ...code },
+    ];
+    return parseRouting({ active: "f", flows: [{ id: "f", main: "claude-desktop", pools }, { id: "g", main: "claude-desktop", pools }], ...rest });
+  };
+  const WORK = "C:/runs/manager";
+  const manager = { ...lead, id: "background:1", source: "codex", workdir: WORK } as const;
+  const hire = () => send({ kind: "team", delegate: true });
+  const pass = (extra: object = {}) => router.call(manager, "send_task", { kind: "code", task: "Review", ...extra });
+
+  beforeEach(() => {
+    routing = team({ ask: false });
+  });
+
+  it("reads the manager's folder, unless it has a check or output", async () => {
+    await hire();
+    await pass();
+    expect(launch.mock.calls[1]?.[0].cwd).toBe(WORK);
+    expect(router.snapshot()[1]).toMatchObject({ cwd: FOLDER, workdir: WORK });
+    end(1);
+    await pass({ folder: `${FOLDER}/api` });
+    expect(launch.mock.calls[2]?.[0].cwd).toBe(`${WORK}/api`);
+    end(2);
+    await pass({ check: "npm run known" });
+    expect(launch.mock.calls[3]?.[0].cwd).toBe(FOLDER);
+    end(3);
+    await pass({ output: "var/out" });
+    expect(launch.mock.calls[4]?.[0].cwd).toBe(FOLDER);
+  });
+
+  it("fails clearly when that folder is gone, at the start and on takeover", async () => {
+    routing = team({ ask: false, providers: ["grok", "claude-cli"], pick: "order" });
+    await hire();
+    await pass();
+    realPath.mockImplementation((path) => (path === WORK ? null : path));
+    end(1, { failure: "agent" });
+    expect(router.snapshot()[1]).toMatchObject({ state: "failed", failure: "setup", result: expect.stringContaining("folder") });
+    expect((await pass()).text).toContain("folder");
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["the agent is paused", () => team({}, {}, { paused: ["grok"] })],
+    ["the agent left the pool", () => team({ providers: ["claude-cli"] })],
+    ["the pool is gone", () => team({ name: "other" })],
+    ["the flow was switched", () => team({}, {}, { active: "g" })],
+    ["delegation was turned off", () => team({}, { delegate: false })],
+  ])("does not start after an approval when %s", async (_name, change) => {
+    routing = team();
+    await hire();
+    confirm.mockImplementationOnce(() => {
+      routing = change();
+      return Promise.resolve("allow");
+    });
+    expect((await pass({ to: "grok" })).error).toBe(true);
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(router.snapshot()).toMatchObject([{ children: 0 }]);
+  });
+
+  it("does not take the lead's task into a flow switched during the approval", async () => {
+    routing = team();
+    confirm.mockImplementationOnce(() => {
+      routing = team({}, {}, { active: "g" });
+      return Promise.resolve("allow");
+    });
+    expect((await send()).text).toContain("flow changed");
+    expect(launch).not.toHaveBeenCalled();
+  });
+});

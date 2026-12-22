@@ -496,6 +496,18 @@ describe("App", () => {
       expect(spent()).toContain("—");
     });
 
+    it("keeps a running root in the short list and hides its finished parts", () => {
+      const base = { fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "working" };
+      const parts = Array.from({ length: 9 }, (_, index) => ({ ...base, id: String(index + 2), parentId: "1", rootId: "1", state: index < 8 ? "done" : "working" }));
+      const others = Array.from({ length: 8 }, (_, index) => ({ ...base, id: String(index + 20), state: "done" }));
+      act(() => push({ ...STATE, tasks: parseTasks([{ ...base, id: "1" }, ...parts, ...others]) }));
+      expect(container.querySelectorAll(".tasks > ul > li")).toHaveLength(9);
+      expect(container.querySelectorAll(".tasks .parts li")).toHaveLength(1);
+      expect(container.querySelectorAll(".tasks li button")).toHaveLength(2);
+      act(() => button("Pokaż wszystkie zadania").click());
+      expect(container.querySelectorAll(".tasks .parts li")).toHaveLength(9);
+    });
+
     it("shows the role and report of a delegated task and lets the user decide about its change", () => {
       const task = {
         id: "1", from: "a", fromSource: "claude-desktop", to: "b", toSource: "codex", kind: "tests",

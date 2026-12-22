@@ -30,6 +30,10 @@ export interface Request {
   readonly remembers: boolean;
 }
 
+export interface Caller extends Session {
+  readonly workdir?: string;
+}
+
 export interface RouterOptions {
   readonly roles?: () => ReadonlyMap<string, () => string> | null;
   readonly routing: () => Routing;
@@ -78,6 +82,8 @@ const NONE_FREE = "No agent is free to take this now. Nested work does not wait 
 const TOKEN_BYTES = 32;
 const NOBODY = "Nobody can take this now: the providers are paused, out of limit or not in this pool. Call list_agents for details.";
 
+const GONE = "The folder you work in is gone, so a part cannot read it.";
+
 class RouterError extends Error {}
 class BadCall extends RouterError {}
 
@@ -108,6 +114,11 @@ function partLine({ id, toSource, state, failure, decision, returned }: RouterTa
     ...(decision === null ? [] : [DECISIONS[decision]]),
     ...(returned ? [] : ["report not read by the manager"]),
   ].join(" · ");
+}
+
+function workdirIn(copy: string, own: string, cwd: string): string {
+  const bare = (path: string) => path.replace(/[\\/]+$/u, "");
+  return copy === "" || !isInside(cwd, own) ? "" : bare(copy) + bare(cwd).slice(bare(own).length);
 }
 
 function roleList(roles: ReadonlyMap<string, () => string> | null): string {
@@ -200,7 +211,7 @@ export class Router {
     return { last: this.sequence, tasks: this.tasks, history: this.history };
   }
 
-  async call(session: Session, tool: string, args: JsonObject, signal?: AbortSignal): Promise<{ text: string; error: boolean }> {
+  async call(session: Caller, tool: string, args: JsonObject, signal?: AbortSignal): Promise<{ text: string; error: boolean }> {
     try {
       return { text: await this.run(session, tool, args, signal), error: false };
     } catch (error) {
@@ -325,7 +336,7 @@ export class Router {
     }
   }
 
-  private run(session: Session, tool: string, args: JsonObject, signal?: AbortSignal): Promise<string> | string {
+  private run(session: Caller, tool: string, args: JsonObject, signal?: AbortSignal): Promise<string> | string {
     const flow = activeFlow(this.options.routing());
     if (flow === null) {
       throw new RouterError("The router is off. The user can turn on a flow in the Router tab of Whipster.");
@@ -475,7 +486,7 @@ export class Router {
     return `Task ${task.id} rated ${rating.outcome}.`;
   }
 
-  private async send(session: Session, flow: Flow, args: JsonObject, signal?: AbortSignal): Promise<string> {
+  private async send(session: Caller, flow: Flow, args: JsonObject, signal?: AbortSignal): Promise<string> {
     const text = asString(args.task).trim();
     if (text === "" || text.length > TEXT_LIMIT) {
       throw new BadCall(`Give a task of at most ${TEXT_LIMIT} characters.`);
@@ -510,7 +521,7 @@ export class Router {
     const able = this.able(pool, session.source, asString(args.to));
     const target = pool.background ? null : this.openSession(place, able);
     const connected = target === null ? this.launchable(able) : [target.source];
-    const takers = delegate ? this.delegators(connected, check, output) : connected;
+    let takers = delegate ? this.delegators(connected, check, output) : connected;
     const free = () => {
       const source = manager === undefined ? undefined : this.freeNow(takers, place.cwd, output, manager.id);
       if (manager !== undefined && source === undefined) {
@@ -549,6 +560,17 @@ export class Router {
       } else {
         await this.askFor(manager.id, token, session, request, signal);
       }
+      const now = activeFlow(this.options.routing());
+      if (now?.id !== flow.id) {
+        throw new RouterError("The flow changed while waiting for the approval. Send the task again.");
+      }
+      if (manager !== undefined) {
+        const route = routesOf(now).find(({ id }) => id === pool.id);
+        if (!route?.background) {
+          throw new RouterError("The pool of this part changed while waiting for the approval. Send it again.");
+        }
+        takers = this.launchable(this.able(route, session.source, asString(args.to)));
+      }
     }
     if (remembers) {
       this.options.rememberCheck(place.cwd, allowed);
@@ -558,6 +580,10 @@ export class Router {
       this.checkRoom(this.manager(session, token));
     }
     const nested = free();
+    const workdir = manager !== undefined && check === "" && output === "" ? workdirIn(session.workdir ?? "", session.cwd, place.cwd) : "";
+    if (workdir !== "" && this.options.realPath(workdir) === null) {
+      throw new RouterError(GONE);
+    }
     const taker = nested ?? takers[0] ?? session.source;
     if (target !== null && !this.options.sessions().some(({ id }) => id === target.id)) {
       throw new RouterError("The chosen session was closed in the meantime. Send the task again.");
@@ -601,6 +627,7 @@ export class Router {
       children: 0,
       background: pool.background,
       cwd: place.cwd,
+      ...(workdir === "" ? {} : { workdir }),
       sentAt: this.options.now(),
       startedAt: nested === undefined ? null : this.options.now(),
       endedAt: null,
@@ -741,6 +768,10 @@ export class Router {
   }
 
   private start(task: RouterTask, source: Source): void {
+    if (task.workdir !== undefined && this.options.realPath(task.workdir) === null) {
+      this.close(task, "setup", GONE);
+      return;
+    }
     this.replace({ ...task, state: "working", toSource: source, startedAt: this.options.now() });
     const pool = this.poolOf(task);
     const choice = pool === undefined ? { model: "", effort: null } : choiceFor(pool, source, task.difficulty);
@@ -752,7 +783,7 @@ export class Router {
     const job: Job = {
       id: task.id,
       client: clientOf(source),
-      cwd: task.cwd,
+      cwd: task.workdir ?? task.cwd,
       text: this.roleText(task) + task.brief,
       check: task.check,
       ...(choice.model === "" ? {} : { model: choice.model }),
