@@ -5,6 +5,7 @@ import { addHooks, hasHooks, HOOK_FILE, removeHooks, type HookClient } from "../
 import { asObject } from "../src/core/json.ts";
 import { CLIENTS, type Client } from "../src/core/types.ts";
 import { backup, readJson, writeJson } from "./store.ts";
+import { tomlPaths } from "./toml.ts";
 
 const MCP_FILE = "whipster-mcp.mjs";
 const COMMAND_TIMEOUT_MS = 30_000;
@@ -118,16 +119,32 @@ export function runCommand(command: string, cwd: string): Promise<string> {
   });
 }
 
+function hasRouterEntry(client: RouterClient, home: string): boolean {
+  const path = client === "claude" ? join(home, ".claude.json") : join(home, `.${client}`, "config.toml");
+  try {
+    if (client === "claude") {
+      return "whipster" in asObject(readJson(path).mcpServers);
+    }
+    return existsSync(path) && tomlPaths(readFileSync(path, "utf8")).some(([table, name]) => table === "mcp_servers" && name === "whipster");
+  } catch (error) {
+    throw new Error(`${path} cannot be read, so the router was not added: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+}
+
 function hasRouter(client: Client, home: string): boolean {
   if (client === "opencode") {
     return isConnected(client, home);
   }
   try {
-    return client === "claude"
-      ? "whipster" in asObject(readJson(join(home, ".claude.json")).mcpServers)
-      : /^\[mcp_servers\.whipster\]/mu.test(readFileSync(join(home, `.${client}`, "config.toml"), "utf8"));
+    return hasRouterEntry(client, home);
   } catch {
     return false;
+  }
+}
+
+export async function addRouter(client: RouterClient, places: Places, run: typeof runCommand = runCommand): Promise<void> {
+  if (!hasRouterEntry(client, places.home)) {
+    await run(routerCommand(client, true, places), places.data);
   }
 }
 
@@ -152,8 +169,8 @@ export async function connectAll(clients: readonly Client[], places: Places, run
         if (!isConnected(client, places.home)) {
           connect(client, places);
         }
-        if (client !== "opencode" && !hasRouter(client, places.home)) {
-          await run(routerCommand(client, true, places), places.data);
+        if (client !== "opencode") {
+          await addRouter(client, places, run);
         }
         return "";
       } catch (error) {

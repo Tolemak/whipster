@@ -11,6 +11,7 @@ import { checkLine, isAllowedCommand } from "../src/core/settings.ts";
 import { AUTHOR_URL, REPO_URL } from "../src/keys.ts";
 import { CLIENTS, type AppState, type Choice, type Client, type Source } from "../src/core/types.ts";
 import {
+  addRouter,
   configPath,
   connect,
   connectAll,
@@ -390,7 +391,7 @@ async function setRouterConnected(client: Client, wanted: boolean): Promise<void
     return;
   }
   try {
-    await runCommand(command, places.data);
+    await (wanted ? addRouter(client, places) : runCommand(command, places.data));
   } catch (error) {
     dialog.showErrorBox("Whipster", String(error));
   }

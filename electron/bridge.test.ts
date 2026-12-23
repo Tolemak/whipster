@@ -50,7 +50,9 @@ const FLOW = {
     },
   ],
 };
-const listProcesses = vi.fn<Run>(() => Promise.resolve(""));
+const ONLY_CALLER = `${process.pid} 1 node.exe\r\n`;
+const UNLISTED_PID = "1";
+const listProcesses = vi.fn<Run>(() => Promise.resolve(ONLY_CALLER));
 const launch = vi.fn<RouterOptions["launch"]>(() => () => {});
 let routing: object;
 let inScope: RouterOptions["inScope"];
@@ -58,7 +60,7 @@ let inScope: RouterOptions["inScope"];
 function runHook(client: string, payload: object, env: Record<string, string> = {}): Promise<string> {
   return new Promise((done, fail) => {
     const child = spawn(process.execPath, [resolve("bridge/whipster-hook.mjs"), client], {
-      env: { ...process.env, WHIPSTER_HOME: home, CLAUDE_CODE_ENTRYPOINT: "claude-desktop", GROK_SESSION_ID: "", ...env },
+      env: { ...process.env, WHIPSTER_HOME: home, CLAUDE_CODE_ENTRYPOINT: "claude-desktop", CLAUDE_PID: UNLISTED_PID, GROK_SESSION_ID: "", ...env },
     });
     let output = "";
     child.stdout.on("data", (data: Buffer) => {
@@ -88,7 +90,7 @@ beforeEach(async () => {
   launch.mockClear();
   routing = FLOW;
   inScope = () => true;
-  listProcesses.mockImplementation(() => Promise.resolve(""));
+  listProcesses.mockImplementation(() => Promise.resolve(ONLY_CALLER));
   home = makeHome("bridge");
   places = { home, data: home, bridge: resolve("bridge") };
   supervisor = new Supervisor({
@@ -576,6 +578,58 @@ describe("integrations", () => {
       const again = failing(/^never$/u);
       expect(await connectAll(["claude"], places, again)).toEqual([]);
       expect(again).toHaveBeenLastCalledWith(routerCommand("claude", true, places), home);
+    });
+
+    it.each([
+      ["[mcp_servers.whipster]"],
+      ['[mcp_servers."whipster"]'],
+      ["[ 'mcp_servers' . 'whipster' ] # mine"],
+      ['["mcp_servers"."whip\\u0073ter"]'],
+      ["[mcp_servers.whipster.env]\nA = '1'"],
+      ['[mcp_servers]\nwhipster = { command = "node", args = ["a"] }'],
+      ['[mcp_servers]\r\nwhipster.command = "node"\r\n'],
+      ["mcp_servers.whipster.command = 'node'"],
+      ["mcp_servers = { other = { command = 'x' }, \"whipster\" = { command = 'node' } }"],
+    ])("keeps the router entry the user wrote as %j", async (entry) => {
+      const path = join(home, ".codex", "config.toml");
+      mkdirSync(join(home, ".codex"));
+      writeFileSync(path, entry);
+      expect(await connectAll(["codex"], places, failing(/ mcp /u))).toEqual([]);
+      expect(routerConnections(home).codex).toBe(true);
+      expect(readFileSync(path, "utf8")).toBe(entry);
+    });
+
+    it.each([
+      ["a comment", "# [mcp_servers.whipster]\n"],
+      ["a long text", 'notes = """\n[mcp_servers.whipster]\n"""\nplain = \'\'\'\n[mcp_servers.whipster]\n\'\'\'\n'],
+      ["one quoted key with a dot", '["mcp_servers.whipster"]\n'],
+      ["another table", "[other.mcp_servers.whipster]\n[mcp_servers.whipster-old]\n"],
+      ["a list of tables", "servers = [\n  { mcp_servers.whipster = 1 }, # old\n]\n[[mcp]]\nat = 2026-12-23 10:00:00Z\nratio = -1.5e3\non = true\n"],
+    ])("adds the router when the name stands only in %s", async (_name, content) => {
+      mkdirSync(join(home, ".codex"));
+      writeFileSync(join(home, ".codex", "config.toml"), content);
+      const run = failing(/^never$/u);
+      expect(await connectAll(["codex"], places, run)).toEqual([]);
+      expect(run).toHaveBeenLastCalledWith(routerCommand("codex", true, places), home);
+    });
+
+    it.each([
+      ["codex", ".codex/config.toml", 'model = "x"\n[mcp_servers."whipster"\ncommand = "node"\n', "line 2 is not valid TOML"],
+      ["codex", ".codex/config.toml", 'model = """x\n[mcp_servers]\n', "line 1 is not valid TOML"],
+      ["codex", ".codex/config.toml", "model = x\n", "line 1 is not valid TOML"],
+      ["grok", ".grok/config.toml", "args = [1, 2\n[mcp_servers]\n", "line 2 is not valid TOML"],
+      ["claude", ".claude.json", '{ "mcpServers": ', "JSON"],
+    ] as const)("does not add the router to %s when %s is not clear: %j", async (client, file, content, reason) => {
+      const path = join(home, file);
+      mkdirSync(join(home, `.${client}`), { recursive: true });
+      writeFileSync(path, content);
+      const run = failing(/^never$/u);
+      const problems = await connectAll([client], places, run);
+      expect(problems).toEqual([expect.stringContaining(`${client} is not fully connected`)]);
+      expect(problems[0]).toContain(`${path} cannot be read, so the router was not added`);
+      expect(problems[0]).toContain(reason);
+      expect(run.mock.calls.map(([command]) => command)).toEqual(["node --version"]);
+      expect(readFileSync(path, "utf8")).toBe(content);
     });
 
     it("changes no settings when Node.js is missing", async () => {

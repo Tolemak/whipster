@@ -152,6 +152,16 @@ describe("the folder of a task from a session that moved into a worktree", () =>
     expect(folders()).toEqual([]);
   });
 
+  it.each([
+    ["empty", ""],
+    ["without the calling process", "3 1 Claude.exe\r\n5 3 claude.exe"],
+  ])("is refused, and no agent starts, when the process list is %s and one session with an unknown process is near", async (_name, output) => {
+    listProcesses.mockResolvedValue(output);
+    await prompt({ session: "late", hook: 30 }, projects);
+    expect(await send()).toMatchObject({ error: true, text: expect.stringContaining("cannot tell which session") });
+    expect(folders()).toEqual([]);
+  });
+
   it("is refused, and no agent starts, when the calling process cannot be found and a neighbour has an unknown process", async () => {
     listProcesses.mockRejectedValue(new Error("timed out"));
     await prompt({ session: "late", hook: 30 }, menu);

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRouting, type Routing } from "./flow.ts";
 import { median, parseHistory, scores, trustIn, type Answer, type RunRecord } from "./history.ts";
 import { asObject } from "./json.ts";
@@ -10,6 +10,7 @@ import { checkLine, isAllowedCommand, isKnownCheck, parseSettings } from "./sett
 import type { Session } from "./types.ts";
 
 const FOLDER = "C:/work/shop";
+const ADOPTION_MS = 10 * 60_000;
 const lead: Session = {
   id: "claude-desktop:1", source: "claude-desktop", cwd: FOLDER, state: "working", tasks: [], whips: 0, armed: false, lastSeen: 1, transcript: "", quietMinutes: 0,
 };
@@ -60,6 +61,17 @@ const send = (extra: object = {}) => router.call(lead, "send_task", { kind: "cod
 const read = async (id = "1") => (await router.call(lead, "wait_for_result", { id })).text;
 const decide = (verdict: string, notes = "", id = "1") => router.call(lead, "decide_change", { id, verdict, notes });
 const end = (call: number, extra: Partial<JobResult> = {}) => launch.mock.calls[call]?.[1](result(extra));
+const leave = (beforeDeadline: () => void = () => {}) => {
+  vi.useFakeTimers();
+  try {
+    sessions = sessions.filter(({ id }) => id !== lead.id);
+    router.drop(lead.id);
+    beforeDeadline();
+    vi.advanceTimersByTime(ADOPTION_MS);
+  } finally {
+    vi.useRealTimers();
+  }
+};
 const clients = () => launch.mock.calls.map(([job]) => job.client);
 
 beforeEach(() => {
@@ -643,6 +655,85 @@ describe("history", () => {
   });
 });
 
+describe("the tasks of a lead whose session ended", () => {
+  const heir: Session = { ...lead, id: "claude-desktop:2" };
+  const ask = (from: Session, tool: string, args: object = {}) => router.call(from, tool, { id: "1", ...args });
+  const close = (next: Session = heir) => {
+    sessions = [next];
+    router.drop(lead.id);
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("go to a new session of the same tool in the same folder, which reads the report and accepts the change", async () => {
+    await send({ check: "npm test", folder: `${FOLDER}/cart` });
+    await send({ folder: `${FOLDER}/menu` });
+    close();
+    const waiting = ask(heir, "wait_for_result");
+    end(0, { report: "Cart fixed", place: "C:/runs/a" });
+    expect((await waiting).text).toContain("Cart fixed");
+    expect(await ask(heir, "decide_change", { verdict: "accept" })).toEqual({ text: "The change is now in the project.", error: false });
+    expect(settle).toHaveBeenCalledWith(`${FOLDER}/cart`, "C:/runs/a", "accept", undefined);
+    expect(router.snapshot()).toMatchObject([{ from: heir.id, decision: "accept" }, { from: lead.id, state: "working" }]);
+  });
+
+  it("can be taken over with the decision alone, also after a restart of Whipster", async () => {
+    await send({ check: "npm test", folder: `${FOLDER}/cart` });
+    end(0, { place: "C:/runs/a" });
+    router = open(JSON.parse(JSON.stringify(router.saved())));
+    sessions = [heir];
+    expect((await ask(heir, "decide_change", { verdict: "reject" })).error).toBe(false);
+    expect(router.snapshot()).toMatchObject([{ from: heir.id, decision: "reject" }]);
+  });
+
+  it("stay open after ten minutes only when they were taken over", async () => {
+    await send({ folder: `${FOLDER}/cart` });
+    await send({ folder: `${FOLDER}/menu` });
+    close();
+    const waiting = ask(heir, "wait_for_result");
+    vi.advanceTimersByTime(ADOPTION_MS - 1);
+    expect((await waiting).text).toContain("is not finished yet");
+    expect(router.snapshot()).toMatchObject([{ state: "working" }, { state: "working" }]);
+    vi.advanceTimersByTime(1);
+    expect(router.snapshot()).toMatchObject([
+      { state: "working", from: heir.id },
+      { state: "failed", failure: "closed", result: "The session that sent this task was closed." },
+    ]);
+  });
+
+  it("stay with their sender when its session comes back within ten minutes", async () => {
+    await send();
+    close(lead);
+    vi.advanceTimersByTime(ADOPTION_MS);
+    expect(router.snapshot()).toMatchObject([{ state: "working", from: lead.id }]);
+    end(0, { report: "Cart fixed" });
+    expect(await read()).toContain("Cart fixed");
+  });
+
+  it.each([
+    ["another tool leads", { id: "codex:2", source: "codex" }, "codex", false],
+    ["the new session works in another folder", { id: "claude-desktop:2", cwd: "C:/work/other" }, "claude-desktop", false],
+    ["the new session works in a subfolder", { id: "claude-desktop:2", cwd: `${FOLDER}/cart` }, "claude-desktop", false],
+    ["the sender is still open", { id: "claude-desktop:2" }, "claude-desktop", true],
+  ] as const)("are refused when %s", async (_name, extra, main, stays) => {
+    await send({ check: "npm test" });
+    end(0, { place: "C:/runs/a" });
+    const stranger: Session = { ...lead, ...extra };
+    sessions = stays ? [lead, stranger] : [stranger];
+    routing = parseRouting({ active: "f", flows: [{ id: "f", main, pools: [{ name: "code", providers: ["grok"], ask: false, background: true }] }] });
+    expect(await ask(stranger, "wait_for_result")).toEqual({ text: "You have no task with this id.", error: true });
+    expect(await ask(stranger, "decide_change", { verdict: "accept" })).toEqual({ text: "No change of yours waits for a decision under this id.", error: true });
+    expect(settle).not.toHaveBeenCalled();
+    expect(router.snapshot()).toMatchObject([{ from: lead.id, decision: "wait" }]);
+  });
+});
+
 describe("the token of a run", () => {
   const delegating = () => flow({ delegate: true });
   const token = (at = 0) => launch.mock.calls[at]?.[0].token ?? "";
@@ -934,7 +1025,7 @@ describe("a manager", () => {
     ["fails", () => end(0, { failure: "timeout" })],
     ["moves to another agent", () => end(0, { failure: "limit" })],
     ["is cancelled", () => router.cancel("1")],
-    ["loses the lead's session", () => router.drop(lead.id)],
+    ["loses the lead's session", () => leave()],
     ["ends with the app", () => router.stopAll()],
   ])("stops its open parts when its task %s, and nothing brings them back", async (_name, finish) => {
     const stops: string[] = [];
@@ -1037,7 +1128,7 @@ describe("a manager", () => {
     end(2);
     expect((await decide("redo", "again", "2")).error).toBe(false);
     expect(task("2")).toMatchObject({ state: "working", rounds: 1 });
-    router.drop(lead.id);
+    leave(() => expect(task("2")?.state).toBe("working"));
     expect(task("2")?.state).toBe("failed");
   });
 

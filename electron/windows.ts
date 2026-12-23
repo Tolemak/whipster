@@ -148,8 +148,12 @@ export class SessionWindows {
 
   private async look(id: string, pid: number): Promise<void> {
     try {
-      const output = await this.list(LIST, "pid=,ppid=,comm=");
-      this.owners.set(id, ancestors(parse(output), pid));
+      const chain = ancestors(parse(await this.list(LIST, "pid=,ppid=,comm=")), pid);
+      if (chain.length === 0) {
+        this.owners.delete(id);
+      } else {
+        this.owners.set(id, chain);
+      }
     } catch {
       this.owners.delete(id);
     }

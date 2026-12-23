@@ -7,6 +7,7 @@ import type { JobResult } from "./runners.ts";
 import type { Client, Session, Source } from "./types.ts";
 
 const FOLDER = "C:/work/shop";
+const ADOPTION_MS = 10 * 60_000;
 const person = (source: Source, cwd = FOLDER, id = `${source}:1`): Session => ({
   id, source, cwd, state: "working", tasks: [], whips: 0, armed: false, lastSeen: 1, transcript: "", quietMinutes: 0,
 });
@@ -28,6 +29,18 @@ let router: Router;
 
 const send = (from: Session, extra: object = {}) =>
   router.call(from, "send_task", { kind: "Tests", task: "Test the cart", ...extra });
+
+const leave = (beforeDeadline: () => void = () => {}) => {
+  vi.useFakeTimers();
+  try {
+    sessions = sessions.filter(({ id }) => id !== lead.id);
+    router.drop(lead.id);
+    beforeDeadline();
+    vi.advanceTimersByTime(ADOPTION_MS);
+  } finally {
+    vi.useRealTimers();
+  }
+};
 
 const options = (): RouterOptions => ({
   routing: () => routing,
@@ -709,6 +722,42 @@ describe("background work", () => {
     expect(router.snapshot()[1]).toMatchObject({ parentId: "1", cwd: moved.cwd, toSource: "grok" });
   });
 
+  describe("a delegate that names another worktree of the repository", () => {
+    const tree = `${FOLDER}/trees/api-fix`;
+    const outside = "D:/trees/api-fix";
+    const start = async () => {
+      routing = using({ background: true, delegate: true });
+      router = new Router({
+        ...options(),
+        inScope: ({ cwd }) => cwd.startsWith(FOLDER),
+        repoOf: (path) => (path === tree || path === outside ? `${FOLDER}/api` : null),
+        runners: () => ({ codex: { read: ["own"], run: [], edit: [], report: [] } }),
+      });
+      expect((await send(lead, { delegate: true, folder: `${FOLDER}/api` })).error).toBe(false);
+      return { ...person("codex", `${FOLDER}/api`, "background:1"), scope: router.snapshot()[0]?.scope ?? "" };
+    };
+
+    it("is refused when the worktree lies outside the folder that let its lead in, though the lead may name it", async () => {
+      const delegate = await start();
+      expect(await send(delegate, { folder: outside })).toEqual({ error: true, text: expect.stringContaining("Give the full path") });
+      expect(router.snapshot()).toHaveLength(1);
+      expect((await send(lead, { folder: outside })).error).toBe(false);
+    });
+
+    it("is allowed when the worktree lies in that folder, while other projects there stay closed", async () => {
+      const delegate = await start();
+      expect((await send(delegate, { folder: `${FOLDER}/menu` })).text).toContain("Give the full path");
+      expect((await send(delegate, { folder: tree })).error).toBe(false);
+      expect(router.snapshot()[1]).toMatchObject({ parentId: "1", cwd: tree, toSource: "grok" });
+    });
+
+    it("is refused when the run carries no scope from its lead", async () => {
+      const { scope: _scope, ...delegate } = await start();
+      expect((await send(delegate, { folder: tree })).text).toContain("Give the full path");
+      expect(router.snapshot()).toHaveLength(1);
+    });
+  });
+
   it("tells only the lead which background pools accept delegate: true", async () => {
     const listed = async (from: Session) => (await router.call(from, "list_agents", {})).text;
     routing = using({ background: true, delegate: true });
@@ -906,7 +955,7 @@ describe("background work", () => {
     await send(lead);
     const other = person("claude-desktop", FOLDER, "claude-desktop:2");
     await send(other);
-    router.drop(lead.id);
+    leave(() => expect(router.snapshot().map(({ state }) => state)).toEqual(["working", "queued", "queued"]));
     expect(stop).toHaveBeenCalledTimes(1);
     expect(router.snapshot()).toMatchObject([
       { state: "failed", failure: "closed", result: "The session that sent this task was closed." },
@@ -922,8 +971,10 @@ describe("background work", () => {
     await send(lead, { folder: first });
     await send(lead, { folder: first });
     await send(lead, { folder: first });
-    routing = using({ background: true, providers: ["codex", "grok"] });
-    router.drop(lead.id);
+    leave(() => {
+      routing = using({ background: true, providers: ["codex", "grok"] });
+    });
+    sessions = [lead];
     expect(launch).toHaveBeenCalledTimes(1);
     expect(router.snapshot().map(({ failure }) => failure)).toEqual(["closed", "closed", "closed"]);
     routing = using({ background: true, ask: true });
@@ -943,7 +994,7 @@ describe("background work", () => {
     await send(lead);
     await send(lead);
     router.onStop(codex, "", false);
-    router.drop(lead.id);
+    leave();
     expect(router.snapshot().map(({ state }) => state)).toEqual(["working", "failed"]);
   });
 

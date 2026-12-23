@@ -70,6 +70,7 @@ const EARLIER_LIMIT = 600;
 const ROLE_LIMIT = 600;
 const ROLE_TEXT_LIMIT = 20_000;
 const MINUTE_MS = 60_000;
+const ADOPTION_MS = 10 * MINUTE_MS;
 const REASON_LIMIT = 300;
 const PATH_LIMIT = 200;
 const SHARE_LIMIT = 8;
@@ -89,6 +90,7 @@ const NO_WINDOW =
   "Whipster runs without a window, so nobody can approve this here and the task was not sent. The user has not refused it. Do the work yourself, or use a pool and options that need no approval.";
 
 const CLOSED = "Whipster was closed before the user answered, so the task was not sent. This is not a refusal. Send it again when Whipster runs.";
+const SENDER_CLOSED = "The session that sent this task was closed.";
 const GONE = "The folder you work in is gone, so a part cannot read it.";
 
 class RouterError extends Error {}
@@ -97,6 +99,7 @@ class BadCall extends RouterError {}
 const isRun = ({ id }: Pick<Session, "id">) => id.startsWith(RUN_SESSION);
 const isNested = ({ from }: RouterTask) => from.startsWith(RUN_SESSION);
 const isLead = (session: Session, flow: Flow) => flow.main === session.source && !isRun(session);
+const openedIn = ({ root, cwd }: Session) => root ?? cwd;
 const sameFolder = (a: string, b: string) => isInside(a, b) && isInside(b, a);
 const related = (a: string, b: string) => isInside(a, b) || isInside(b, a);
 const joined = (...parts: readonly string[]) => parts.filter((part) => part !== "").join("\n");
@@ -197,6 +200,7 @@ export class Router {
   private readonly judges = new Map<string, Client>();
   private readonly tokens = new Map<string, string>();
   private readonly approvals = new Map<string, Set<AbortController>>();
+  private readonly leaving = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly closing = new AbortController();
   private stopping = false;
   private readonly released = new Set<string>();
@@ -295,10 +299,28 @@ export class Router {
   }
 
   drop(sessionId: string): void {
+    this.leave(sessionId, () => {
+      this.failAll(sessionId, "closed", "The session was closed.");
+      this.abandonParts(sessionId);
+    });
+    clearTimeout(this.leaving.get(sessionId));
+    this.leaving.delete(sessionId);
+    if (!this.stopping && this.tasks.some((task) => isOpen(task) && this.find(task.rootId)?.from === sessionId)) {
+      this.leaving.set(sessionId, setTimeout(() => this.expire(sessionId), ADOPTION_MS));
+    }
+  }
+
+  private expire(sessionId: string): void {
+    this.leaving.delete(sessionId);
+    if (!this.isKnown(sessionId)) {
+      this.leave(sessionId, () => this.abandon(sessionId));
+    }
+  }
+
+  private leave(sessionId: string, end: () => void): void {
     this.held = true;
     try {
-      this.failAll(sessionId, "closed", "The session was closed.");
-      this.abandon(sessionId);
+      end();
     } finally {
       this.held = false;
     }
@@ -330,6 +352,8 @@ export class Router {
   stopAll(): void {
     this.stopping = true;
     this.closing.abort();
+    this.leaving.forEach((timer) => clearTimeout(timer));
+    this.leaving.clear();
     this.running.forEach((stop) => stop());
     this.running.clear();
     Array.from(new Set([...this.tokens.keys(), ...this.approvals.keys()])).forEach((id) => this.revoke(id));
@@ -375,9 +399,9 @@ export class Router {
       case "rate_task":
         return this.rate(session, flow, args);
       case "wait_for_result":
-        return this.waitForResult(session, asString(args.id), signal);
+        return this.waitForResult(session, flow, asString(args.id), signal);
       case "decide_change":
-        return this.decideBySender(session, args);
+        return this.decideBySender(session, flow, args);
       case "wait_for_task":
         return this.until(session, () => this.takeTask(session.id), () => "No task yet. Call wait_for_task again to keep waiting.", signal);
       case "finish_task":
@@ -587,7 +611,7 @@ export class Router {
       };
       if (manager === undefined) {
         await this.ask(session, request, signal);
-        if (!this.options.sessions().some(({ id }) => id === session.id)) {
+        if (!this.isKnown(session.id)) {
           throw new RouterError("The session that sent this task was closed in the meantime.");
         }
       } else {
@@ -619,7 +643,7 @@ export class Router {
       throw new RouterError(GONE);
     }
     const taker = nested ?? takers[0] ?? session.source;
-    if (target !== null && !this.options.sessions().some(({ id }) => id === target.id)) {
+    if (target !== null && !this.isKnown(target.id)) {
       throw new RouterError("The chosen session was closed in the meantime. Send the task again.");
     }
     this.sequence += 1;
@@ -663,6 +687,7 @@ export class Router {
       cwd: place.cwd,
       ...(workdir === "" ? {} : { workdir }),
       ...(scope === undefined ? {} : { scope }),
+      fromFolder: openedIn(session),
       sentAt: this.options.now(),
       startedAt: nested === undefined ? null : this.options.now(),
       endedAt: null,
@@ -802,7 +827,8 @@ export class Router {
       return isInside(path, base) && found !== null && home !== null && isInside(found, home);
     };
     const repo = real === null ? null : repoOf(real);
-    const isOwnWorktree = repo !== null && [session.cwd, root].some((base) => isWithin(repo, base)) && inScope({ ...session, cwd: repo });
+    const mayLeave = !isRun(session) || (session.scope !== undefined && isWithin(folder, session.scope));
+    const isOwnWorktree = mayLeave && repo !== null && [session.cwd, root].some((base) => isWithin(repo, base)) && inScope({ ...session, cwd: repo });
     if (isOwnWorktree || ([session.cwd, root].some((base) => isWithin(folder, base)) && this.allowedOf(session, folder, session.scope) !== undefined)) {
       return place;
     }
@@ -933,7 +959,8 @@ export class Router {
     this.dispatch();
   }
 
-  private async decideBySender(session: Session, args: JsonObject): Promise<string> {
+  private async decideBySender(session: Session, flow: Flow, args: JsonObject): Promise<string> {
+    this.adopt(session, flow, asString(args.id));
     const manager = isRun(session) ? this.manager(session) : undefined;
     const task = this.tasks.find(
       (item) => item.id === args.id && (manager === undefined ? this.isAnswerableTo(item, session.id) : item.parentId === manager.id && item.from === session.id),
@@ -1175,7 +1202,24 @@ export class Router {
     return around.length > 0 ? around.slice(0, 1) : equal;
   }
 
-  private waitForResult(session: Session, id: string, signal?: AbortSignal): Promise<string> {
+  private isKnown(sessionId: string): boolean {
+    return this.options.sessions().some(({ id }) => id === sessionId);
+  }
+
+  private adopt(session: Session, flow: Flow, id: string): void {
+    const task = this.find(id);
+    const root = task !== undefined && isNested(task) ? this.find(task.rootId) : task;
+    if (root === undefined || root.parentId !== null || root.from === session.id || !isLead(session, flow)) {
+      return;
+    }
+    const isSame = root.fromSource === session.source && sameFolder(root.fromFolder ?? root.cwd, openedIn(session));
+    if (isSame && !this.isKnown(root.from)) {
+      this.replace({ ...root, from: session.id });
+    }
+  }
+
+  private waitForResult(session: Session, flow: Flow, id: string, signal?: AbortSignal): Promise<string> {
+    this.adopt(session, flow, id);
     if (!this.tasks.some((task) => task.id === id && this.isAnswerableTo(task, session.id))) {
       throw new RouterError("You have no task with this id.");
     }
@@ -1245,19 +1289,26 @@ export class Router {
     }
   }
 
+  private abandonParts(sessionId: string): void {
+    this.withdraw(this.tasks.filter((task) => task.from === sessionId && task.parentId !== null));
+  }
+
   private abandon(sessionId: string): void {
-    const sent = this.tasks.filter((task) => task.from === sessionId && !this.settling.has(task.id));
-    const queued = sent.filter(({ state }) => state === "queued");
-    const started = sent.filter(({ background, state }) => background && state === "working");
-    const reason = "The session that sent this task was closed.";
+    this.withdraw(this.tasks.filter((task) => task.from === sessionId && task.parentId === null));
+    for (const { id } of this.tasks.filter((task) => isNested(task) && this.find(task.rootId)?.from === sessionId)) {
+      this.halt(id, SENDER_CLOSED);
+    }
+  }
+
+  private withdraw(sent: readonly RouterTask[]): void {
+    const idle = sent.filter(({ id }) => !this.settling.has(id));
+    const queued = idle.filter(({ state }) => state === "queued");
+    const started = idle.filter(({ background, state }) => background && state === "working");
     for (const { id } of [...queued, ...started]) {
       const task = this.find(id);
       if (task !== undefined && isOpen(task)) {
-        this.close(task, "closed", reason);
+        this.close(task, "closed", SENDER_CLOSED);
       }
-    }
-    for (const { id } of this.tasks.filter((task) => isNested(task) && this.find(task.rootId)?.from === sessionId)) {
-      this.halt(id, reason);
     }
   }
 
