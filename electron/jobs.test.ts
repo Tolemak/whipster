@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { shorten } from "../src/core/ledger.ts";
@@ -727,6 +727,37 @@ describe("background jobs", () => {
       expect(readFileSync(join(cwd, "menu.txt"), "utf8")).toBe("menu");
       expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("old");
       expect(existsSync(join(shop, "extra.txt"))).toBe(false);
+    });
+
+    it("applies a same-size edit when the file and index share a timestamp", async () => {
+      git("config", "core.trustctime", "false");
+      git("config", "core.checkStat", "minimal");
+      const place = join(home, "runs", "copy");
+      git("worktree", "add", "--detach", place, "HEAD");
+      const cart = join(place, "cart.txt");
+      const index = git("-C", place, "rev-parse", "--path-format=absolute", "--git-path", "index").trim();
+      const second = 1_700_000_000;
+      utimesSync(cart, second, second);
+      git("-C", place, "update-index", "--refresh");
+      utimesSync(index, second, second);
+      writeFileSync(cart, "1,2");
+      utimesSync(cart, second, second);
+
+      expect(git("-C", place, "diff-files", "--name-status").trim()).toBe("M\tcart.txt");
+      expect(await settle(place, "accept")).toContain("not committed");
+      expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("1,2");
+      expect(existsSync(place)).toBe(false);
+    });
+
+    it("keeps the worktree and refuses acceptance when the agent's edit was reverted", async () => {
+      const place = join(home, "runs", "copy");
+      git("worktree", "add", "--detach", place, "HEAD");
+      writeFileSync(join(place, "cart.txt"), "changed");
+      git("-C", place, "restore", "cart.txt");
+
+      await expect(settle(place, "accept")).rejects.toThrow("no changes to apply");
+      expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("old");
+      expect(readFileSync(join(place, "cart.txt"), "utf8")).toBe("old");
     });
 
     it("keeps and reports a late write in the worktree while the accepted patch is applied", async () => {
