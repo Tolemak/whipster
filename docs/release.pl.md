@@ -29,6 +29,7 @@ W przykładach jest wersja `0.1.0`.
    Ten test używa tymczasowego folderu na dane. W Windows i macOS spakowana aplikacja i tak ustawia swój start razem z systemem, z folderu `release`. Uruchom potem zainstalowanego Whipstera, żeby przywrócił własny wpis, albo usuń wpis w ustawieniach systemu.
 
 5. Scal zmiany do `main` i poczekaj, aż CI tam przejdzie.
+6. Aby sprawdzić Linuksa bez wydania, uruchom ręcznie workflow [Linux build](../.github/workflows/linux-build.yml). Uruchamia AppImage bez ekranu i z włączonym sandboxem, a plik z sumą kontrolną przechowuje 7 dni.
 
 ## Tag
 
@@ -68,7 +69,7 @@ Instalatory nie mają podpisu znanego wydawcy, więc każdy system reaguje po sw
 
 - **Windows**: SmartScreen może zatrzymać instalator. Wybierz **Więcej informacji**, potem **Uruchom mimo to**.
 - **macOS**: pierwsze uruchomienie jest zablokowane. Otwórz aplikację raz, potem wejdź w **Ustawienia systemowe → Prywatność i ochrona** i wybierz **Otwórz mimo to**. Aplikacja ma tylko podpis ad hoc, bez konta deweloperskiego Apple.
-- **Linux**: zwykle nie ma ostrzeżenia. Nadaj plikowi prawo uruchamiania: `chmod +x Whipster-0.1.0-linux-x86_64.AppImage`. Jeśli system blokuje sandbox Chromium, jak nowsze wersje Ubuntu, aplikacja może nie wystartować.
+- **Linux**: zwykle nie ma ostrzeżenia. Nadaj plikowi prawo uruchamiania: `chmod +x Whipster-0.1.0-linux-x86_64.AppImage`. Jeśli system blokuje sandbox Chromium, jak nowsze wersje Ubuntu, aplikacja może nie wystartować: dodaj [profil AppArmor](headless.pl.md#sandbox-w-ubuntu).
 
 ## Sprawdzenie pobranego pliku
 
