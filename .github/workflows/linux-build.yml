@@ -23,7 +23,10 @@ jobs:
       - name: Install the AppImage and its AppArmor profile as in docs/headless.md
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfuse2t64
+          packages=$(grep '^sudo apt install ' docs/headless.md)
+          test "$packages" = "$(grep '^sudo apt install ' docs/headless.pl.md)"
+          read -ra dependencies <<< "${packages#sudo apt install }"
+          sudo apt-get install -y "${dependencies[@]}"
           sudo install -o root -g root -m 755 release/*.AppImage /opt/Whipster.AppImage
           sed -n '/^```apparmor$/,/^```$/{//!p}' docs/headless.md | sudo tee /etc/apparmor.d/whipster
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
