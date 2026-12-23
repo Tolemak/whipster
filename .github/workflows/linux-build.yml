@@ -1,0 +1,47 @@
+name: Linux build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: npm
+      - run: npm ci
+      - run: npm run package
+      - name: Install the AppImage and its AppArmor profile as in docs/headless.md
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfuse2t64
+          sudo install -o root -g root -m 755 release/*.AppImage /opt/Whipster.AppImage
+          sed -n '/^```apparmor$/,/^```$/{//!p}' docs/headless.md | sudo tee /etc/apparmor.d/whipster
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+          sudo apparmor_parser -r /etc/apparmor.d/whipster
+          sudo grep '^whipster ' /sys/kernel/security/apparmor/profiles
+      - name: Start without a display
+        run: node scripts/headless.mjs /opt/Whipster.AppImage
+      - name: Kernel messages about the sandbox
+        if: failure()
+        run: sudo dmesg | grep -i apparmor | tail -n 50
+      - run: sha256sum -- *.AppImage | tee SHA256SUMS.txt
+        shell: bash
+        working-directory: release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: whipster-linux
+          path: |
+            release/*.AppImage
+            release/SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: error

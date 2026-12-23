@@ -29,6 +29,7 @@ The examples use version `0.1.0`.
    The smoke test uses a temporary data folder. On Windows and macOS the packaged app still sets itself to start with the system, from the `release` folder. Start your installed Whipster afterwards to put its own entry back, or remove the entry in the system settings.
 
 5. Merge to `main` and wait until CI passes there.
+6. To check Linux without a release, run the [Linux build](../.github/workflows/linux-build.yml) workflow by hand. It starts the AppImage without a display and with the sandbox on, and keeps the file with its checksum for 7 days.
 
 ## Tag
 
@@ -68,7 +69,7 @@ The installers have no signature from a known publisher, so each system reacts i
 
 - **Windows**: SmartScreen may stop the installer. Choose **More info**, then **Run anyway**.
 - **macOS**: the first start is blocked. Open the app once, then go to **System Settings → Privacy & Security** and choose **Open Anyway**. The app has only an ad-hoc signature, without an Apple developer account.
-- **Linux**: there is usually no warning. Make the file executable: `chmod +x Whipster-0.1.0-linux-x86_64.AppImage`. If your system blocks the Chromium sandbox, as newer Ubuntu versions do, the app may not start.
+- **Linux**: there is usually no warning. Make the file executable: `chmod +x Whipster-0.1.0-linux-x86_64.AppImage`. If your system blocks the Chromium sandbox, as newer Ubuntu versions do, the app may not start: add [an AppArmor profile](headless.md#the-sandbox-on-ubuntu).
 
 ## Verify a download
 
