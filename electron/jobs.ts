@@ -1,6 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { rm, rmdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as schedule } from "node:timers";
@@ -431,11 +431,12 @@ async function baseOf(root: string, copy: string): Promise<string> {
 async function snapshot(place: string, file: string, base?: string, inside = ""): Promise<string> {
   const index = await git(place, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
   const draft = { GIT_INDEX_FILE: `${file}.index` };
-  if (inside === "" && existsSync(index)) {
-    copyFileSync(index, draft.GIT_INDEX_FILE);
-  }
   try {
-    if (inside !== "" && base !== undefined) {
+    if (inside === "" && existsSync(index)) {
+      const indexSecond = Number(statSync(index, { bigint: true }).mtimeNs / 1_000_000_000n);
+      copyFileSync(index, draft.GIT_INDEX_FILE);
+      utimesSync(draft.GIT_INDEX_FILE, indexSecond, indexSecond);
+    } else if (inside !== "" && base !== undefined) {
       await git(place, ["read-tree", base], draft);
     }
     await git(place, ["--literal-pathspecs", "add", "--all", "--", inside || "."], draft);
@@ -572,6 +573,9 @@ export async function settleChange(
   }
   if (verdict === "accept") {
     try {
+      if (statSync(file).size === 0) {
+        throw new Error("There are no changes to apply.");
+      }
       await applyPatch(root, file);
     } finally {
       rmSync(file, { force: true });
