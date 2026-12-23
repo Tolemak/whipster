@@ -50,6 +50,8 @@ Zakładka **Zużycie** pokazuje, ile zostało z każdego abonamentu, i szacuje k
 
 ## Uruchomienie ze źródeł
 
+Potrzebujesz Node.js 26 lub nowszego.
+
 ```sh
 npm ci
 npm start

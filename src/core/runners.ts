@@ -41,6 +41,7 @@ export type Runners = Readonly<Partial<Record<Client, Runner>>>;
 const BRIDGE_TOOLS = ["list_agents", "send_task", "wait_for_result", "decide_change"].map((name) => `mcp__whipster__${name}`).join(",");
 const LEADING =
   "You lead this task. You may pass parts of it on to other agents with list_agents and send_task of the whipster MCP server. Wait for every part with wait_for_result before you end, because ending stops the unfinished ones. Check their reports yourself. You may only send a change back, with decide_change, verdict redo and notes; accepting and rejecting is for your lead. A part without check and output reads your current folder, uncommitted changes included; a part with check or output starts from the project itself, a check from its last commit, and does not see them. Return one report for the whole task.";
+const ALONE = "Do the whole task yourself; the Whipster tools are not available in this run.";
 
 const DEFAULTS: Readonly<Record<Client, Readonly<Record<Mode, string>>>> = {
   claude: {
@@ -154,8 +155,8 @@ export function briefOf(job: Job, isHere = false): string {
   const rule = `${rules[modeOf(job)]}${modeOf(job) === "edit" ? shared : ""}`;
   const where = isHere ? "is already in this folder" : `is in ${job.place}; read it there and start from it`;
   const notes = job.notes === "" ? "" : `\n\nAn earlier attempt ${where}. It was sent back with these notes:\n${job.notes}`;
-  const leading = job.token === undefined ? "" : `\n\n${LEADING}`;
-  return `${job.text}${notes}${leading}\n\nWork only in the current folder. Never commit or change branches. ${rule}
+  const leading = job.token === undefined ? ALONE : LEADING;
+  return `${job.text}${notes}\n\n${leading}\n\nWork only in the current folder. Never commit or change branches. ${rule}
 Run each shell command alone. Do not use cd or Set-Location or chain commands with ; or &&. Headless runs cannot ask for approval.
 End with a short report: what you did, what you could not check and what is left.\n`;
 }

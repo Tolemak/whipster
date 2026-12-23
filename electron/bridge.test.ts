@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { request, type Server } from "node:http";
 import { join, resolve } from "node:path";
@@ -6,14 +7,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRouting } from "../src/core/flow.ts";
 import { currentLimits } from "../src/core/limits.ts";
 import { Router, type RouterOptions } from "../src/core/router.ts";
+import { isInside } from "../src/core/policy.ts";
 import { parseSettings } from "../src/core/settings.ts";
 import { Supervisor } from "../src/core/supervisor.ts";
 import { CLIENTS, type Client } from "../src/core/types.ts";
 import {
   configPath,
   connect,
+  connectAll,
   connections,
   disconnect,
+  NO_NODE,
   routerCommand,
   routerConnections,
   runCommand,
@@ -27,6 +31,7 @@ import { makeHome, removeHome } from "./test-home.ts";
 import { repoOfWorktree } from "./worktree.ts";
 
 const TOKEN = "test-token";
+const BRIDGE_HASH = createHash("sha256").update(readFileSync(resolve("bridge/whipster-mcp.mjs"))).digest("hex");
 let home: string;
 let places: Places;
 let server: Server;
@@ -45,14 +50,17 @@ const FLOW = {
     },
   ],
 };
-const listProcesses = vi.fn<Run>(() => Promise.resolve(""));
+const ONLY_CALLER = `${process.pid} 1 node.exe\r\n`;
+const UNLISTED_PID = "1";
+const listProcesses = vi.fn<Run>(() => Promise.resolve(ONLY_CALLER));
 const launch = vi.fn<RouterOptions["launch"]>(() => () => {});
 let routing: object;
+let inScope: RouterOptions["inScope"];
 
 function runHook(client: string, payload: object, env: Record<string, string> = {}): Promise<string> {
   return new Promise((done, fail) => {
     const child = spawn(process.execPath, [resolve("bridge/whipster-hook.mjs"), client], {
-      env: { ...process.env, WHIPSTER_HOME: home, CLAUDE_CODE_ENTRYPOINT: "claude-desktop", GROK_SESSION_ID: "", ...env },
+      env: { ...process.env, WHIPSTER_HOME: home, CLAUDE_CODE_ENTRYPOINT: "claude-desktop", CLAUDE_PID: UNLISTED_PID, GROK_SESSION_ID: "", ...env },
     });
     let output = "";
     child.stdout.on("data", (data: Buffer) => {
@@ -81,7 +89,8 @@ beforeEach(async () => {
   vi.stubEnv("WHIPSTER_RUN_TOKEN", undefined);
   launch.mockClear();
   routing = FLOW;
-  listProcesses.mockImplementation(() => Promise.resolve(""));
+  inScope = () => true;
+  listProcesses.mockImplementation(() => Promise.resolve(ONLY_CALLER));
   home = makeHome("bridge");
   places = { home, data: home, bridge: resolve("bridge") };
   supervisor = new Supervisor({
@@ -97,10 +106,10 @@ beforeEach(async () => {
     routing: () => parseRouting(routing),
     limits: () => currentLimits({}, {}, 0),
     sessions: () => supervisor.snapshot().sessions,
-    inScope: () => true,
+    inScope: (session) => inScope(session),
     repoOf: repoOfWorktree,
     realPath: (path) => path,
-    confirm: (session, { title, detail, remembers }, signal) => supervisor.confirm(session, { toolName: title, detail, remembers }, 20_000, signal),
+    confirm: (session, { title, ...asked }, signal) => supervisor.confirm(session, { toolName: title, ...asked }, 20_000, signal),
     isKnownCheck: () => false,
     rememberCheck: () => {},
     settle: () => Promise.resolve(""),
@@ -113,7 +122,7 @@ beforeEach(async () => {
   });
   windows = new SessionWindows("win32", listProcesses);
   vi.spyOn(windows, "hosts").mockResolvedValue(true);
-  server = createBridgeServer({ supervisor, windows, router, token: TOKEN, onTurnEnd });
+  server = createBridgeServer({ supervisor, windows, router, token: TOKEN, bridgeHash: BRIDGE_HASH, onTurnEnd });
   port = await listen(server);
   writeJson(join(home, "bridge.json"), { port, token: TOKEN });
 });
@@ -248,6 +257,18 @@ describe("router over MCP", () => {
     const rated = await speak("claude", [call("rate_task", { id: "1", ...rating })]);
     expect(rated[0]).toMatchObject({ result: { isError: false, content: [{ text: "Task 1 rated abandoned." }] } });
     expect(readJson(join(home, "tasks.json"))).toMatchObject({ tasks: [{ id: "1", state: "failed", rating }] });
+  });
+
+  it("tells the sender that Whipster closed while the approval was open, and that it is not running afterwards", async () => {
+    await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
+    await runHook("grok", { hook_event_name: "UserPromptSubmit", cwd: home, session_id: "g" });
+    const send = () => speak("claude", [call("send_task", { kind: "menu work", task: "Build the menu" })]);
+    const sent = send();
+    await vi.waitFor(() => expect(supervisor.snapshot().approvals).toHaveLength(1), 20_000);
+    server.close();
+    server.closeAllConnections();
+    expect((await sent)[0]).toMatchObject({ result: { isError: true, content: [{ text: "Whipster was closed before it answered. This is not a refusal by the user. Try again when Whipster runs." }] } });
+    expect((await send())[0]).toMatchObject({ result: { isError: true, content: [{ text: "Whipster is not running." }] } });
   });
 
   it("keeps Claude's subagent back until the router cannot help", async () => {
@@ -387,6 +408,40 @@ describe("router over MCP", () => {
     expect(router.snapshot()).toMatchObject([{ cwd: folder, to: "grok:g", from: "claude-desktop:s" }]);
   });
 
+  it("lets the delegate of a lead in an outside worktree send parts for that worktree but not for a neighbouring project", async ({ onTestFinished }) => {
+    const tree = makeHome("outside");
+    onTestFinished(() => removeHome(tree));
+    const entry = join(home, "shop", ".git", "worktrees", "fix");
+    const menu = join(home, "menu");
+    const inner = join(tree, "api");
+    [entry, menu, inner].forEach((folder) => mkdirSync(folder, { recursive: true }));
+    writeFileSync(join(tree, ".git"), `gitdir: ${entry}\n`);
+    writeFileSync(join(entry, "gitdir"), `${join(tree, ".git")}\n`);
+    const pools = [
+      { id: "b", name: "team", providers: ["codex"], ask: false, background: true, delegate: true },
+      { id: "c", name: "code", providers: ["grok"], ask: false, background: true },
+    ];
+    routing = { active: "f", flows: [{ id: "f", main: "claude-desktop", pools }] };
+    inScope = ({ cwd }) => isInside(cwd, home);
+    vi.spyOn(windows, "match").mockResolvedValue(["claude-desktop:s"]);
+    await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: tree });
+    const [started] = await speak("claude", [call("send_task", { kind: "team", task: "Build the menu", delegate: true })]);
+    expect(started).toMatchObject({ result: { isError: false } });
+    const env = { WHIPSTER_RUN: "1", WHIPSTER_DELEGATE: "1", WHIPSTER_RUN_TOKEN: launch.mock.calls[0]?.[0].token ?? "" };
+    const part = async (extra: object) => (await speak("codex", [call("send_task", { kind: "code", task: "Review", ...extra })], env, tree))[0];
+    const startsIn = async (cwd: string, extra: object) => {
+      expect(await part(extra)).toMatchObject({ result: { isError: false } });
+      expect(router.snapshot().at(-1)).toMatchObject({ cwd, fromSource: "codex", toSource: "grok", state: "working" });
+      launch.mock.calls.at(-1)?.[1]({ failure: null, stopReason: null, report: "done", tokens: null, place: "" });
+    };
+    await startsIn(tree, {});
+    await startsIn(inner, { folder: inner });
+    const refused = { result: { isError: true, content: [{ text: expect.stringContaining("Give the full path") }] } };
+    const replies = await Promise.all([menu, join(home, "shop"), home].map((folder) => part({ folder })));
+    expect(replies).toMatchObject([refused, refused, refused]);
+    expect(router.snapshot().map(({ cwd }) => cwd)).toEqual([tree, tree, inner]);
+  });
+
   it("does not take a session from another folder for the caller", async () => {
     await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: join(home, "shop") });
     expect(JSON.stringify(await speak("claude", [call("list_agents")]))).toContain("You are claude-desktop");
@@ -405,6 +460,57 @@ describe("router over MCP", () => {
     await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home, session_id: "release" }, { CLAUDE_PID: "700" });
     expect(JSON.stringify(await speak("claude", [call("list_agents")]))).toContain("You are claude-desktop");
     expect(calls.mock.calls.map(([session]) => session.id)).toEqual(["claude-desktop:release"]);
+  });
+
+  describe("after an app update", () => {
+    const OTHER = "different version than Whipster";
+    const post = async (path: string, body: object) => {
+      const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}` },
+        body: JSON.stringify({ pid: process.pid, cwd: home, ...body }),
+      });
+      return JSON.parse((await response.text()) || "null") as unknown;
+    };
+
+    beforeEach(async () => {
+      const pool = { id: "p", name: "menu work", providers: ["grok", "opencode"], ask: false };
+      routing = { active: "f", flows: [{ id: "f", main: "claude-desktop", pools: [pool] }] };
+      await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
+      await runHook("grok", { hook_event_name: "UserPromptSubmit", cwd: home, session_id: "g" });
+    });
+
+    it("gives a current bridge its replies without a warning", async () => {
+      const listed = JSON.stringify(await speak("claude", [call("list_agents")]));
+      const sent = JSON.stringify(await speak("claude", [call("send_task", { kind: "menu work", task: "Build the menu" })]));
+      expect(listed).toContain("You are claude-desktop");
+      expect(listed).not.toContain(OTHER);
+      expect(sent).toContain("Task 1 is waiting for grok");
+      expect(sent).not.toContain(OTHER);
+    });
+
+    it.each([
+      ["no hash", {}],
+      ["another hash", { hash: "0".repeat(64) }],
+    ])("warns a bridge with %s and still sends its task", async (_name, extra) => {
+      const warned = (text: string) => ({ error: false, text: expect.stringMatching(new RegExp(`${text}[^]*\\n[^\\n]*${OTHER}[^\\n]*Start a new session to load the current one[^\\n]*$`, "u")) });
+      const args = { kind: "menu work", task: "Build the menu" };
+      expect(await post("/router/claude", { tool: "list_agents", args: {}, ...extra })).toEqual(warned("You are claude-desktop"));
+      expect(await post("/router/claude", { tool: "send_task", args, ...extra })).toEqual(warned("Task 1 is waiting for grok"));
+      expect(router.snapshot()).toMatchObject([{ id: "1", to: "grok:g", from: "claude-desktop:s" }]);
+      const rating = { id: "1", outcome: "abandoned", cause: "none" };
+      expect(JSON.stringify(await post("/router/claude", { tool: "rate_task", args: rating, ...extra }))).not.toContain(OTHER);
+    });
+
+    it("does not warn OpenCode or a run that Whipster started", async () => {
+      await post("/hook/opencode", { hook_event_name: "UserPromptSubmit", session_id: "o" });
+      const listed = JSON.stringify(await post("/router/opencode", { tool: "list_agents", args: {} }));
+      expect(listed).toContain("You are opencode");
+      expect(listed).not.toContain(OTHER);
+      const run = JSON.stringify(await post("/router/codex", { tool: "list_agents", args: {}, run: "0".repeat(64) }));
+      expect(run).toContain("no longer valid");
+      expect(run).not.toContain(OTHER);
+    });
   });
 
   it("explains an unknown session and a closed app", async () => {
@@ -441,6 +547,95 @@ describe("integrations", () => {
     }
     expect(Object.values(connections(home))).toEqual([false, false, false, false]);
     expect(readJson(claude)).toEqual(original);
+  });
+
+  describe("on a server without a screen", () => {
+    const failing = (pattern: RegExp) =>
+      vi.fn<typeof runCommand>((command) => (pattern.test(command) ? Promise.reject(new Error("not found")) : Promise.resolve("")));
+
+    it("adds the hooks and the router of the listed tools only", async () => {
+      const run = failing(/^never$/u);
+      expect(await connectAll(["claude", "codex"], places, run)).toEqual([]);
+      expect(connections(home)).toEqual({ claude: true, codex: true, grok: false, opencode: false });
+      const added = run.mock.calls.map(([command]) => command).filter((command) => command.includes(" mcp "));
+      expect(added).toEqual([routerCommand("claude", true, places), routerCommand("codex", true, places)]);
+    });
+
+    it("leaves a connected tool and the backup of its first settings alone when the service starts again", async () => {
+      const path = configPath("claude", home);
+      writeJson(path, { model: "opus" });
+      await connectAll(["claude"], places, failing(/^never$/u));
+      writeJson(join(home, ".claude.json"), { mcpServers: { whipster: {} } });
+      const before = readFileSync(path, "utf8");
+      expect(await connectAll(["claude"], places, failing(/ mcp /u))).toEqual([]);
+      expect(readFileSync(path, "utf8")).toBe(before);
+      expect(readJson(`${path}.whipster.bak`)).toEqual({ model: "opus" });
+    });
+
+    it("names the tool that failed, connects the next one and adds the missing router at the next start", async () => {
+      expect(await connectAll(["claude", "codex"], places, failing(/^claude /u))).toEqual(["claude is not fully connected: Error: not found"]);
+      expect(connections(home)).toMatchObject({ claude: true, codex: true });
+      const again = failing(/^never$/u);
+      expect(await connectAll(["claude"], places, again)).toEqual([]);
+      expect(again).toHaveBeenLastCalledWith(routerCommand("claude", true, places), home);
+    });
+
+    it.each([
+      ["[mcp_servers.whipster]"],
+      ['[mcp_servers."whipster"]'],
+      ["[ 'mcp_servers' . 'whipster' ] # mine"],
+      ['["mcp_servers"."whip\\u0073ter"]'],
+      ["[mcp_servers.whipster.env]\nA = '1'"],
+      ['[mcp_servers]\nwhipster = { command = "node", args = ["a"] }'],
+      ['[mcp_servers]\r\nwhipster.command = "node"\r\n'],
+      ["mcp_servers.whipster.command = 'node'"],
+      ["mcp_servers = { other = { command = 'x' }, \"whipster\" = { command = 'node' } }"],
+    ])("keeps the router entry the user wrote as %j", async (entry) => {
+      const path = join(home, ".codex", "config.toml");
+      mkdirSync(join(home, ".codex"));
+      writeFileSync(path, entry);
+      expect(await connectAll(["codex"], places, failing(/ mcp /u))).toEqual([]);
+      expect(routerConnections(home).codex).toBe(true);
+      expect(readFileSync(path, "utf8")).toBe(entry);
+    });
+
+    it.each([
+      ["a comment", "# [mcp_servers.whipster]\n"],
+      ["a long text", 'notes = """\n[mcp_servers.whipster]\n"""\nplain = \'\'\'\n[mcp_servers.whipster]\n\'\'\'\n'],
+      ["one quoted key with a dot", '["mcp_servers.whipster"]\n'],
+      ["another table", "[other.mcp_servers.whipster]\n[mcp_servers.whipster-old]\n"],
+      ["a list of tables", "servers = [\n  { mcp_servers.whipster = 1 }, # old\n]\n[[mcp]]\nat = 2026-12-23 10:00:00Z\nratio = -1.5e3\non = true\n"],
+    ])("adds the router when the name stands only in %s", async (_name, content) => {
+      mkdirSync(join(home, ".codex"));
+      writeFileSync(join(home, ".codex", "config.toml"), content);
+      const run = failing(/^never$/u);
+      expect(await connectAll(["codex"], places, run)).toEqual([]);
+      expect(run).toHaveBeenLastCalledWith(routerCommand("codex", true, places), home);
+    });
+
+    it.each([
+      ["codex", ".codex/config.toml", 'model = "x"\n[mcp_servers."whipster"\ncommand = "node"\n', "line 2 is not valid TOML"],
+      ["codex", ".codex/config.toml", 'model = """x\n[mcp_servers]\n', "line 1 is not valid TOML"],
+      ["codex", ".codex/config.toml", "model = x\n", "line 1 is not valid TOML"],
+      ["grok", ".grok/config.toml", "args = [1, 2\n[mcp_servers]\n", "line 2 is not valid TOML"],
+      ["claude", ".claude.json", '{ "mcpServers": ', "JSON"],
+    ] as const)("does not add the router to %s when %s is not clear: %j", async (client, file, content, reason) => {
+      const path = join(home, file);
+      mkdirSync(join(home, `.${client}`), { recursive: true });
+      writeFileSync(path, content);
+      const run = failing(/^never$/u);
+      const problems = await connectAll([client], places, run);
+      expect(problems).toEqual([expect.stringContaining(`${client} is not fully connected`)]);
+      expect(problems[0]).toContain(`${path} cannot be read, so the router was not added`);
+      expect(problems[0]).toContain(reason);
+      expect(run.mock.calls.map(([command]) => command)).toEqual(["node --version"]);
+      expect(readFileSync(path, "utf8")).toBe(content);
+    });
+
+    it("changes no settings when Node.js is missing", async () => {
+      expect(await connectAll(["claude", "opencode"], places, failing(/^node /u))).toEqual([NO_NODE]);
+      expect(connections(home)).toEqual({ claude: false, codex: false, grok: false, opencode: false });
+    });
   });
 
   it("brings hooks of connected tools up to date on start", async () => {

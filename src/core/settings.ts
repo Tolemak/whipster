@@ -43,6 +43,10 @@ export function isKnownCheck(checks: readonly string[], folder: string, command:
   });
 }
 
+export function isAllowedCommand({ askCommands, checks }: Pick<Settings, "askCommands" | "checks">, folder: string, command: string): boolean {
+  return !askCommands || isKnownCheck(checks, folder, command);
+}
+
 export function parseSettings(value: unknown): Settings {
   const raw = asObject(value);
   const max = raw.maxWhips;
@@ -54,6 +58,7 @@ export function parseSettings(value: unknown): Settings {
     rules: lines(raw.rules, DEFAULT_RULES),
     ownAgents: lines(raw.ownAgents, OWN_AGENTS),
     checks: lines(raw.checks, []),
+    askCommands: raw.askCommands !== false,
     whipMode: raw.whipMode === "manual" ? "manual" : "auto",
     maxWhips: typeof max === "number" && Number.isInteger(max) && max >= 1 && max <= MAX_WHIPS ? max : 3,
     turbo: raw.turbo === true,

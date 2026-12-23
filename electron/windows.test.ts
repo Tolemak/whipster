@@ -55,7 +55,19 @@ describe("SessionWindows", () => {
     await Promise.all([windows.remember("a", 5), windows.remember("a", 5), windows.remember("b", 6)]);
     await expect(windows.match(11, ["a", "b"])).resolves.toEqual(["a"]);
     await expect(windows.match(3, ["a", "b"])).resolves.toEqual(["a", "b"]);
-    await expect(windows.match(99, ["a", "b"])).resolves.toEqual([]);
+    await expect(windows.match(99, ["a", "b"])).resolves.toBeNull();
+  });
+
+  it.each([
+    ["is empty", ""],
+    ["lacks the asked process", "5 3 claude.exe\r\n"],
+  ])("does not know the caller when the process list %s, and finds it once a full list arrives", async (_name, output) => {
+    const full = "10 5 node.exe\r\n5 3 claude.exe\r\n";
+    const runner = vi.fn<Run>().mockResolvedValueOnce(full).mockResolvedValueOnce(output).mockResolvedValue(full);
+    const windows = new SessionWindows("win32", runner, () => true);
+    await windows.remember("claude-desktop:s", 5);
+    await expect(windows.match(10, ["claude-desktop:s"])).resolves.toBeNull();
+    await expect(windows.match(10, ["claude-desktop:s"])).resolves.toEqual(["claude-desktop:s"]);
   });
 
   it("matches a session only through its own agent, never through the app that hosts several", async () => {
@@ -112,8 +124,11 @@ describe("SessionWindows", () => {
     await expect(windows.hosts("claude-desktop:unknown", ROUTER_PROGRAM)).resolves.toBe(false);
   });
 
-  it("checks real processes", async () => {
+  it("checks real processes", async ({ onTestFinished }) => {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+    onTestFinished(() => {
+      child.kill();
+    });
     const pid = child.pid ?? 0;
     const windows = new SessionWindows("linux", vi.fn<Run>().mockResolvedValue(`${pid} 1 /usr/bin/claude\n`));
     await windows.remember("claude-cli:s", pid);

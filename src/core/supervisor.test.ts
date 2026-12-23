@@ -78,8 +78,16 @@ describe("approvals", () => {
     expect(supervisor.snapshot().approvals).toEqual([]);
     expect(session()?.state).toBe("working");
     expect(onCount).toHaveBeenCalledWith("denied", 1);
+  });
+
+  it("without a window tells the router that nobody can answer, and counts no refusal by the user", async () => {
+    supervisor = new Supervisor({ settings: () => settings, onChange: vi.fn<() => void>(), onCount, now: () => now, waitMs: 60_000, headless: true });
+    await fire("UserPromptSubmit");
     const current = session();
-    expect(current === undefined ? null : await supervisor.confirm(current, { toolName: "send_task", detail: "x", remembers: false }, 60_000)).toBe("deny");
+    expect(current === undefined ? null : await supervisor.confirm(current, { toolName: "send_task", detail: "x", remembers: false }, 60_000)).toBe("nobody");
+    expect(supervisor.snapshot().approvals).toEqual([]);
+    expect(session()?.state).toBe("working");
+    expect(onCount).not.toHaveBeenCalled();
   });
 
   it("asks for a background agent without listing it as a session", async () => {
@@ -93,6 +101,16 @@ describe("approvals", () => {
     supervisor.decide(approval?.id ?? "", "allow");
     expect(await answer).toBe("allow");
     expect(supervisor.snapshot().sessions).toEqual([]);
+  });
+
+  it("shows the panel the whole role of a passed task, however long", async () => {
+    await fire("UserPromptSubmit");
+    const role = { name: "example-role", text: "x".repeat(5000) };
+    const answer = supervisor.confirm(session()!, { toolName: "send_task", detail: "x", remembers: false, role }, 60_000);
+    const [approval] = supervisor.snapshot().approvals;
+    expect(approval?.role).toEqual(role);
+    supervisor.decide(approval?.id ?? "", "allow");
+    expect(await answer).toBe("allow");
   });
 
   it("ignores a decision for an unknown request", () => {

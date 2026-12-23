@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { request } from "node:http";
 import { homedir } from "node:os";
@@ -7,6 +8,7 @@ import { text } from "node:stream/consumers";
 import { fileURLToPath } from "node:url";
 
 const PROTOCOL = "2025-06-18";
+const HASH = createHash("sha256").update(readFileSync(fileURLToPath(import.meta.url))).digest("hex");
 const asked = process.argv[2] ?? "";
 const client = asked === "claude" && process.env.GROK_SESSION_ID ? "grok" : asked;
 
@@ -17,6 +19,8 @@ const INSTRUCTIONS = [
   "If the router is off or nobody can take the work, do it yourself and say so in one line. When no pool can do it, for example because it needs data, tools or access that only you have, a subagent may still start if its prompt has a line \"whipster:local: <why>\"; the user sees the reason.",
   "The user's own rules come first.",
 ].join(" ");
+
+const CLOSED = "Whipster was closed before it answered. This is not a refusal by the user. Try again when Whipster runs.";
 
 const tool = (name, description, properties = {}, required = []) => ({
   name,
@@ -132,7 +136,7 @@ function ask(body) {
         }
       }, reject);
     });
-    req.on("error", () => reject(new Error("Whipster is not running.")));
+    req.on("error", ({ code }) => reject(new Error(code === "ECONNREFUSED" ? "Whipster is not running." : CLOSED)));
     req.end(JSON.stringify(body));
   });
 }
@@ -143,7 +147,7 @@ async function call({ name, arguments: args = {} }) {
     if (started && !(delegates === "1" && run)) {
       throw new Error("This task was started by Whipster. Do it yourself.");
     }
-    const reply = await ask({ tool: name, args, pid: process.ppid, cwd: process.cwd(), ...(started ? { run } : {}) });
+    const reply = await ask({ tool: name, args, pid: process.ppid, cwd: process.cwd(), hash: HASH, ...(started ? { run } : {}) });
     return { content: [{ type: "text", text: reply.text }], isError: reply.error };
   } catch (error) {
     return { content: [{ type: "text", text: error.message }], isError: true };

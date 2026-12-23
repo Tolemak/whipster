@@ -64,6 +64,8 @@ export interface RouterTask {
   readonly background: boolean;
   readonly cwd: string;
   readonly workdir?: string;
+  readonly scope?: string;
+  readonly fromFolder?: string;
   readonly sentAt: number;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
@@ -141,6 +143,8 @@ function parseTask(value: unknown): RouterTask | null {
     background: raw.background === true,
     cwd: asString(raw.cwd),
     ...(asString(raw.workdir) === "" ? {} : { workdir: asString(raw.workdir) }),
+    ...(asString(raw.scope) === "" ? {} : { scope: asString(raw.scope) }),
+    ...(asString(raw.fromFolder) === "" ? {} : { fromFolder: asString(raw.fromFolder) }),
     sentAt: amount(raw.sentAt) ?? 0,
     startedAt: amount(raw.startedAt),
     endedAt: amount(raw.endedAt),

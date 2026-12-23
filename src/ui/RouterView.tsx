@@ -41,14 +41,15 @@ function detailsOf(task: RouterTask, text: Messages, lang: Lang): string {
   const spent = task.endedAt === null ? [] : [duration(task.endedAt - task.sentAt)];
   const tokens = task.tokens === null ? [] : [`${new Intl.NumberFormat(lang, { notation: "compact" }).format(task.tokens)} ${text.tokens}`];
   const reason = task.stopReason ?? task.failure;
-  const failure = reason === null ? [] : [reason === "permission" || reason === "max-turns" ? text.stops[reason] : text.failures[reason]];
+  const failure = reason === null ? [] : [reason === "permission" || reason === "max-turns" || reason === "no-report" ? text.stops[reason] : text.failures[reason]];
   const decision = task.decision === null ? [] : [text.decisions[task.decision]];
   return ["", ...spent, ...tokens, ...failure, ...decision].join(" · ");
 }
 
 const isWaiting = (task: RouterTask) => task.decision === "wait" && !isOpen(task);
 
-function Decision({ id, isChecked, text }: { readonly id: string; readonly isChecked: boolean; readonly text: Messages }) {
+function Decision({ task: { id, failure, stopReason }, text }: { readonly task: RouterTask; readonly text: Messages }) {
+  const isChecked = failure === null;
   const [notes, setNotes] = useState("");
   return (
     <span className="decide">
@@ -62,7 +63,7 @@ function Decision({ id, isChecked, text }: { readonly id: string; readonly isChe
       <button type="button" disabled={notes.trim() === ""} onClick={() => void window.whipster.decideChange(id, "redo", notes)}>
         {text.sendBack}
       </button>
-      {!isChecked && <small>{text.acceptBlocked}</small>}
+      {!isChecked && <small>{stopReason === "no-report" ? text.acceptUnknown : text.acceptBlocked}</small>}
     </span>
   );
 }
@@ -79,7 +80,7 @@ function Task({ task, text, lang, children }: { readonly task: RouterTask; reado
         {detailsOf(task, text, lang)}
         {task.role !== "" && ` · ${task.role}`}
       </span>
-      {isWaiting(task) && <Decision id={task.id} isChecked={task.failure === null} text={text} />}
+      {isWaiting(task) && <Decision task={task} text={text} />}
       {task.background && isOpen(task) && (
         <button type="button" onClick={() => void window.whipster.cancelTask(task.id)}>
           {text.stop}

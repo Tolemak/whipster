@@ -54,6 +54,11 @@ export interface Session {
   readonly quietMinutes: number;
 }
 
+export interface RoleText {
+  readonly name: string;
+  readonly text: string;
+}
+
 export interface Approval {
   readonly id: string;
   readonly sessionId: string;
@@ -63,6 +68,7 @@ export interface Approval {
   readonly detail: string;
   readonly handover: boolean;
   readonly remembers: boolean;
+  readonly role?: RoleText;
 }
 
 export type Choice = "allow" | "deny" | "pass";
@@ -86,6 +92,7 @@ export interface Settings {
   readonly rules: readonly string[];
   readonly ownAgents: readonly string[];
   readonly checks: readonly string[];
+  readonly askCommands: boolean;
   readonly whipMode: "auto" | "manual";
   readonly maxWhips: number;
   readonly turbo: boolean;

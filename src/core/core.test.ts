@@ -59,6 +59,7 @@ describe("parseSettings", () => {
     ]);
     expect(rules).toEqual(DEFAULT_RULES);
     expect([maxWhips, whipMode]).toEqual([3, "auto"]);
+    expect(parseSettings(null).askCommands).toBe(true);
   });
 
   it("cleans stored values", () => {

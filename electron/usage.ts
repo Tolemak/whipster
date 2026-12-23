@@ -8,8 +8,10 @@ import { asObject, asString } from "../src/core/json.ts";
 import { claudeReading, codexReading, grokReading, type Reading } from "../src/core/limits.ts";
 import { codexLineReader, readClaudeLine, type UsageEntry } from "../src/core/usage.ts";
 import { runCommand } from "./integrations.ts";
+import { killTree } from "./jobs.ts";
 
 const COMMAND_TIMEOUT_MS = 20_000;
+const EXIT_GRACE_MS = 1000;
 const CLAUDE_COMMAND = 'claude -p "/usage" --output-format json --setting-sources ""';
 
 export type LoggedClient = "claude" | "codex";
@@ -85,17 +87,20 @@ interface Question {
 
 function askTool(command: string, cwd: string, { hello, ready, ask }: Question): Promise<unknown> {
   return new Promise((resolve) => {
-    const child = spawn(command, { shell: true, cwd, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+    const detached = process.platform !== "win32";
+    const child = spawn(command, { shell: true, cwd, windowsHide: true, detached, stdio: ["pipe", "pipe", "ignore"] });
     const send = (message: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
     const finish = (result: unknown) => {
       clearTimeout(timer);
+      clearTimeout(leaving);
       child.stdin.end();
+      if (child.exitCode === null && child.signalCode === null) {
+        leaving = setTimeout(() => killTree(child), EXIT_GRACE_MS);
+      }
       resolve(result);
     };
-    const timer = setTimeout(() => {
-      finish(null);
-      child.kill();
-    }, COMMAND_TIMEOUT_MS);
+    let leaving: NodeJS.Timeout | undefined;
+    const timer = setTimeout(() => finish(null), COMMAND_TIMEOUT_MS);
     child.on("error", () => finish(null));
     child.on("close", () => finish(null));
     child.stdin.on("error", () => finish(null));

@@ -83,10 +83,11 @@ describe("config.json", () => {
     expect(readJson(config.path)).toMatchObject({ note: "mine", commands: { codex }, settings: { sound: false } });
   });
 
-  it("follows changes, keeps the last good settings and saves a broken file aside", async () => {
+  it("follows changes, keeps the last good settings and saves a broken file aside", async ({ onTestFinished }) => {
     const config = open();
     const changed = vi.fn<() => void>();
     const stop = config.watch(changed, 20);
+    onTestFinished(stop);
     await watchedFrom(config.path);
     write({ settings: { maxWhips: 2 } });
     await vi.waitFor(() => expect(config.settings.maxWhips).toBe(2), 15_000);

@@ -131,10 +131,13 @@ export class SessionWindows {
     this.lookups.delete(id);
   }
 
-  async match(pid: number, ids: readonly string[]): Promise<readonly string[]> {
+  async match(pid: number, ids: readonly string[]): Promise<readonly string[] | null> {
     const key = `pid:${pid}`;
     await this.remember(key, pid);
     const chain = this.owners.get(key) ?? [];
+    if (Number.isSafeInteger(pid) && pid > 0 && !this.owners.has(key)) {
+      return null;
+    }
     const agent = agentOf(ids[0] ?? "", chain);
     const own = chain.slice(0, chain.findIndex(([owner]) => owner === agent) + 1 || 1);
     const groups = own.map(([ancestor]) =>
@@ -145,8 +148,12 @@ export class SessionWindows {
 
   private async look(id: string, pid: number): Promise<void> {
     try {
-      const output = await this.list(LIST, "pid=,ppid=,comm=");
-      this.owners.set(id, ancestors(parse(output), pid));
+      const chain = ancestors(parse(await this.list(LIST, "pid=,ppid=,comm=")), pid);
+      if (chain.length === 0) {
+        this.owners.delete(id);
+      } else {
+        this.owners.set(id, chain);
+      }
     } catch {
       this.owners.delete(id);
     }

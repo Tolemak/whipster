@@ -50,6 +50,8 @@ The **Usage** tab shows what is left of each subscription and an estimated cost 
 
 ## Run from source
 
+You need Node.js 26 or newer.
+
 ```sh
 npm ci
 npm start
