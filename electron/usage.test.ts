@@ -88,7 +88,8 @@ describe("limits from the tools", () => {
     const pid = Number(readFileSync(mark, "utf8"));
     const isRunning = () => {
       try {
-        return process.kill(pid, 0);
+        process.kill(pid, 0);
+        return process.platform !== "linux" || !/\) [ZX] [^)]*$/u.test(readFileSync(`/proc/${pid}/stat`, "utf8"));
       } catch {
         return false;
       }

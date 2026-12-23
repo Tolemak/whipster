@@ -87,7 +87,8 @@ interface Question {
 
 function askTool(command: string, cwd: string, { hello, ready, ask }: Question): Promise<unknown> {
   return new Promise((resolve) => {
-    const child = spawn(command, { shell: true, cwd, windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
+    const detached = process.platform !== "win32";
+    const child = spawn(command, { shell: true, cwd, windowsHide: true, detached, stdio: ["pipe", "pipe", "ignore"] });
     const send = (message: object) => child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
     const finish = (result: unknown) => {
       clearTimeout(timer);
