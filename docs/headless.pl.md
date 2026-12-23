@@ -2,6 +2,13 @@
 
 Na serwerze bez pulpitu uruchom Whipstera z `--headless`: bez ikony w zasobniku, panelu i powiadomień, a mostek i Router działają dalej. Nikt nie kliknie w panelu, więc prośba, która czekałaby tam na odpowiedź, jest od razu odrzucana, chyba że dopuszczają ją reguły (komendy z listy, pule, które nie pytają, zapamiętane sprawdzenia). Narzędzia z wyłączonymi zatwierdzeniami w Whipsterze dalej pytają we własnym oknie. Pula, w której to ty decydujesz o gotowych zmianach, czeka na ciebie bez końca, więc ustaw w niej decyzję agenta prowadzącego. Router ustaw w `~/.whipster/config.json`.
 
+Na serwerze z Ubuntu 24.04 lub nowszym najpierw zainstaluj FUSE i biblioteki potrzebne do uruchomienia Electrona. Są potrzebne także bez środowiska graficznego. Bez GTK usługa kończy pracę z błędem `error while loading shared libraries: libgtk-3.so.0`.
+
+```sh
+sudo apt update
+sudo apt install libfuse2t64 libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libnotify4 libxss1 libxtst6 libatspi2.0-0t64 libsecret-1-0
+```
+
 ```sh
 ./Whipster.AppImage --headless --ozone-platform=headless
 ```
@@ -14,7 +21,7 @@ Dodaj `--connect` z narzędziami do podłączenia: `claude`, `codex`, `grok` lub
 ./Whipster.AppImage --headless --ozone-platform=headless --connect claude,codex
 ```
 
-Opcja robi to samo co **Podłącz** i **Podłącz router** w panelu, ale bez pytania: dodaje hooki Whipstera do ustawień każdego narzędzia, np. `~/.claude/settings.json` i `~/.codex/hooks.json`, oraz uruchamia `claude mcp add` lub `codex mcp add`. Dotychczasowe ustawienia zostają, a ich kopia trafia obok do pliku `.whipster.bak`. Potem zacznij w narzędziu nową sesję.
+Ta opcja działa jak **Podłącz** i **Podłącz router** w panelu. Nie pyta o zgodę. Whipster dodaje hooki do plików ustawień, np. `~/.claude/settings.json` i `~/.codex/hooks.json`. Zachowuje dotychczasowe ustawienia. Przed zmianą istniejącego pliku zapisuje obok jego kopię z końcówką `.whipster.bak`. W przypadku OpenCode kopiuje wtyczkę bez tworzenia kopii zapasowej. Dla Claude i Codex uruchamia odpowiednio `claude mcp add` lub `codex mcp add`. Potem zacznij w narzędziu nową sesję.
 
 - Narzędzia i Node.js 24 lub nowszy muszą być zainstalowane dla tego samego użytkownika i dostępne w `PATH` jego powłoki logowania.
 - Podłączone już narzędzie zostaje bez zmian, więc opcja może zostać w usłudze na stałe.
@@ -85,5 +92,3 @@ sudo journalctl -k --grep userns_create
 - Druga wypisuje `whipster (unconfined)`, gdy profil jest wczytany.
 - Trzecia pokazuje procesy pomocnicze Chromium. Żaden nie może mieć `--no-sandbox`. Numer tego bez `--no-zygote-sandbox` wstaw zamiast `PID`: dwie lub więcej liczb po `NSpid` oznaczają, że sandbox działa.
 - Ostatnia pokazuje, czego AppArmor odmówił. Nie powinno być nowych wierszy o Whipsterze.
-
-Jeśli w logu jest informacja o braku `libfuse.so.2`, uruchom `sudo apt install libfuse2t64`.

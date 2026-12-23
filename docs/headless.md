@@ -2,6 +2,13 @@
 
 On a server with no desktop, start Whipster with `--headless`: no tray, no panel and no notifications, the bridge and the Router keep working. Nobody can click in the panel, so a request that would wait there is denied at once, unless the rules allow it (listed commands, pools that do not ask, remembered checks). Tools whose approvals are off in Whipster still ask in their own window. A pool where you decide about finished changes waits for you forever, so give it the lead agent as the decider. Set up the Router in `~/.whipster/config.json`.
 
+On Ubuntu 24.04 and newer, install FUSE and the libraries Electron needs before you start Whipster. You need them even on a server without a desktop. Without GTK, the service exits with `error while loading shared libraries: libgtk-3.so.0`.
+
+```sh
+sudo apt update
+sudo apt install libfuse2t64 libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libnotify4 libxss1 libxtst6 libatspi2.0-0t64 libsecret-1-0
+```
+
 ```sh
 ./Whipster.AppImage --headless --ozone-platform=headless
 ```
@@ -14,7 +21,7 @@ Add `--connect` with the tools to connect: `claude`, `codex`, `grok` or `opencod
 ./Whipster.AppImage --headless --ozone-platform=headless --connect claude,codex
 ```
 
-It does what **Connect** and **Connect router** do in the panel, without asking: it adds Whipster's hooks to the settings of each tool, such as `~/.claude/settings.json` and `~/.codex/hooks.json`, and runs `claude mcp add` or `codex mcp add`. Settings that were there before are kept, with a copy in a `.whipster.bak` file next to them. Then start a new session in the tool.
+This option works like **Connect** and **Connect router** in the panel. It does not ask for confirmation. Whipster adds hooks to settings files such as `~/.claude/settings.json` and `~/.codex/hooks.json`. It keeps your existing settings. Before editing an existing file, it saves a copy next to it with the suffix `.whipster.bak`. For OpenCode, it copies the plugin without making a backup. For Claude and Codex, it runs `claude mcp add` or `codex mcp add`, respectively. Then start a new session in the tool.
 
 - The tools and Node.js 24 or newer must be installed for the same user and be on the `PATH` of their login shell.
 - A tool that is already connected is left as it is, so the option can stay in the service.
@@ -85,5 +92,3 @@ sudo journalctl -k --grep userns_create
 - The second prints `whipster (unconfined)` when the profile is loaded.
 - The third lists the Chromium helper processes. None may have `--no-sandbox`. Put the number of the one without `--no-zygote-sandbox` in place of `PID`: two or more numbers after `NSpid` mean that the sandbox works.
 - The last shows what AppArmor refused. There should be no new lines about Whipster.
-
-If the log says that `libfuse.so.2` is missing, run `sudo apt install libfuse2t64`.
