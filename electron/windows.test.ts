@@ -112,8 +112,11 @@ describe("SessionWindows", () => {
     await expect(windows.hosts("claude-desktop:unknown", ROUTER_PROGRAM)).resolves.toBe(false);
   });
 
-  it("checks real processes", async () => {
+  it("checks real processes", async ({ onTestFinished }) => {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+    onTestFinished(() => {
+      child.kill();
+    });
     const pid = child.pid ?? 0;
     const windows = new SessionWindows("linux", vi.fn<Run>().mockResolvedValue(`${pid} 1 /usr/bin/claude\n`));
     await windows.remember("claude-cli:s", pid);

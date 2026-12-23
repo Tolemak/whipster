@@ -227,6 +227,7 @@ describe("App", () => {
     expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ maxWhips: 5 }));
     expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ sound: false }));
     expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ startAtLogin: false }));
+    expect(api.saveSettings).toHaveBeenCalledWith(expect.objectContaining({ askCommands: false }));
     change("label:nth-of-type(8) textarea", "C:/a\n\n C:/b ", "focusout");
     expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ folders: ["C:/a", "C:/b"] }));
     change("label:nth-of-type(9) textarea", "npm test", "focusout");
@@ -466,14 +467,15 @@ describe("App", () => {
 
     it("shows usage by day, tool and model", async () => {
       const row = { input: 100, output: 100, cacheRead: 800, cacheWrite: 0, cacheLong: 0, requests: 3 };
-      const day = dayOf(Date.now());
+      const noon = new Date().setHours(12, 0, 0, 0);
+      const day = dayOf(noon);
       api.getUsage.mockResolvedValueOnce({
         at: 1,
         rows: [
           { ...row, day, client: "claude", model: "claude-x", cost: 2 },
           { ...row, day, client: "codex", model: "gpt-y", cost: null },
-          { ...row, day: dayOf(Date.now() - 10 * 86_400_000), client: "claude", model: "claude-old", cost: 40 },
-          { ...row, day: dayOf(Date.now() - 80 * 86_400_000), client: "claude", model: "claude-ancient", cost: 1 },
+          { ...row, day: dayOf(noon - 10 * 86_400_000), client: "claude", model: "claude-old", cost: 40 },
+          { ...row, day: dayOf(noon - 80 * 86_400_000), client: "claude", model: "claude-ancient", cost: 1 },
         ],
       });
       await act(async () => button("Zużycie").click());
@@ -506,6 +508,25 @@ describe("App", () => {
       expect(container.querySelectorAll(".tasks li button")).toHaveLength(2);
       act(() => button("Pokaż wszystkie zadania").click());
       expect(container.querySelectorAll(".tasks .parts li")).toHaveLength(9);
+    });
+
+    it("opens the report of a task older than the short list once all tasks are shown", () => {
+      const base = { fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "done" };
+      const tasks = parseTasks(Array.from({ length: 9 }, (_, index) => ({ ...base, id: String(index + 1), result: `Report ${index + 1}.` })));
+      act(() => push({ ...STATE, tasks }));
+      expect(container.querySelector(".tasks")?.textContent).not.toContain("Report 1.");
+      act(() => button("Pokaż wszystkie zadania").click());
+      const oldest = container.querySelector(".tasks > ul > li:last-child details");
+      act(() => oldest?.querySelector("summary")?.click());
+      expect([oldest?.hasAttribute("open"), oldest?.querySelector("pre")?.textContent]).toEqual([true, "Report 1."]);
+      expect(container.querySelector(".tasks")?.textContent).not.toContain("Pokaż wszystkie zadania");
+    });
+
+    it("counts a missing final report apart from failed checks", () => {
+      const run = { at: Date.now(), source: "codex", pool: "tests", moved: false, ms: 1000, tokens: null } as const;
+      const runs = [{ ...run, failure: "no-report" }, { ...run, failure: "check" }] as const;
+      act(() => push({ ...STATE, history: { ...STATE.history, runs } }));
+      expect(container.querySelector(".stats")?.textContent).toContain("Nieukończone: nieudane sprawdzenie 1, brak raportu końcowego 1");
     });
 
     it("shows the role and report of a delegated task and lets the user decide about its change", () => {
@@ -561,6 +582,11 @@ describe("App", () => {
       act(() => push({ ...STATE, tasks: [{ ...task, state: "failed", failure: "check", stopReason: "max-turns", endedAt: 305_000 }] }));
       expect(container.querySelector(".tasks")?.textContent).toContain("5 min 4 s · limit tur");
       expect(container.querySelector(".tasks")?.textContent).not.toContain("nieudane sprawdzenie");
+      act(() => push({ ...STATE, tasks: [{ ...task, state: "failed", failure: "check", stopReason: "no-report", decision: "wait", place: "C:/copy", endedAt: 305_000 }] }));
+      expect(container.querySelector(".tasks")?.textContent).toContain("5 min 4 s · brak raportu końcowego · zmiana czeka na decyzję");
+      expect(container.querySelector(".tasks")?.textContent).not.toContain("nieudane sprawdzenie");
+      expect(button("Przyjmij").disabled).toBe(true);
+      expect(container.querySelector(".decide")?.textContent).toContain("nie wiadomo, czy sprawdzenie przeszło");
     });
 
     it("shows how agents and pools did", () => {
@@ -639,6 +665,27 @@ describe("approval card in the panel", () => {
     act(() => vi.advanceTimersByTime(600));
     act(() => button(label).click());
     expect(api.decide).toHaveBeenCalledWith("1", choice);
+  });
+
+  it("lets the user open and scroll the full role text by keyboard, in Polish and English, without answering", () => {
+    const role = { name: "example-role", text: `Check the cart. ${"x".repeat(3000)} The end.` };
+    act(() => push({ ...STATE, approvals: [{ ...approval, role }, { ...approval, id: "2" }] }));
+    const [withRole, without] = container.querySelectorAll(".approval");
+    const details = withRole?.querySelector("details");
+    const summary = details?.querySelector("summary");
+    expect(details?.open).toBe(false);
+    expect(summary?.textContent).toBe("Pełna treść roli: example-role");
+    act(() => summary?.click());
+    expect(details?.open).toBe(true);
+    const full = details?.querySelector<HTMLElement>('[role="region"]');
+    expect(full?.textContent).toBe(role.text);
+    expect(full?.getAttribute("aria-label")).toBe("Pełna treść roli: example-role");
+    act(() => full?.focus());
+    expect(document.activeElement).toBe(full);
+    expect(without?.querySelector("details")).toBeNull();
+    expect(api.decide).not.toHaveBeenCalled();
+    act(() => button("English").click());
+    expect(container.querySelector(".approval summary")?.textContent).toBe("Full role text: example-role");
   });
 });
 

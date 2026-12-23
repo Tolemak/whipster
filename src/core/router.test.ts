@@ -17,7 +17,7 @@ const pool = (extra: object = {}) => ({ id: "t", name: "tests", providers: ["cod
 const using = (extra: object = {}, rest: object = {}) =>
   parseRouting({ flows: [{ id: "f", name: "Team", main: "claude-desktop", pools: [pool(extra)] }], active: "f", ...rest });
 const left = (remaining: number): Reading => typedReading(remaining, Date.now());
-const confirm = vi.fn<(session: Session, request: Request) => Promise<Answer>>();
+const confirm = vi.fn<(session: Session, request: Request) => Promise<Answer | "nobody">>();
 const ended = (report: string, failure: JobResult["failure"] = null): JobResult => ({ failure, stopReason: null, report, tokens: null, place: "" });
 const stop = vi.fn<() => void>();
 const launch = vi.fn<RouterOptions["launch"]>();
@@ -111,6 +111,61 @@ describe("roles and task ratings", () => {
     });
   });
 
+  it("gives an open session the original instructions when the role is deleted before that session takes the task", async () => {
+    const available = roles();
+    router = new Router({ ...options(), roles: () => available });
+    await send(lead, { role: "example-role" });
+    available.delete("example-role");
+    expect(router.onStop(codex, "", false)).toContain("\nExample instructions\n\nTest the cart");
+  });
+
+  it("sends a change back with the original instructions when the role is deleted after the task ran", async () => {
+    routing = using({ background: true, decider: "lead" });
+    const available = roles();
+    router = new Router({ ...options(), roles: () => available });
+    await send(lead, { role: "example-role", check: "npm test" });
+    launch.mock.calls[0]?.[1]({ ...ended("Done"), place: "C:/runs/cart" });
+    available.delete("example-role");
+    expect((await router.call(lead, "decide_change", { id: "1", verdict: "redo", notes: "Add prices" })).error).toBe(false);
+    expect(launch.mock.calls[1]?.[0]).toMatchObject({ text: "Example instructions\n\nTest the cart", notes: "Add prices" });
+  });
+
+  it.each([
+    ["the role folder is no longer set", (): null => null, "rolesDir is not set. Available roles: none"],
+    ["the role file cannot be read", () => new Map([["example-role", (): string => { throw new Error("gone"); }]]), "Cannot read role example-role. Available roles: example-role"],
+    ["the role grew over its limit", () => new Map([["example-role", () => "a".repeat(20_001)]]), "Role example-role has 20001 characters, at most 20000 are allowed. Ask the user to shorten its file."],
+  ] as const)("starts nobody and keeps the change for a decision when %s after a restart", async (_name, later, text) => {
+    routing = using({ background: true, decider: "lead" });
+    router = new Router({ ...options(), roles });
+    await send(lead, { role: "example-role", check: "npm test" });
+    launch.mock.calls[0]?.[1]({ ...ended("Done"), place: "C:/runs/cart" });
+    router = new Router({ ...options(), roles: later, saved: router.saved() });
+    expect(await router.call(lead, "decide_change", { id: "1", verdict: "redo", notes: "Add prices" })).toEqual({ error: true, text });
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(router.snapshot()[0]).toMatchObject({ state: "done", decision: "wait", rounds: 0, place: "C:/runs/cart", earlier: text });
+  });
+
+  it("accepts a role of 20000 characters and refuses a longer one with its size, without sending the task", async () => {
+    routing = using({ background: true });
+    const texts = new Map([["fits", () => `${"a".repeat(20_000)}\n`], ["long", () => "a".repeat(20_001)]]);
+    router = new Router({ ...options(), roles: () => texts });
+    expect(await send(lead, { role: "long" })).toEqual({
+      error: true, text: "Role long has 20001 characters, at most 20000 are allowed. Ask the user to shorten its file.",
+    });
+    expect(router.snapshot()).toEqual([]);
+    expect((await send(lead, { role: "fits" })).error).toBe(false);
+    expect(launch.mock.calls[0]?.[0].text).toBe(`${"a".repeat(20_000)}\n\nTest the cart`);
+  });
+
+  it("hands the approval the full role text next to the shortened one", async () => {
+    routing = using({ background: true, ask: true });
+    const instructions = `${"a".repeat(600)}${"b".repeat(50)}`;
+    router = new Router({ ...options(), roles: () => new Map([["tester", () => `${instructions}\n`]]) });
+    await send(lead, { role: "tester" });
+    await send(lead);
+    expect(confirm.mock.calls.map(([, request]) => request.role)).toEqual([{ name: "tester", text: instructions }, undefined]);
+  });
+
   it("delivers instructions longer than 2000 characters in full without reducing the task allowance", async () => {
     routing = using({ background: true });
     const instructions = "Review the cart. ".repeat(125) + "Check prices last.";
@@ -121,6 +176,22 @@ describe("roles and task ratings", () => {
     });
     await send(lead, { role: "tester", task });
     expect(launch.mock.calls[0]?.[0].text).toBe(`${instructions}\n\n${task}`);
+  });
+
+  it("shows the user the start of long role instructions, marked as cut, and still sends the agent all of them", async () => {
+    routing = using({ background: true, ask: true });
+    const instructions = `${"a".repeat(600)}${"b".repeat(50)}`;
+    router = new Router({ ...options(), roles: () => new Map([["tester", () => instructions]]) });
+    await send(lead, { role: "tester" });
+    expect(confirm.mock.calls[0]?.[1].detail).toBe(`Role: tester\n${"a".repeat(600)}\n[+50]\n\nTest the cart`);
+    expect(launch.mock.calls[0]?.[0].text).toBe(`${instructions}\n\nTest the cart`);
+  });
+
+  it("shows the user short role instructions whole and without a cut mark", async () => {
+    routing = using({ background: true, ask: true });
+    router = new Router({ ...options(), roles });
+    await send(lead, { role: "example-role" });
+    expect(confirm.mock.calls[0]?.[1].detail).toBe("Role: example-role\nExample instructions\n\nTest the cart");
   });
 
   it("omits unconfigured roles from discovery and refuses a role without a directory", async () => {
@@ -424,6 +495,39 @@ describe("Router", () => {
     expect((await send(lead)).text).toContain("closed");
   });
 
+  it("tells the sender that nobody can approve without a window, and records no answer of the user", async () => {
+    routing = using({ ask: true });
+    confirm.mockResolvedValueOnce("nobody");
+    const reply = await send(lead);
+    expect(reply).toEqual({ error: true, text: expect.stringContaining("runs without a window, so nobody can approve") });
+    expect(reply.text).not.toContain("did not approve");
+    expect(router.snapshot()).toEqual([]);
+    expect(router.past().answers).toEqual([]);
+  });
+
+  it.each([
+    ["deny", "The user did not approve"],
+    ["expired", "The user did not answer in time"],
+  ] as const)("tells the sender about the answer %s and records it", async (answer, text) => {
+    routing = using({ ask: true });
+    confirm.mockResolvedValueOnce(answer);
+    expect(await send(lead)).toEqual({ error: true, text: expect.stringContaining(text) });
+    expect(router.past().answers).toEqual([expect.objectContaining({ answer })]);
+  });
+
+  it("tells the sender that Whipster was closed before the user answered, and records no answer of the user", async () => {
+    routing = using({ ask: true });
+    const asking = vi.fn<RouterOptions["confirm"]>((_session, _request, signal) => new Promise((resolve) => signal?.addEventListener("abort", () => resolve("expired"))));
+    router = new Router({ ...options(), confirm: asking });
+    const sent = send(lead);
+    router.stopAll();
+    expect(await sent).toEqual({
+      error: true, text: "Whipster was closed before the user answered, so the task was not sent. This is not a refusal. Send it again when Whipster runs.",
+    });
+    expect(router.snapshot()).toEqual([]);
+    expect(router.past().answers).toEqual([]);
+  });
+
   it("lets only the lead start work and stops endless passing", async () => {
     expect((await send(codex)).text).toContain("Only the lead");
     await send(lead);
@@ -553,6 +657,67 @@ describe("background work", () => {
     const refused = await send(moved, { folder: "C:/work" });
     expect(refused.text).toContain("inside C:/work/shop,");
     expect((await send({ ...lead, cwd: `${FOLDER}/cart` }, { folder: `${FOLDER}/menu` })).error).toBe(true);
+  });
+
+  it("lets a session that moved to an outside worktree send work to another project under the allowed folder it was opened in", async () => {
+    router = new Router({ ...options(), inScope: ({ cwd }) => cwd.startsWith(FOLDER) });
+    const moved = { ...lead, cwd: "D:/trees/shop-fix", root: FOLDER };
+    sessions = [moved];
+    expect((await send(moved, { folder: `${FOLDER}/menu` })).error).toBe(false);
+    expect(launch.mock.calls[0]?.[0]).toMatchObject({ cwd: `${FOLDER}/menu` });
+  });
+
+  it.each([{}, { root: "D:/elsewhere" }])("refuses a session working outside the allowed folders with %j", async (opened) => {
+    router = new Router({ ...options(), inScope: ({ cwd }) => cwd.startsWith(FOLDER) });
+    const outside = { ...lead, cwd: "D:/trees/shop-fix", ...opened };
+    sessions = [outside];
+    expect(await send(outside, { folder: `${FOLDER}/menu` })).toEqual({ error: true, text: "This session is not part of the active flow." });
+    expect(router.snapshot()).toEqual([]);
+  });
+
+  it("keeps the folder that let the lead in with a delegated task after a restart, and still loads tasks stored without it", async () => {
+    routing = using({ background: true, delegate: true });
+    const configured = { ...options(), inScope: ({ cwd }: Session) => cwd.startsWith(FOLDER), runners: () => ({ codex: { read: ["own"], run: [], edit: [], report: [] } }) };
+    router = new Router(configured);
+    const moved = { ...lead, cwd: "D:/trees/shop-fix", root: FOLDER };
+    sessions = [moved];
+    expect((await send(moved, { delegate: true })).error).toBe(false);
+    const saved = JSON.parse(JSON.stringify(router.saved())) as { tasks: Record<string, unknown>[] };
+    const reloaded = (tasks: readonly object[]) => new Router({ ...configured, saved: { ...saved, tasks } }).snapshot()[0];
+    expect(reloaded(saved.tasks)).toMatchObject({ id: "1", cwd: "D:/trees/shop-fix", scope: FOLDER });
+    const old = reloaded(saved.tasks.map(({ scope: _scope, ...task }) => task));
+    expect(old).toMatchObject({ id: "1", cwd: "D:/trees/shop-fix", brief: "Test the cart", delegate: true });
+    expect(old).not.toHaveProperty("scope");
+  });
+
+  it("stops a delegate in an outside worktree once the lead's folder is no longer allowed", async () => {
+    routing = using({ background: true, delegate: true });
+    let allowed = FOLDER;
+    router = new Router({
+      ...options(),
+      inScope: ({ cwd }) => cwd.startsWith(allowed),
+      runners: () => ({ codex: { read: ["own"], run: [], edit: [], report: [] } }),
+    });
+    const moved = { ...lead, cwd: "D:/trees/shop-fix", root: FOLDER };
+    sessions = [moved];
+    await send(moved, { delegate: true });
+    const delegate = { ...person("codex", moved.cwd, "background:1"), scope: FOLDER };
+    allowed = "C:/other";
+    expect(await send(delegate)).toEqual({ error: true, text: "This session is not part of the active flow." });
+    allowed = FOLDER;
+    expect((await send(delegate)).error).toBe(false);
+    expect(router.snapshot()[1]).toMatchObject({ parentId: "1", cwd: moved.cwd, toSource: "grok" });
+  });
+
+  it("tells only the lead which background pools accept delegate: true", async () => {
+    const listed = async (from: Session) => (await router.call(from, "list_agents", {})).text;
+    routing = using({ background: true, delegate: true });
+    expect(await listed(lead)).toContain("- tests (accepts delegate: true): codex");
+    expect(await listed(codex)).toContain("- tests: grok");
+    routing = using({ background: true });
+    expect(await listed(lead)).toContain("- tests: codex");
+    routing = using({ background: false, delegate: true });
+    expect(await listed(lead)).toContain("- tests: codex");
   });
 
   it("starts the agent with the model and effort set for the difficulty", async () => {

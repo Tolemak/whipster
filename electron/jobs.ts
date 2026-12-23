@@ -7,6 +7,7 @@ import { setTimeout as schedule } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
 import { amount, oneOf, STOP_REASONS, type Failure, type StopReason } from "../src/core/history.ts";
 import { asArray, asObject, asString, isObject, type JsonObject } from "../src/core/json.ts";
+import { shorten } from "../src/core/ledger.ts";
 import { canonical, isInside } from "../src/core/policy.ts";
 import {
   briefOf,
@@ -50,6 +51,10 @@ interface Outcome {
   readonly stderr: string;
 }
 
+interface FiledResult extends JobResult {
+  readonly file?: string;
+}
+
 interface Run {
   readonly job: Job;
   readonly options: JobOptions;
@@ -60,7 +65,7 @@ interface Run {
   readonly onPlace: (place: string) => void;
 }
 
-function killTree(child: ChildProcess): void {
+export function killTree(child: ChildProcess): void {
   if (child.pid === undefined || (IS_WINDOWS && child.exitCode !== null)) {
     return;
   }
@@ -311,7 +316,19 @@ async function builtIn(run: Run, cwd: string, text: string, session = ""): Promi
   return { failure: failureOf(ok && !signal.aborted, stopReason), stopReason, report, tokens, place: "" };
 }
 
-function ownResult(outcome: Outcome, fields: readonly string[], check: string): JobResult {
+function textIn(path: string): string {
+  try {
+    return readFileSync(path, "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
+function withFile(report: string, file: string): string {
+  return file === "" || shorten(report) === report.trim() ? report : `${report}\n\nFull report: ${file}`;
+}
+
+function ownResult(outcome: Outcome, fields: readonly string[], check: string): FiledResult {
   const summary = summaryOf(outcome.stdout) ?? {};
   const path = fields.map((field) => asString(summary[field])).find((value) => value !== "") ?? "";
   let stopReason = oneOf(STOP_REASONS, summary.stopReason);
@@ -321,16 +338,14 @@ function ownResult(outcome: Outcome, fields: readonly string[], check: string): 
   const place = summary.removed === true ? "" : asString(summary.worktree);
   const unverified = check !== "" && place !== "" && summary.tests !== "pass";
   const failedCheck = stopReason === null && (outcome.ok ? unverified : summary.tests === "fail");
-  let report = reportOf(outcome);
-  try {
-    report = readFileSync(path, "utf8").trim() || report;
-  } catch {
-    report = reportOf(outcome);
-  }
+  const written = textIn(path);
+  const isSilent = failedCheck && summary.tests !== "fail" && written === "";
+  const failure = failedCheck ? "check" : failureOf(outcome.ok, stopReason);
   return {
-    failure: failedCheck ? "check" : failureOf(outcome.ok, stopReason),
-    stopReason,
-    report,
+    failure: isSilent ? "no-report" : failure,
+    stopReason: isSilent ? "no-report" : stopReason,
+    report: written || reportOf(outcome),
+    file: written === "" ? "" : path,
     tokens: amount(summary.tokens) ?? tokensOf(outcome),
     place,
   };
@@ -646,7 +661,7 @@ async function judge({ job, options, name, brief, temp, signal }: Run): Promise<
   }
 }
 
-async function read(run: Run, text: string): Promise<JobResult> {
+async function read(run: Run, text: string): Promise<FiledResult> {
   const { job, options, name, brief, signal } = run;
   const own = ownRunner(options.runners, job);
   if (own !== undefined) {
@@ -662,7 +677,7 @@ function filesIn(folder: string): string {
   return listed(all.map((entry) => join(entry.parentPath, entry.name).slice(folder.length + 1).replaceAll("\\", "/")).join("\n"));
 }
 
-async function runHere(run: Run): Promise<JobResult> {
+async function runHere(run: Run): Promise<FiledResult> {
   const { job } = run;
   const output = join(job.cwd, job.output ?? "");
   const isGit = await rootOf(job.cwd).then(
@@ -691,7 +706,7 @@ async function runHere(run: Run): Promise<JobResult> {
   };
 }
 
-async function perform(run: Run): Promise<JobResult> {
+async function perform(run: Run): Promise<FiledResult> {
   const { job, options, brief, temp } = run;
   mkdirSync(temp, { recursive: true });
   try {
@@ -734,10 +749,11 @@ export function startJob(
       onPlace(next);
     },
   };
-  const complete = (result: JobResult) => {
-    const report = job.token === undefined ? result.report : result.report.replaceAll(job.token, "***");
-    const safe = { ...result, report };
-    finish(late.aborted ? { ...safe, failure: "timeout", stopReason: "timeout", report: `It ran out of time.\n\n${report}` } : safe);
+  const complete = ({ file = "", ...result }: FiledResult) => {
+    const text = late.aborted ? `It ran out of time.\n\n${result.report}` : result.report;
+    const full = job.judges ? text : withFile(text, file);
+    const report = job.token === undefined ? full : full.replaceAll(job.token, "***");
+    finish(late.aborted ? { ...result, failure: "timeout", stopReason: "timeout", report } : { ...result, report });
   };
   perform(run).then(
     complete,

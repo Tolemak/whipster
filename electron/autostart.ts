@@ -1,8 +1,10 @@
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { CLIENTS, type Client } from "../src/core/types.ts";
 
 export const HIDDEN_FLAG = "--hidden";
 export const HEADLESS_FLAG = "--headless";
+export const CONNECT_FLAG = "--connect";
 
 /** What the system needs to start the app at login: Electron's login item on Windows and macOS, a desktop entry on Linux. */
 export type LoginStart =
@@ -49,4 +51,19 @@ export function startsHidden(argv: readonly string[], openedAtLogin: boolean, hi
 /** Started without a tray or a panel, for a server with no desktop. */
 export function runsHeadless(argv: readonly string[]): boolean {
   return argv.includes(HEADLESS_FLAG);
+}
+
+export function toolsToConnect(argv: readonly string[]): readonly Client[] {
+  const lists = argv.flatMap((arg, index) => {
+    if (arg === CONNECT_FLAG) {
+      return [argv[index + 1] ?? ""];
+    }
+    return arg.startsWith(`${CONNECT_FLAG}=`) ? [arg.slice(CONNECT_FLAG.length + 1)] : [];
+  });
+  const names = lists.flatMap((list) => list.split(",")).map((name) => name.trim());
+  const unknown = names.find((name) => !CLIENTS.some((client) => client === name));
+  if (unknown !== undefined) {
+    throw new Error(`${CONNECT_FLAG} takes ${CLIENTS.join(", ")}, separated by commas, not "${unknown}".`);
+  }
+  return CLIENTS.filter((client) => names.includes(client));
 }

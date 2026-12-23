@@ -1,8 +1,8 @@
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readCcSwitch, readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs } from "./usage.ts";
 import { makeHome, removeHome } from "./test-home.ts";
 
@@ -70,6 +70,35 @@ describe("limits from the tools", () => {
       });
     `);
     expect((await readGrokLimit(tmpdir(), command))?.remaining).toBe(99);
+  });
+
+  it("closes a Codex server that answered but keeps running after its input ends", async ({ onTestFinished }) => {
+    const mark = join(home, "pid");
+    const command = script(`
+      import { writeFileSync } from "node:fs";
+      import { createInterface } from "node:readline";
+      writeFileSync(${JSON.stringify(mark)}, String(process.pid));
+      setInterval(() => {}, 1000);
+      createInterface({ input: process.stdin }).on("line", (line) => {
+        const { id } = JSON.parse(line);
+        if (id) console.log(JSON.stringify({ id, result: { rateLimits: { primary: { usedPercent: 20, windowDurationMins: 300 } } } }));
+      });
+    `);
+    expect((await readCodexLimit(tmpdir(), command))?.remaining).toBe(80);
+    const pid = Number(readFileSync(mark, "utf8"));
+    const isRunning = () => {
+      try {
+        return process.kill(pid, 0);
+      } catch {
+        return false;
+      }
+    };
+    onTestFinished(() => {
+      if (isRunning()) {
+        process.kill(pid);
+      }
+    });
+    await vi.waitFor(() => expect(isRunning()).toBe(false), 15_000);
   });
 
   it("gives up when the Codex server ends at once", async () => {

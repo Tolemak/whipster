@@ -1,5 +1,5 @@
-import { randomBytes } from "node:crypto";
-import { realpathSync, statSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
@@ -7,14 +7,17 @@ import { currentLimits, type Readings } from "../src/core/limits.ts";
 import { Router } from "../src/core/router.ts";
 import { addToShift, currentShift, type Counter } from "../src/core/shift.ts";
 import { Supervisor } from "../src/core/supervisor.ts";
-import { checkLine, isKnownCheck } from "../src/core/settings.ts";
+import { checkLine, isAllowedCommand } from "../src/core/settings.ts";
 import { AUTHOR_URL, REPO_URL } from "../src/keys.ts";
 import { CLIENTS, type AppState, type Choice, type Client, type Source } from "../src/core/types.ts";
 import {
   configPath,
   connect,
+  connectAll,
   connections,
   disconnect,
+  hasNode,
+  NO_NODE,
   refreshHook,
   upgradeHooks,
   routerCommand,
@@ -22,7 +25,7 @@ import {
   runCommand,
   type Places,
 } from "./integrations.ts";
-import { loginStart, runsHeadless, startsHidden, writeEntry } from "./autostart.ts";
+import { loginStart, runsHeadless, startsHidden, toolsToConnect, writeEntry } from "./autostart.ts";
 import { CatWindow } from "./cat-window.ts";
 import { ConfigFile } from "./config.ts";
 import { settleChange, startJob } from "./jobs.ts";
@@ -102,9 +105,9 @@ const router: Router = new Router({
   inScope: (session) => supervisor.inScope(session),
   realPath,
   repoOf: repoOfWorktree,
-  confirm: (session, { title, detail, remembers }, signal) =>
-    supervisor.confirm(session, { toolName: title, detail, remembers }, waitMs(session.source), signal),
-  isKnownCheck: (folder, check) => isKnownCheck(config.settings.checks, folder, check),
+  confirm: (session, { title, ...request }, signal) =>
+    supervisor.confirm(session, { toolName: title, ...request }, waitMs(session.source), signal),
+  isKnownCheck: (folder, check) => isAllowedCommand(config.settings, folder, check),
   rememberCheck: (folder, check) =>
     config.saveSettings({ ...config.settings, checks: [...config.settings.checks, checkLine(folder, check)] }),
   canLaunch: (client) => connected[client],
@@ -327,15 +330,20 @@ function applyLoginStart(): void {
   }
 }
 
-function hasNode(): Promise<boolean> {
-  return runCommand("node --version", places.data).then(
-    () => true,
-    () => false,
-  );
-}
-
 async function applyLoginPath(): Promise<void> {
   process.env.PATH = (await loginPath(process.platform, process.env.SHELL)) ?? process.env.PATH;
+}
+
+async function connectListed(clients: readonly Client[]): Promise<void> {
+  const problems = await connectAll(clients, places);
+  problems.forEach((problem) => console.error(problem));
+  connected = connections(places.home);
+  routerConnected = routerConnections(places.home);
+  const ready = clients.filter((client) => connected[client] && routerConnected[client]);
+  if (ready.length > 0) {
+    console.log(`Connected: ${ready.join(", ")}. Sessions started from now on use Whipster.`);
+  }
+  broadcast();
 }
 
 async function setConnected(client: Client, wanted: boolean): Promise<void> {
@@ -350,8 +358,8 @@ async function setConnected(client: Client, wanted: boolean): Promise<void> {
   if (response !== 0) {
     return;
   }
-  if (wanted && !(await hasNode())) {
-    dialog.showErrorBox("Whipster", "Node.js was not found. Whipster's hooks need it: install it from https://nodejs.org and connect again.");
+  if (wanted && !(await hasNode(places.data))) {
+    dialog.showErrorBox("Whipster", NO_NODE);
     return;
   }
   try {
@@ -437,12 +445,14 @@ function createTray(): void {
 }
 
 async function start(): Promise<void> {
-  app.setAppUserModelId("pl.tolemak.whipster");
+  const listed = headless ? toolsToConnect(process.argv) : [];
+  app.setAppUserModelId(app.isPackaged ? "pl.tolemak.whipster" : "pl.tolemak.whipster.dev");
   await app.whenReady();
   refreshHook(places);
   upgradeHooks(places);
   const token = randomBytes(32).toString("hex");
-  const port = await listen(createBridgeServer({ supervisor, windows, router, token, onTurnEnd }));
+  const bridgeHash = createHash("sha256").update(readFileSync(join(places.bridge, "whipster-mcp.mjs"))).digest("hex");
+  const port = await listen(createBridgeServer({ supervisor, windows, router, token, bridgeHash, onTurnEnd }));
   writeJson(join(places.data, "bridge.json"), { port, token });
   registerIpc();
   if (!headless) {
@@ -470,6 +480,9 @@ async function start(): Promise<void> {
     }
   }
   await applyLoginPath();
+  if (listed.length > 0) {
+    await connectListed(listed);
+  }
   void refreshLimits();
   void usage().catch(() => {});
 }
@@ -505,5 +518,8 @@ if (app.requestSingleInstanceLock()) {
     app.quit();
   });
 } else {
+  if (headless) {
+    console.error("Whipster is already running for this user, so this start did nothing.");
+  }
   app.quit();
 }

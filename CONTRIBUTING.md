@@ -4,7 +4,7 @@ For a larger change, open an issue first. Report security problems as described 
 
 ## Setup
 
-You need Node.js 24 or newer and Git.
+You need Node.js 26 or newer and Git. The app runs on the Node.js 24 bundled with Electron, and the hooks in `bridge` run on the Node.js of the user, 24 or newer. Code in `electron` and `bridge` must work on Node.js 24, so `@types/node` stays at 24.
 
 ```sh
 npm ci

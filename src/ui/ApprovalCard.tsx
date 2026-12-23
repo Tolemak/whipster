@@ -11,6 +11,7 @@ interface Props {
 }
 
 export function ApprovalCard({ approval, text }: Props) {
+  const { role } = approval;
   const [ready, setReady] = useState(false);
   useEffect(() => {
     const timer = setTimeout(() => setReady(true), GUARD_MS);
@@ -27,6 +28,14 @@ export function ApprovalCard({ approval, text }: Props) {
       </strong>
       <small>{approval.cwd}</small>
       <pre>{approval.detail}</pre>
+      {role !== undefined && (
+        <details>
+          <summary>{text.fullRole(role.name)}</summary>
+          <pre role="region" aria-label={text.fullRole(role.name)} tabIndex={0}>
+            {role.text}
+          </pre>
+        </details>
+      )}
       {approval.remembers && <small>{text.remembers}</small>}
       <div className="choices">
         <button type="button" className="allow" disabled={!ready} onClick={() => choose("allow")}>

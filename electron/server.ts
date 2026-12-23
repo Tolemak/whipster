@@ -5,7 +5,7 @@ import { asObject, asString } from "../src/core/json.ts";
 import { isInside } from "../src/core/policy.ts";
 import { formatReply } from "../src/core/replies.ts";
 import type { RouterTask } from "../src/core/ledger.ts";
-import type { Router } from "../src/core/router.ts";
+import type { Caller, Router } from "../src/core/router.ts";
 import { keyOf, type Supervisor } from "../src/core/supervisor.ts";
 import { clientOf } from "../src/core/limits.ts";
 import { CLIENTS, type Client, type Session } from "../src/core/types.ts";
@@ -13,6 +13,9 @@ import type { SessionWindows } from "./windows.ts";
 import { belongsToFolder, copyOf } from "./worktree.ts";
 
 const BODY_LIMIT = 4 * 1024 * 1024;
+const MISMATCHED =
+  "The Whipster bridge of this session is a different version than Whipster, so some parameters may be lost. Start a new session to load the current one.";
+const WARNED_TOOLS: ReadonlySet<string> = new Set(["list_agents", "send_task"]);
 export const ROUTER_PROGRAM = /whipster-mcp\.mjs"? [a-z]+$/u;
 
 function authorized(request: IncomingMessage, token: string): boolean {
@@ -40,6 +43,7 @@ export interface Bridge {
   readonly windows: SessionWindows;
   readonly router: Router;
   readonly token: string;
+  readonly bridgeHash: string;
   readonly onTurnEnd: (client: Client, hitLimit: boolean) => void;
 }
 
@@ -63,6 +67,9 @@ async function sessionsOf(client: Client, pid: number, cwd: string, { supervisor
     pid,
     sessions.map(({ id }) => id),
   );
+  if (ids === null) {
+    return [];
+  }
   const near = sessions.filter((session) =>
     ids.length === 0 ? isInside(session.cwd, cwd) && !windows.isTracked(session.id) : ids.includes(session.id),
   );
@@ -71,11 +78,23 @@ async function sessionsOf(client: Client, pid: number, cwd: string, { supervisor
   return found.length === 1 ? found : near;
 }
 
-function runSession({ to, toSource, cwd }: RouterTask): Session {
-  return { id: to, source: toSource, cwd, state: "working", tasks: [], whips: 0, armed: false, lastSeen: Date.now(), transcript: "", quietMinutes: 0 };
+function runSession({ to, toSource, cwd, scope }: RouterTask): Caller {
+  const session: Session = { id: to, source: toSource, cwd, state: "working", tasks: [], whips: 0, armed: false, lastSeen: Date.now(), transcript: "", quietMinutes: 0 };
+  return scope === undefined ? session : { ...session, scope };
 }
 
-async function route(client: Client, payload: unknown, bridge: Bridge, signal: AbortSignal): Promise<object> {
+interface Reply {
+  readonly text: string;
+  readonly error: boolean;
+}
+
+function withWarning(reply: Reply, client: Client, payload: unknown, bridgeHash: string): Reply {
+  const { run, tool, hash } = asObject(payload);
+  const isExempt = client === "opencode" || run !== undefined || !WARNED_TOOLS.has(asString(tool));
+  return isExempt || hash === bridgeHash ? reply : { ...reply, text: `${reply.text}\n${MISMATCHED}` };
+}
+
+async function route(client: Client, payload: unknown, bridge: Bridge, signal: AbortSignal): Promise<Reply> {
   const raw = asObject(payload);
   if (raw.run !== undefined) {
     const task = bridge.router.taskOfRun(asString(raw.run), client);
@@ -112,7 +131,8 @@ async function answer(
   }
   const payload: unknown = JSON.parse(await readBody(request));
   if (request.url === `/router/${client}`) {
-    return { status: 200, body: JSON.stringify(await route(client, payload, bridge, signal)) };
+    const reply = await route(client, payload, bridge, signal);
+    return { status: 200, body: JSON.stringify(withWarning(reply, client, payload, bridge.bridgeHash)) };
   }
   const event = normalize(client, String(request.headers["x-entrypoint"] ?? ""), payload);
   if (event !== null) {

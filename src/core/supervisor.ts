@@ -3,7 +3,7 @@ import { asString } from "./json.ts";
 import { isInside, isSafeCall } from "./policy.ts";
 import type { Counter } from "./shift.ts";
 import { applyTasks, openTasks } from "./tasks.ts";
-import type { AgentEvent, Approval, Choice, Reply, Session, Settings, Snapshot, Task } from "./types.ts";
+import type { AgentEvent, Approval, Choice, Reply, RoleText, Session, Settings, Snapshot, Task } from "./types.ts";
 
 export const WHIP_PREFIX = "Whipster:";
 const OWN_TOOLS = /^mcp__whipster__[a-z_]+$/u;
@@ -47,6 +47,7 @@ interface Question {
   readonly detail: string;
   readonly handover: boolean;
   readonly remembers: boolean;
+  readonly role?: RoleText;
 }
 
 function textsOf(value: unknown): readonly string[] {
@@ -214,7 +215,10 @@ export class Supervisor {
     }
   }
 
-  async confirm(session: Session, question: Omit<Question, "handover">, waitMs: number, signal?: AbortSignal): Promise<Answer> {
+  async confirm(session: Session, question: Omit<Question, "handover">, waitMs: number, signal?: AbortSignal): Promise<Answer | "nobody"> {
+    if (this.options.headless === true) {
+      return "nobody";
+    }
     const reply = await this.ask(session, { ...question, handover: true }, waitMs, signal);
     const current = this.sessions.get(session.id);
     if (current !== undefined) {

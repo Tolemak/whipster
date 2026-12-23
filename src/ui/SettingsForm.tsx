@@ -142,6 +142,14 @@ export function SettingsForm({ settings, text }: Props) {
           onBlur={(event) => change({ ownAgents: splitLines(event.target.value) })}
         />
       </label>
+      <label className="inline">
+        <input
+          type="checkbox"
+          checked={settings.askCommands}
+          onChange={(event) => change({ askCommands: event.target.checked })}
+        />
+        {text.askCommands}
+      </label>
       <label>
         {text.checks}
         <textarea

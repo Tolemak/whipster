@@ -19,7 +19,11 @@ export function belongsToFolder(cwd: string, folder: string): boolean {
 
 export function repoOfWorktree(folder: string): string | null {
   try {
-    const link = join(folder, ".git");
+    const root = rootOf(realpathSync(folder));
+    if (root === null) {
+      return null;
+    }
+    const link = join(root, ".git");
     const file = readFileSync(link, "utf8");
     const repo = mainRepoOf(file);
     const entry = /^gitdir:\s*(.+?)\s*$/mu.exec(file)?.[1];
@@ -34,13 +38,20 @@ export function repoOfWorktree(folder: string): string | null {
   }
 }
 
-function checkoutOf(folder: string): { readonly root: string; readonly repo: string } | null {
-  const found = statSync(join(folder, ".git"), { throwIfNoEntry: false });
-  if (found === undefined) {
-    return dirname(folder) === folder ? null : checkoutOf(dirname(folder));
+function rootOf(folder: string): string | null {
+  if (statSync(join(folder, ".git"), { throwIfNoEntry: false }) !== undefined) {
+    return folder;
   }
-  const repo = found.isDirectory() ? folder : repoOfWorktree(folder);
-  return repo === null ? null : { root: folder, repo: canonical(realpathSync.native(repo)) };
+  return dirname(folder) === folder ? null : rootOf(dirname(folder));
+}
+
+function checkoutOf(folder: string): { readonly root: string; readonly repo: string } | null {
+  const root = rootOf(folder);
+  if (root === null) {
+    return null;
+  }
+  const repo = statSync(join(root, ".git")).isDirectory() ? root : repoOfWorktree(root);
+  return repo === null ? null : { root, repo: canonical(realpathSync.native(repo)) };
 }
 
 export function copyOf(folder: string, reported: string, place = ""): string {

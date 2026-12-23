@@ -53,6 +53,14 @@ describe("runners", () => {
     expect(retryOf({ ...job, token: "t" }, "failed")).toContain("You lead this task");
   });
 
+  it("tells an agent without a token to do the whole task itself", () => {
+    const alone = "Do the whole task yourself; the Whipster tools are not available in this run.";
+    expect(briefOf(job)).toContain(alone);
+    expect(briefOf({ ...job, check: "" })).toContain(alone);
+    expect(retryOf(job, "failed")).toContain(alone);
+    expect(briefOf({ ...job, token: "t" })).not.toContain(alone);
+  });
+
   it("fills in the user's own command word by word", () => {
     const { codex, grok } = parseRunners({
       codex: { read: ["tool", "ask", "{folder}"], edit: ["tool", "{folder}", "{run}", "{brief}", "{check}"], report: ["file"] },

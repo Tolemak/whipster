@@ -8,6 +8,7 @@ import { backup, readJson, writeJson } from "./store.ts";
 
 const MCP_FILE = "whipster-mcp.mjs";
 const COMMAND_TIMEOUT_MS = 30_000;
+export const NO_NODE = "Node.js was not found. Whipster's hooks need it: install it from https://nodejs.org and connect again.";
 export type RouterClient = Exclude<Client, "opencode">;
 
 export interface Places {
@@ -132,4 +133,33 @@ function hasRouter(client: Client, home: string): boolean {
 
 export function routerConnections(home: string): Record<Client, boolean> {
   return Object.fromEntries(CLIENTS.map((client) => [client, hasRouter(client, home)])) as Record<Client, boolean>;
+}
+
+export function hasNode(cwd: string, run: typeof runCommand = runCommand): Promise<boolean> {
+  return run("node --version", cwd).then(
+    () => true,
+    () => false,
+  );
+}
+
+export async function connectAll(clients: readonly Client[], places: Places, run: typeof runCommand = runCommand): Promise<readonly string[]> {
+  if (!(await hasNode(places.data, run))) {
+    return [NO_NODE];
+  }
+  const problems = await Promise.all(
+    clients.map(async (client) => {
+      try {
+        if (!isConnected(client, places.home)) {
+          connect(client, places);
+        }
+        if (client !== "opencode" && !hasRouter(client, places.home)) {
+          await run(routerCommand(client, true, places), places.data);
+        }
+        return "";
+      } catch (error) {
+        return `${client} is not fully connected: ${String(error)}`;
+      }
+    }),
+  );
+  return problems.filter((problem) => problem !== "");
 }

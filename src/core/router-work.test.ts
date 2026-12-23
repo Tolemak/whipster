@@ -6,7 +6,7 @@ import { parseTasks, shorten, trimmed, type RouterTask } from "./ledger.ts";
 import { currentLimits, typedReading } from "./limits.ts";
 import { Router, type Request, type RouterOptions } from "./router.ts";
 import { briefOf, judgeBrief, verdictIn, type JobResult, type Runners } from "./runners.ts";
-import { checkLine, isKnownCheck, parseSettings } from "./settings.ts";
+import { checkLine, isAllowedCommand, isKnownCheck, parseSettings } from "./settings.ts";
 import type { Session } from "./types.ts";
 
 const FOLDER = "C:/work/shop";
@@ -31,6 +31,7 @@ let sessions: Session[];
 let now: number;
 let router: Router;
 let turbo: boolean;
+let askCommands: boolean;
 const OWN = { read: ["own"], run: [], edit: ["own"], report: [] };
 let runners: Runners;
 
@@ -44,7 +45,7 @@ const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}) =
     inScope: () => true,
     realPath,
     confirm,
-    isKnownCheck: (_folder, check) => check === "npm run known",
+    isKnownCheck: (folder, check) => isAllowedCommand(parseSettings({ askCommands, checks: [checkLine(FOLDER, "npm run known")] }), folder, check),
     rememberCheck,
     canLaunch: (client) => client !== "opencode",
     launch,
@@ -64,6 +65,7 @@ const clients = () => launch.mock.calls.map(([job]) => job.client);
 beforeEach(() => {
   now = 1_000_000;
   turbo = false;
+  askCommands = true;
   runners = { codex: OWN, grok: OWN };
   routing = flow();
   limits = {};
@@ -280,6 +282,18 @@ describe("the check command", () => {
     expect([isKnownCheck(checks, FOLDER, "npm test"), isKnownCheck(checks, FOLDER, "npm test2"), isKnownCheck(["x"], FOLDER, "x")]).toEqual([true, false, false]);
   });
 
+  it("starts new commands and work with output without asking when the user turned the question off, unless the pool asks", async () => {
+    askCommands = false;
+    await send({ check: "node own-check.mjs" });
+    await send({ output: "var/research/" });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(rememberCheck).not.toHaveBeenCalled();
+    expect(launch.mock.calls.map(([job]) => [job.check, job.output])).toEqual([["node own-check.mjs", ""], ["", "var/research/"]]);
+    routing = flow({ ask: true });
+    await send({ check: "node other-check.mjs" });
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
   it("asks once per folder before an agent runs commands and writes results", async () => {
     const { text } = await send({ output: "var/research/" });
     expect(text).toContain("started in the background");
@@ -349,6 +363,34 @@ describe("a decision about a change", () => {
     expect(router.snapshot()[0]).toMatchObject({ decision: "wait", ...changed });
     await decide("reject");
     expect(router.snapshot()[0]).toMatchObject({ decision: "reject", place: "" });
+  });
+
+  it("names redo with notes and reject as the way out of a failed check, and where the change stays", async () => {
+    await send({ check: "npm test" });
+    end(0, { ...changed, failure: "check" });
+    expect(await decide("accept")).toEqual({
+      error: true,
+      text: "The check has not passed, so the change cannot be accepted. Send it back with verdict redo and notes, or put it aside with verdict reject. It stays in C:/runs/a",
+    });
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it("tells the lead that the final report is missing, keeps the change readable and lets them send it back", async () => {
+    await send({ check: "npm test" });
+    end(0, { ...changed, failure: "no-report", stopReason: "no-report", report: "" });
+    router = open(JSON.parse(JSON.stringify(router.saved())));
+    expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "no-report", decision: "wait", ...changed });
+    const text = await read();
+    expect(text).toContain("The agent ended without a final report, so it is not known whether the check passed.");
+    expect(text).toContain("separate worktree: C:/runs/a");
+    expect(text).not.toContain("check has not passed");
+    expect(await decide("accept")).toMatchObject({ error: true, text: expect.stringMatching(/without a final report.+verdict redo and notes.+verdict reject.+C:\/runs\/a$/u) });
+    expect((await decide("redo", "Write the report")).error).toBe(false);
+    expect(launch.mock.calls[1]?.[0]).toMatchObject({ ...changed, notes: "Write the report" });
+    expect(router.snapshot()[0]).toMatchObject({ state: "working", failure: null, stopReason: null });
+    expect(router.past().runs).toMatchObject([{ failure: "no-report" }]);
+    end(1, { ...changed, report: "Prices added" });
+    expect(await read()).not.toContain("no-report");
   });
 
   it("allows acceptance after the correction passes the failed check", async () => {

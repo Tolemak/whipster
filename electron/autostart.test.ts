@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { HEADLESS_FLAG, HIDDEN_FLAG, loginStart, runsHeadless, startsHidden, writeEntry } from "./autostart.ts";
+import { CONNECT_FLAG, HEADLESS_FLAG, HIDDEN_FLAG, loginStart, runsHeadless, startsHidden, toolsToConnect, writeEntry } from "./autostart.ts";
 import { makeHome, removeHome } from "./test-home.ts";
 
 const plan = { platform: "win32" as NodeJS.Platform, packaged: true, enabled: true, home: "/home/ola", appImage: undefined };
@@ -51,6 +51,28 @@ describe("startsHidden", () => {
     expect(startsHidden(["whipster"], true, true)).toBe(true);
     expect(startsHidden(["whipster"], false, true)).toBe(false);
     expect(startsHidden(["whipster", HIDDEN_FLAG], true, false)).toBe(false);
+  });
+});
+
+describe("toolsToConnect", () => {
+  it.each([
+    ["the next argument", [CONNECT_FLAG, "claude,codex"]],
+    ["the same argument, with a space and a repeated name", [`${CONNECT_FLAG}=codex, claude,codex`]],
+    ["two options", [CONNECT_FLAG, "codex", CONNECT_FLAG, "claude"]],
+  ])("reads each listed tool once from %s", (_name, args) => {
+    expect(toolsToConnect(["whipster", HEADLESS_FLAG, ...args])).toEqual(["claude", "codex"]);
+  });
+
+  it("connects nothing without the option", () => {
+    expect(toolsToConnect(["whipster", HEADLESS_FLAG, "claude"])).toEqual([]);
+  });
+
+  it.each([
+    ["a tool Whipster does not know", [CONNECT_FLAG, "claude,cursor"], 'not "cursor"'],
+    ["another option instead of a list", [CONNECT_FLAG, HEADLESS_FLAG], 'not "--headless"'],
+    ["a missing list", [CONNECT_FLAG], 'not ""'],
+  ])("refuses %s and names the tools it takes", (_name, args, given) => {
+    expect(() => toolsToConnect(["whipster", ...args])).toThrow(`--connect takes claude, codex, grok, opencode, separated by commas, ${given}`);
   });
 });
 

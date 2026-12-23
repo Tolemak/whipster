@@ -127,6 +127,11 @@
           },
           "description": "Check commands you have allowed, each as: folder $ command. The command (run: commands and network) allows tasks with output in that folder."
         },
+        "askCommands": {
+          "type": "boolean",
+          "default": true,
+          "description": "Ask before a check command or a task with output that is new in a folder. Off: they start without asking; a pool with ask still asks."
+        },
         "whipMode": {
           "enum": [
             "auto",

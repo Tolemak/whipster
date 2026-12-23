@@ -1,10 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { build } from "vite";
 import { describe, expect, it } from "vitest";
+import { makeHome, removeHome } from "./test-home.ts";
 
 describe("release", () => {
   it.each(["index.html", "cat.html"])("restricts packaged %s to local scripts, styles and images before its first asset request", async (name) => {
@@ -39,13 +39,13 @@ describe("release", () => {
     }
   });
 
-  it.runIf(process.platform === "linux")("prints and saves only installer hashes when a previous checksum list exists", () => {
+  it.runIf(process.platform === "linux")("prints and saves only installer hashes when a previous checksum list exists", async () => {
     const workflow = readFileSync(".github/workflows/release.yml", "utf8");
     const command = workflow.match(/- run: (sha256sum .+)/u)?.[1];
     if (!command) {
       throw new Error("Missing checksum step");
     }
-    const cwd = mkdtempSync(join(tmpdir(), "whipster-release-"));
+    const cwd = makeHome("release");
     try {
       const installers = ["Whipster Setup.exe", "Whipster.dmg", "Whipster.AppImage"];
       const list = join(cwd, "SHA256SUMS.txt");
@@ -59,7 +59,7 @@ describe("release", () => {
         installers.map((name) => `${createHash("sha256").update(name).digest("hex")}  ${name}`).sort(),
       );
     } finally {
-      rmSync(cwd, { recursive: true, force: true });
+      await removeHome(cwd);
     }
   });
 });
