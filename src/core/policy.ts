@@ -20,29 +20,8 @@ export const DEFAULT_RULES: readonly string[] = [
 
 const SHELL_SYNTAX = /[;&|<>`$(){}\r\n%^!\\"'*?[\]#]/u;
 const UNSAFE_ARGUMENT = /^(?:--outp|--ext|--textc|--no-ind)|\.\.|^[/~]|^[a-z]:/iu;
-const HIDDEN_PATH = /(?:[=:,]|^-\w+)[/~]|[=,][a-z]:/iu;
-const CHECKER =
-  /^(?:npm|pnpm|yarn|bun|node|deno|tsc|vitest|jest|eslint|oxlint|pytest|python3?|py|uv|ruff|mypy|cargo|go|php|composer|phpunit|make|dotnet|mvn|gradle|bundle|rake|(?:\.\/)?(?:gradlew|mvnw|vendor\/bin\/[\w-]+))$/u;
-const AUTO_INSTALL = /^(?:--yes|-y)(?:=|$)/iu;
-const PACKAGE_RUNNER = /^(?:npx|bunx|uvx|pipx|dlx|pnx)$/iu;
-const PYTHON_INSTALLER = /^(?:pip[\d.]*|easy_install|ensurepip)(?:\.__main__)?$/iu;
-const INSTALL = /^(?:i|in|ins|inst\w*|isnt\w*|isntall|install-\w+|it|cit|a|add|up|update|upgrade|udpate|link|ln|pack)$/iu;
-const FETCHERS: readonly (readonly [RegExp, RegExp])[] = [
-  [/^(?:npm|pnpm|yarn|bun)$/u, /^(?:exec|x|create|init|global)$/iu],
-  [/^(?:python3?|py)$/u, /^-m(?:pip|easy_install|ensurepip)/iu],
-  [/^pip[\d.]*$/u, /^(?:install|download|wheel)$/iu],
-  [/^easy_install$/u, /./u],
-  [/^uv$/u, /^(?:(?:tool|pip|add)$|--with(?:=|$))/iu],
-  [/^go$/u, /^(?:get|install|-mod=mod)$|@/iu],
-  [/^cargo$/u, /^(?:install|add)$/iu],
-  [/^composer$/u, /^(?:require|req|r|global|create-project)$/iu],
-  [/^bundle$/u, /^add$/iu],
-  [/^dotnet$/u, /^(?:add|tool|install)$/iu],
-  [/^deno$/u, /^(?:(?:add|install)$|npm:|jsr:|https?:)/iu],
-  [/^(?:mvn|(?:\.\/)?mvnw)$/u, /^[^:=]+:[^:]+:|^dependency:get$/u],
-];
-const OUTWARD = /(?:^|:)(?:publish|unpublish|deploy|release|push|upload|login)(?:$|:)|^(?:-g|--global|--location=global)$/iu;
-const SENSITIVE =
+export const HIDDEN_PATH = /(?:[=:,]|^-\w+)[/~]|[=,][a-z]:/iu;
+export const SENSITIVE =
   /(?:^|[\\/:=])(?:\.env[^\\/]*|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.git-credentials|auth\.json|credentials[^\\/]*|secrets?[^\\/]*|id_(?:rsa|ed25519|ecdsa)[^\\/]*|[^\\/]*\.(?:pem|key|pfx|p12|kdbx))(?:$|[\\/])/iu;
 const OUTSIDE_GLOB = /\.\.|^[/~\\]|^[a-z]:/iu;
 const HIDDEN_GLOB = /(?:^|[\\/])\.|\.[^\\/]*[*?[\]]/u;
@@ -92,31 +71,6 @@ export function isSafeCommand(command: string, rules: readonly string[]): boolea
       return false;
     }
     return !rule.endsWith(" *") || !words.slice(1).some((word) => UNSAFE_ARGUMENT.test(word));
-  });
-}
-
-function runsPackage(words: readonly string[]): boolean {
-  return words.slice(1).some((word) => PACKAGE_RUNNER.test(word)) || words.some((_, index) => fetches(words.slice(index)));
-}
-
-function fetches([program = "", ...args]: readonly string[]): boolean {
-  const command = program.replace(/^.*\//u, "").replace(/\.(?:phar|exe|cmd|bat|__main__)$/iu, "");
-  if (/^(?:python3?|py)$/u.test(command) && args.some((arg, index) => arg === "-m" && PYTHON_INSTALLER.test(args[index + 1] ?? ""))) {
-    return true;
-  }
-  const install = /^(?:npm|pnpm|yarn|bun)$/u.test(command) ? args.findIndex((arg) => INSTALL.test(arg)) : -1;
-  if (install >= 0 && args.slice(install + 1).some((arg) => !arg.startsWith("-"))) {
-    return true;
-  }
-  return FETCHERS.some(([tool, word]) => tool.test(command) && args.some((arg) => word.test(arg)));
-}
-
-export function isPlainCheck(check: string): boolean {
-  return check.split(" && ").every((part) => {
-    const words = part.trim().split(/\s+/u);
-    const isUnsafe = (word: string) =>
-      [UNSAFE_ARGUMENT, HIDDEN_PATH, SENSITIVE, OUTWARD, AUTO_INSTALL].some((pattern) => pattern.test(word));
-    return CHECKER.test(words[0] ?? "") && !SHELL_SYNTAX.test(part) && !words.some(isUnsafe) && !runsPackage(words);
   });
 }
 

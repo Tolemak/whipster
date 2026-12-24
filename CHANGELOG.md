@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- In a pool that does not ask and where an agent decides, any program or script inside the project can be the check: `.venv/bin/pytest`, `cd server && uv run pytest`, `bash scripts/check.sh`. Whipster still asks about dangerous commands, such as `sudo`, publishing, paths outside the project, pipes and inline code.
+- The approval request, and the refusal without a window, name the word that needs approval and say how to change the command. The refusal asks the agent to correct the check and send the task again before it does the work itself.
+- Claude Code and Grok in the background may run the commands of the approved check themselves, and the task asks them to do it before they end. Commands after `cd` and commands with special characters, such as brackets, commas or `*`, are left to Whipster.
 - Sessions that ended without a word no longer look alive: after 2 hours without a sign of life they move to **Inactive sessions**, and their tasks no longer stay open for good. The lists of sessions and of tasks in the Router tab show 10 entries, those at work or waiting for a decision first, with **Show more** and a separate section for ended and inactive ones.
 - A check that could not run is no longer shown as a failed check. The report says why: a command that was not found, a setup step that failed or Java that is missing. When the reason is not clear, the check stays failed.
 - A failed check and one that could not run show the step, the exit code, signal or time limit and the end of the output in the report, the task and the Router tab, with secrets hidden. A command of your own can report the same with `failedCheck`.
