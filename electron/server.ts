@@ -47,10 +47,15 @@ export interface Bridge {
   readonly onTurnEnd: (client: Client, hitLimit: boolean) => void;
 }
 
+export function dropSession(id: string, { windows, router }: Pick<Bridge, "windows" | "router">): void {
+  router.drop(id);
+  windows.forget(id);
+}
+
 export function forgetClosed({ supervisor, windows, router }: Pick<Bridge, "supervisor" | "windows" | "router">): void {
   for (const { id } of supervisor.snapshot().sessions) {
     if (windows.isClosed(id)) {
-      router.drop(id);
+      dropSession(id, { windows, router });
       supervisor.forget(id);
     }
   }
@@ -152,7 +157,7 @@ async function answer(
       forgetClosed(bridge);
     }
     if (event.kind === "end") {
-      router.drop(keyOf(event));
+      dropSession(keyOf(event), { windows, router });
     }
   }
   const reply = event === null ? null : formatReply(client, await supervisor.handle(event, signal));

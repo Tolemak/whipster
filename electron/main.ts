@@ -30,7 +30,7 @@ import { loginStart, runsHeadless, startsHidden, toolsToConnect, writeEntry } fr
 import { CatWindow } from "./cat-window.ts";
 import { ConfigFile } from "./config.ts";
 import { settleChange, startJob } from "./jobs.ts";
-import { createBridgeServer, forgetClosed, listen, screenSpawn } from "./server.ts";
+import { createBridgeServer, dropSession, forgetClosed, listen, screenSpawn } from "./server.ts";
 import { keeper, readJson, writeJson } from "./store.ts";
 import { foreignRows, parseLedger, parsePrices, recordUsage, reportOf, type Prices, type UsageReport } from "../src/core/usage.ts";
 import { readCcSwitch, readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs, type LoggedClient } from "./usage.ts";
@@ -94,7 +94,7 @@ const supervisor = new Supervisor({
   handOver: (session, lastMessage, waitsForUser) => router.onStop(session, lastMessage, waitsForUser),
   isAlive: (id) => windows.isTracked(id),
   hasTask: (id) => router.hasTask(id),
-  onForget: (id) => router.drop(id),
+  onForget: (id) => dropSession(id, { windows, router }),
   headless,
 });
 const saveTasks = keeper(tasksFile, () => router.saved());

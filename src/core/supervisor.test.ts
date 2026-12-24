@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { liveAgents } from "./live.ts";
 import { normalize } from "./normalize.ts";
 import { parseSettings } from "./settings.ts";
 import { localReason, Supervisor, WHIP_PREFIX } from "./supervisor.ts";
@@ -294,10 +295,10 @@ describe("silence", () => {
   it("flags a working agent whose transcript stopped growing", async () => {
     await fire("UserPromptSubmit", { transcript_path: "/log" });
     now += 12 * MINUTE;
-    supervisor.refresh(() => now - MINUTE);
-    expect(session()?.quietMinutes).toBe(0);
     supervisor.refresh(() => 0);
     expect(session()?.quietMinutes).toBe(12);
+    supervisor.refresh(() => now - MINUTE);
+    expect(session()?.quietMinutes).toBe(0);
     await fire("UserPromptSubmit");
     expect(session()).toMatchObject({ quietMinutes: 0, transcript: "/log" });
   });
@@ -474,7 +475,7 @@ describe("inactivity", () => {
     pass(HOUR);
     now += 8 * HOUR;
     supervisor.refresh(() => 0);
-    expect(session()).toMatchObject({ inactive: false, quietMinutes: 0 });
+    expect(session()).toMatchObject({ inactive: false, quietMinutes: 60 });
     expect(other()?.inactive).toBe(true);
     now += 14 * HOUR;
     supervisor.refresh(() => 0);
@@ -485,6 +486,74 @@ describe("inactivity", () => {
     now += 8 * HOUR;
     supervisor.refresh(() => 0);
     expect(session()?.inactive).toBe(true);
+  });
+
+  it("keeps a silent session with an open task for a day, then lets the task end", async () => {
+    tasked.add(ID);
+    await fire("UserPromptSubmit");
+    pass(24 * HOUR - STEP);
+    expect(session()?.inactive).toBe(false);
+    expect(onForget).not.toHaveBeenCalled();
+    pass(STEP);
+    expect(session()).toBeUndefined();
+    expect(onForget.mock.calls).toEqual([[ID]]);
+  });
+
+  it("never forgets a session while a request waits for an answer", async () => {
+    await fire("UserPromptSubmit");
+    const answer = supervisor.confirm(session()!, { toolName: "send_task", detail: "x", remembers: false }, 60_000);
+    pass(30 * HOUR);
+    expect(session()).toMatchObject({ state: "waiting", inactive: false });
+    supervisor.decide(supervisor.snapshot().approvals[0]?.id ?? "", "allow");
+    expect(await answer).toBe("allow");
+  });
+
+  it("adds up the quiet time between sleeps", async () => {
+    await fire("UserPromptSubmit");
+    for (let round = 0; round < 3; round += 1) {
+      pass(32 * MINUTE);
+      now += 8 * HOUR;
+      supervisor.refresh(() => 0);
+    }
+    pass(20 * MINUTE);
+    expect(session()?.inactive).toBe(false);
+    pass(STEP);
+    expect(session()?.inactive).toBe(true);
+  });
+
+  it("does not count sleep against a session that holds a task", async () => {
+    tasked.add(ID);
+    await fire("Stop");
+    pass(HOUR);
+    now += 60 * HOUR;
+    supervisor.refresh(() => 0);
+    expect(session()?.inactive).toBe(false);
+  });
+
+  it.each([10, 20])("counts a transcript written at hour %i once when the clock goes back from hour 10 to 5", async (hour) => {
+    const activityAt = () => hour * HOUR;
+    now = 10 * HOUR;
+    await fire("UserPromptSubmit", { transcript_path: "/log" });
+    supervisor.refresh(activityAt);
+    now -= 5 * HOUR;
+    supervisor.refresh(activityAt);
+    pass(2 * HOUR - STEP, activityAt);
+    expect(session()?.inactive).toBe(false);
+    pass(STEP, activityAt);
+    expect(session()?.inactive).toBe(true);
+  });
+
+  it("puts the session whose transcript grew last first", async () => {
+    await fire("UserPromptSubmit", { transcript_path: "/log" });
+    now += MINUTE;
+    await fire("UserPromptSubmit", { transcript_path: "/other", session_id: "s2" });
+    const order = () => liveAgents(supervisor.snapshot().sessions, []).groups.map((group) => group.session.id);
+    expect(order()).toEqual(["claude-desktop:s2", ID]);
+    now += 2 * MINUTE;
+    const written = now - MINUTE;
+    supervisor.refresh((path) => (path === "/log" ? written : 0));
+    expect(order()).toEqual([ID, "claude-desktop:s2"]);
+    expect(session()?.lastSeen).toBe(written);
   });
 
   it("still hides a finished session after the clock was set back", async () => {

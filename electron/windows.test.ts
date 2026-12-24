@@ -99,6 +99,14 @@ describe("SessionWindows", () => {
     expect(windows.isClosed("codex:s")).toBe(false);
   });
 
+  it("keeps nothing about a forgotten session", async () => {
+    const windows = new SessionWindows("win32", vi.fn<Run>().mockResolvedValue("5 3 claude.exe\n"), () => true);
+    await windows.remember("claude-desktop:s", 5);
+    expect(windows.isTracked("claude-desktop:s")).toBe(true);
+    windows.forget("claude-desktop:s");
+    expect(windows.isTracked("claude-desktop:s")).toBe(false);
+  });
+
   it("follows a session that starts again while its old process still runs", async () => {
     const running = new Set([5, 6]);
     const runner = vi.fn<Run>().mockResolvedValue("5 3 claude.exe\n6 3 claude.exe\n");

@@ -24,7 +24,7 @@ import {
   upgradeHooks,
   type Places,
 } from "./integrations.ts";
-import { createBridgeServer, forgetClosed, listen, screenSpawn } from "./server.ts";
+import { createBridgeServer, dropSession, forgetClosed, listen, screenSpawn } from "./server.ts";
 import { keeper, readJson, writeJson } from "./store.ts";
 import { SessionWindows, type Run } from "./windows.ts";
 import { makeHome, removeHome } from "./test-home.ts";
@@ -105,7 +105,7 @@ beforeEach(async () => {
     handOver: (session, lastMessage, waits) => router.onStop(session, lastMessage, waits),
     isAlive: (id) => windows.isTracked(id),
     hasTask: (id) => router.hasTask(id),
-    onForget: (id) => router.drop(id),
+    onForget: (id) => dropSession(id, { windows, router }),
   });
   router = new Router({
     routing: () => parseRouting(routing),
@@ -329,6 +329,31 @@ describe("router over MCP", () => {
     supervisor.refresh(() => 0);
     expect(supervisor.snapshot().sessions.map(({ source }) => source)).toEqual(["claude-desktop"]);
     expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "closed" });
+  });
+
+  it("forgets the process of a session that ended, was closed or went silent", async () => {
+    const start = (id: string) => runHook("claude", { hook_event_name: "SessionStart", session_id: id }, { CLAUDE_PID: "5" });
+    listProcesses.mockResolvedValue("5 1 claude.exe\r\n");
+    const running = vi.spyOn(process, "kill").mockReturnValue(true);
+    const isTracked = (id: string) => windows.isTracked(`claude-desktop:${id}`);
+    try {
+      await start("ended");
+      await start("closed");
+      await start("silent");
+      expect(["ended", "closed", "silent"].map(isTracked)).toEqual([true, true, true]);
+      await runHook("claude", { hook_event_name: "SessionEnd", session_id: "ended" }, { CLAUDE_PID: "5" });
+      const isClosed = vi.spyOn(windows, "isClosed").mockImplementation((id) => id === "claude-desktop:closed");
+      forgetClosed({ supervisor, windows, router });
+      isClosed.mockRestore();
+      const tracked = vi.spyOn(windows, "isTracked").mockReturnValue(false);
+      skew = 13 * 60 * 60_000;
+      supervisor.refresh(() => 0);
+      tracked.mockRestore();
+      expect(supervisor.snapshot().sessions).toEqual([]);
+      expect(["ended", "closed", "silent"].map(isTracked)).toEqual([false, false, false]);
+    } finally {
+      running.mockRestore();
+    }
   });
 
   it("stays away from agents that Whipster started itself", async () => {

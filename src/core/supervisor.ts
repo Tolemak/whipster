@@ -10,6 +10,7 @@ const OWN_TOOLS = /^mcp__whipster__[a-z_]+$/u;
 const NONE: Reply = { type: "none" };
 const NATIVE_ONLY: ReadonlySet<string> = new Set(["AskUserQuestion", "ExitPlanMode"]);
 const FORGET_AFTER_MS = 12 * 60 * 60 * 1000;
+const FORGET_WITH_TASK_AFTER_MS = 2 * FORGET_AFTER_MS;
 const INACTIVE_AFTER_MS = 2 * 60 * 60 * 1000;
 const DETAIL_LIMIT = 2000;
 const MINUTE_MS = 60_000;
@@ -34,6 +35,12 @@ interface Pending {
 interface Opening {
   readonly folder: string;
   readonly isSettled: boolean;
+}
+
+interface Silence {
+  readonly since: number;
+  readonly quiet: number;
+  readonly written: number | undefined;
 }
 
 export interface SupervisorOptions {
@@ -144,7 +151,7 @@ export class Supervisor {
   private cracks = 0;
   private whipped: string | null = null;
   private checkedAt: number | null = null;
-  private readonly wokeAt = new Map<string, number>();
+  private readonly silences = new Map<string, Silence>();
 
   constructor(options: SupervisorOptions) {
     this.options = options;
@@ -219,7 +226,7 @@ export class Supervisor {
 
   forget(id: string): void {
     this.openings.delete(id);
-    this.wokeAt.delete(id);
+    this.silences.delete(id);
     if (this.sessions.delete(id)) {
       this.options.onChange();
     }
@@ -276,23 +283,33 @@ export class Supervisor {
 
   refresh(activityAt: (path: string) => number): void {
     const now = this.options.now();
-    this.noticeSleep(now);
+    const elapsed = now - (this.checkedAt ?? now);
+    this.checkedAt = now;
+    const slept = elapsed < 0 || elapsed > SLEEP_GAP_MS;
     const stale: string[] = [];
     let changed = false;
     for (const session of this.sessions.values()) {
+      const known = this.silences.get(session.id);
       const watched = session.state === "working" && session.transcript !== "";
-      const written = watched ? Math.min(activityAt(session.transcript), now) : 0;
-      const wokeAt = Math.min(this.wokeAt.get(session.id) ?? 0, now);
-      const lastSeen = Math.min(session.lastSeen, now);
-      const quiet = now - Math.max(lastSeen, written, wokeAt);
+      const written = watched ? activityAt(session.transcript) : known?.written;
+      const seen = written === undefined || written === known?.written ? session.lastSeen : Math.max(session.lastSeen, written);
+      const lastSeen = Math.min(seen, now);
       const alive = this.options.isAlive?.(session.id) ?? false;
-      if (quiet >= FORGET_AFTER_MS && !alive) {
+      const isAsked = [...this.pending.values()].some(({ approval }) => approval.sessionId === session.id);
+      const hasTask = this.options.hasTask?.(session.id) === true;
+      const isPaused = slept && (session.state !== "idle" || hasTask);
+      const isSame = known !== undefined && known.since === seen;
+      const added = isPaused ? 0 : Math.max(0, isSame ? elapsed : now - lastSeen);
+      const quiet = (isSame ? known.quiet : 0) + added;
+      this.silences.set(session.id, { since: lastSeen, quiet, written });
+      if (quiet >= (hasTask ? FORGET_WITH_TASK_AFTER_MS : FORGET_AFTER_MS) && !alive && !isAsked) {
         stale.push(session.id);
         continue;
       }
       const minutes = Math.floor(quiet / MINUTE_MS);
       const quietMinutes = watched && minutes >= QUIET_AFTER_MINUTES ? minutes : 0;
-      const inactive = quiet >= INACTIVE_AFTER_MS && !this.isBusy(session, alive);
+      const isBusy = isAsked || hasTask || (alive && session.state !== "idle");
+      const inactive = quiet >= INACTIVE_AFTER_MS && !isBusy;
       if (quietMinutes !== session.quietMinutes || inactive !== (session.inactive ?? false) || lastSeen !== session.lastSeen) {
         this.sessions.set(session.id, { ...session, lastSeen, quietMinutes, inactive });
         changed = true;
@@ -305,24 +322,6 @@ export class Supervisor {
     if (changed) {
       this.options.onChange();
     }
-  }
-
-  private noticeSleep(now: number): void {
-    const elapsed = now - (this.checkedAt ?? now);
-    this.checkedAt = now;
-    if (elapsed >= 0 && elapsed <= SLEEP_GAP_MS) {
-      return;
-    }
-    for (const { id, state, inactive } of this.sessions.values()) {
-      if (state !== "idle" && inactive !== true) {
-        this.wokeAt.set(id, now);
-      }
-    }
-  }
-
-  private isBusy(session: Session, alive: boolean): boolean {
-    const isAsked = [...this.pending.values()].some(({ approval }) => approval.sessionId === session.id);
-    return isAsked || (alive && session.state !== "idle") || this.options.hasTask?.(session.id) === true;
   }
 
   private crack(id: string): void {
