@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { shorten } from "../src/core/ledger.ts";
 import { verdictIn, type Job, type JobResult, type Runners } from "../src/core/runners.ts";
 import { missingBash } from "./check.ts";
 import { settleChange, startJob } from "./jobs.ts";
-import { makeHome, removeHome } from "./test-home.ts";
+import { GIT_SETUP_MS, gitIn, makeHome, removeHome, removeNow } from "./test-home.ts";
 
 vi.mock("./check.ts", async (importOriginal) => {
   const check = await importOriginal<typeof import("./check.ts")>();
@@ -27,7 +27,7 @@ let shop: string;
 const GIT_TIMEOUT = { timeout: 120_000 };
 let template: string;
 const JOB: Job = { id: "1", client: "codex", cwd: "", text: "Fix the cart", check: "", place: "", notes: "", judges: false };
-const git = (...args: string[]) => execFileSync("git", ["-C", shop, ...args], { encoding: "utf8" });
+const git = (...args: string[]) => gitIn(shop, args);
 
 function fakeCodex(code: string): void {
   fakeAgent("codex", code);
@@ -75,7 +75,7 @@ beforeAll(() => {
   writeFileSync(join(shop, "cart.txt"), "old");
   git("add", "-A");
   git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "start");
-}, GIT_TIMEOUT.timeout);
+}, GIT_SETUP_MS);
 
 afterAll(() => removeHome(template));
 
@@ -639,7 +639,7 @@ describe("background jobs", () => {
     const late = await perform({}, {}, 600);
     expect(late.report).toContain("ran out of time");
     expect(late).toMatchObject({ failure: "timeout", stopReason: "timeout" });
-    rmSync(join(shop, "running"), { force: true });
+    removeNow(join(shop, "running"));
     const finish = vi.fn<(result: JobResult) => void>();
     const stop = start(
       { ...JOB, cwd: shop },
