@@ -16,7 +16,7 @@ import {
   type Pool,
   type Routing,
 } from "./flow.ts";
-import { oneOf, parseHistory, recent, trustIn, VERDICTS, type Answer, type Failure, type History, type Verdict } from "./history.ts";
+import { oneOf, parseHistory, recent, trustIn, VERDICTS, type Answer, type DecisionRecord, type Failure, type History, type Verdict } from "./history.ts";
 import { asArray, asObject, asString, type JsonObject } from "./json.ts";
 import { canOverride, describeCheck, isOpen, parseRating, parseTasks, shorten, trimmed, type RouterTask } from "./ledger.ts";
 import { clientOf, remainingOf, type Limits } from "./limits.ts";
@@ -1038,7 +1038,7 @@ export class Router {
       const recorded: { readonly override?: string } = isForced ? { override } : {};
       const text = joined(settled, isForced ? `Accepted by ${by} without a passing check (${task.failure}). Reason: ${override}` : "");
       this.prefixes.delete(id);
-      this.decided(task, verdict, recorded);
+      this.decided(task, verdict, isForced ? { override, acceptedBy: by } : {});
       const latest = this.find(id) ?? task;
       this.replace({ ...latest, ...recorded, decision: verdict, place: "", earlier: joined(latest.earlier, text) });
       return text;
@@ -1093,7 +1093,7 @@ export class Router {
     return `Task ${task.id} went back with your notes. Call wait_for_result with id ${task.id} until the new report arrives.`;
   }
 
-  private decided({ toSource: source, kind: pool }: RouterTask, verdict: Verdict, recorded: { readonly override?: string } = {}): void {
+  private decided({ toSource: source, kind: pool }: RouterTask, verdict: Verdict, recorded: Pick<DecisionRecord, "override" | "acceptedBy"> = {}): void {
     this.remember({ decisions: [...this.history.decisions, { at: this.options.now(), source, pool, verdict, ...recorded }] });
   }
 

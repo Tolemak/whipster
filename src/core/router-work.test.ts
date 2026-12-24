@@ -450,6 +450,8 @@ describe("a decision about a change", () => {
       expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure, decision: "accept", place: "", override: "Java is missing here, CI is green" });
       expect(await read()).toContain(note);
       expect(router.past().decisions).toMatchObject([{ verdict: "accept", override: "Java is missing here, CI is green" }]);
+      const kept = parseHistory(JSON.parse(JSON.stringify(router.past())), now).decisions;
+      expect(kept).toMatchObject([{ source: "codex", acceptedBy: "claude-desktop" }]);
     });
 
     it("records no reason when the check passed or the change did not fit", async () => {
