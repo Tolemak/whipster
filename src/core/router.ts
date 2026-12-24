@@ -34,6 +34,7 @@ export interface Request {
 export interface Caller extends Session {
   readonly workdir?: string;
   readonly scope?: string;
+  readonly home?: string;
 }
 
 export interface RouterOptions {
@@ -844,6 +845,8 @@ export class Router {
     const { inScope, realPath, repoOf } = this.options;
     const real = realPath(folder);
     const root = session.root ?? session.cwd;
+    const opened = session.home === undefined ? [root] : [root, session.home];
+    const bases = [session.cwd, ...opened];
     const isWithin = (path: string, base: string) => {
       const home = realPath(base);
       const found = realPath(path);
@@ -851,11 +854,11 @@ export class Router {
     };
     const repo = real === null ? null : repoOf(real);
     const mayLeave = !isRun(session) || (session.scope !== undefined && isWithin(folder, session.scope));
-    const isOwnWorktree = mayLeave && repo !== null && [session.cwd, root].some((base) => isWithin(repo, base)) && inScope({ ...session, cwd: repo });
-    if (isOwnWorktree || ([session.cwd, root].some((base) => isWithin(folder, base)) && this.allowedOf(session, folder, session.scope) !== undefined)) {
+    const isOwnWorktree = mayLeave && repo !== null && bases.some((base) => isWithin(repo, base)) && inScope({ ...session, cwd: repo });
+    if (isOwnWorktree || (bases.some((base) => isWithin(folder, base)) && this.allowedOf(session, folder, session.scope) !== undefined)) {
       return place;
     }
-    throw new BadCall(`Give the full path of a folder inside ${root}, or of a Git worktree of a repository there.`);
+    throw new BadCall(`Give the full path of a folder inside ${opened.join(" or ")}, or of a Git worktree of a repository there.`);
   }
 
   private start(task: RouterTask, source: Source): void {

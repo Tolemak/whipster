@@ -136,6 +136,25 @@ describe("the folder of a task from a session that moved into a worktree", () =>
     expect(folders()).toEqual([menu, tree]);
   });
 
+  it("can still name the folder it was opened in after it moved into a worktree of a repository elsewhere", async () => {
+    const elsewhere = join(projects, "trees", "shop-fix");
+    addWorktree(join(projects, "shop"), elsewhere);
+    const opened = join(menu, "api");
+    mkdirSync(opened, { recursive: true });
+    await prompt(MOVED, elsewhere);
+    const sendFrom = (folder?: string) =>
+      post("/router/claude", { tool: "send_task", pid: MOVED.bridge, cwd: menu, args: { kind: "code", task: "Fix it", ...(folder === undefined ? {} : { folder }) } });
+    expect(await sendFrom()).toMatchObject({ error: false });
+    expect(await sendFrom(menu)).toMatchObject({ error: false });
+    expect(await sendFrom(opened)).toMatchObject({ error: false });
+    expect(folders()).toEqual([elsewhere, menu]);
+    const refused = { error: true, text: expect.stringContaining("Give the full path") };
+    expect(await sendFrom(join(projects, "shop"))).toMatchObject(refused);
+    expect(await sendFrom(projects)).toMatchObject(refused);
+    expect(await sendFrom(join(home, "trees"))).toMatchObject(refused);
+    expect(folders()).toHaveLength(2);
+  });
+
   it("is refused, and no agent starts, when the worktree belongs to a repository outside the opening folder", async () => {
     const foreign = join(home, "trees", "bank-fix");
     addWorktree(join(home, "elsewhere", "bank"), foreign);
