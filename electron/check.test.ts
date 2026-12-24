@@ -84,6 +84,17 @@ describe("a check that could not run", () => {
     },
   );
 
+  it.each(["yarn", "yarn install --frozen-lockfile", "yarn --immutable", "yarn --cwd frontend", "yarn --cwd=frontend install", "yarn --cwd frontend install --frozen-lockfile"])(
+    "takes %s for an install",
+    (step) => {
+      expect(reasonOf(`${step} && yarn build`, { stderr: "no network" })).toContain("The setup step");
+    },
+  );
+
+  it.each(["yarn --cwd frontend test", "yarn --cwd frontend run lint", "yarn --silent test", "yarn --version", "yarn -v"])("does not take %s for an install", (step) => {
+    expect(reasonOf(`${step} && yarn build`, { stderr: "expected 2 to be 3" })).toBeNull();
+  });
+
   it("names the setup step that failed, not an earlier one", () => {
     const stdout = "Creating virtual environment\nmark-1\nResolving\n";
     expect(reasonOf("uv venv && uv sync && pytest", { stdout, stderr: "mark-1\nno network" })).toContain('"uv sync"');

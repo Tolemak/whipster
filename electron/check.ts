@@ -12,7 +12,7 @@ const NEW_VENV = /^(\s*uv\s+venv)(?!\S)(?!.*\s(?:--clear|-c|--allow-existing)(?!
 const SETUP = new RegExp(
   `^(?:\\w+=\\S* )*(?:${[
     "(?:npm|pnpm) (?:ci|install|i)(?!\\S)",
-    "yarn(?: install(?!\\S)| -|$)",
+    "yarn(?: --(?:cwd|cache-folder|modules-folder|global-folder|link-folder|network-timeout|network-concurrency|registry|mutex|use-yarnrc)(?: |=)\\S+| -(?!-?(?:v|h|version|help)(?!\\S))-?[\\w-]+(?:=\\S+)?)*(?: install(?!\\S)|$)",
     "bun install(?!\\S)",
     "(?:(?:python[\\d.]*|py)(?: -\\S+)*? -m )?pip[\\d.]* install(?!\\S)",
     "(?:python[\\d.]*|py)(?: -\\S+)*? -m venv(?!\\S)",
