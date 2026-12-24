@@ -1194,7 +1194,7 @@ export class Router {
   private launchable(able: readonly Source[]): readonly Source[] {
     const connected = able.filter((source) => this.options.canLaunch(clientOf(source)));
     if (connected.length === 0) {
-      throw new RouterError(`Not connected: ${able.join(", ")}. The user can connect them in the Connections tab of Whipster.`);
+      throw new RouterError(`Not connected: ${able.join(", ")}. The user can connect them in the Settings tab of Whipster.`);
     }
     return connected;
   }
