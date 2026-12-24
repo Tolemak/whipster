@@ -8,7 +8,7 @@ interface Props {
 
 export function ShiftReport({ shift, text }: Props) {
   return (
-    <dl className="shift" data-platform="shift">
+    <dl className="shift">
       {COUNTERS.map((counter) => (
         <div key={counter}>
           <dd>{shift[counter]}</dd>

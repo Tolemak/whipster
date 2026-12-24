@@ -1,7 +1,7 @@
 .usage {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 5.5rem;
+  gap: 1.25rem;
 }
 
 .card > header {
@@ -19,6 +19,7 @@
 
 .card > header span {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.35rem;
 }
 
@@ -42,7 +43,7 @@
 
 .limits li {
   display: grid;
-  grid-template-columns: 8rem 1fr auto;
+  grid-template-columns: 8rem minmax(0, 1fr) auto;
   align-items: center;
   gap: 1rem;
   padding: 0.75rem 0;
@@ -124,7 +125,7 @@
 
 .chart {
   display: grid;
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto minmax(0, 1fr);
   gap: 0.75rem;
   height: 15rem;
   margin: 1.5rem 0 0.5rem;
@@ -153,6 +154,7 @@
   position: relative;
   display: grid;
   flex: 1;
+  min-width: 0;
   grid-template-rows: minmax(0, 1fr) 1.6rem;
   align-items: end;
   justify-items: center;
@@ -190,7 +192,7 @@
   pointer-events: none;
 }
 
-.chart li:last-child .tip {
+.chart li:nth-last-child(-n + 4) .tip {
   right: 0;
 }
 
@@ -220,4 +222,59 @@
 
 .spent thead th {
   border-top: 0;
+}
+
+.stats table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+.stats th,
+.stats td {
+  padding: 0.5rem;
+  border-top: 1px solid var(--line);
+  text-align: right;
+}
+
+.stats th:first-child,
+.stats td:first-child {
+  text-align: left;
+}
+
+@media (max-width: 480px) {
+  .limits li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .limits li > div {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  .window {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.2rem 0.75rem;
+  }
+
+  .window i {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  .window small {
+    grid-column: 1 / -1;
+  }
+
+  .spent .chart ul {
+    gap: 0;
+  }
+
+  .chart li > small {
+    font-size: 0.6rem;
+  }
+
+  .spent dd {
+    font-size: 1.3rem;
+  }
 }

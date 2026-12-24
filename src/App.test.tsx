@@ -12,7 +12,7 @@ import type { AppState, Session } from "./core/types.ts";
 import { AUTHOR_URL, LANG_KEY, REPO_URL, THEME_KEY } from "./keys.ts";
 import type { WhipsterApi } from "./ui/api.ts";
 import { DesktopCat } from "./ui/DesktopCat.tsx";
-import { Roamer } from "./ui/roamer.ts";
+import { HEAD_HEIGHT, Roamer } from "./ui/roamer.ts";
 
 const approval = {
   id: "1",
@@ -97,6 +97,26 @@ function button(label: string): HTMLButtonElement {
 
 const openTab = (label: string) => act(() => button(label).click());
 
+const tellBar = (type: string, detail: object) =>
+  act(() => {
+    container.querySelector("tolemak-bar")?.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, cancelable: true }));
+  });
+
+const speak = (lang: string) => tellBar("tolemak-lang", { lang });
+
+const textOf = (selector: string) => container.querySelector(selector)?.textContent ?? "";
+
+const folded = (title: string) =>
+  [...container.querySelectorAll(".folded > .ended")].find((section) => section.querySelector("summary")?.textContent?.startsWith(title));
+
+function write(selector: string, value: string): void {
+  const field = container.querySelector<HTMLInputElement>(selector);
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(field, value);
+    field?.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
 function change(selector: string, value: string, type: string): void {
   const field = container.querySelector<HTMLSelectElement | HTMLTextAreaElement>(selector);
   if (field === null) {
@@ -139,21 +159,31 @@ describe("App", () => {
     ]);
   });
 
-  it("switches theme and language from the page and the bar", () => {
-    act(() => button("Jasny motyw").click());
+  it("switches theme and language in one place, the bar", () => {
+    expect(container.querySelector(".app > header button")).toBeNull();
+    tellBar("tolemak-theme", { theme: "light" });
     expect(localStorage.getItem(THEME_KEY)).toBe("light");
-    act(() => button("English").click());
+    speak("en");
     expect(document.documentElement.lang).toBe("en");
-    const bar = container.querySelector("tolemak-bar");
-    const send = (type: string, detail: object) =>
-      act(() => {
-        bar?.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, cancelable: true }));
-      });
-    send("tolemak-theme", { theme: "dark" });
-    send("tolemak-lang", { lang: "pl" });
-    send("tolemak-lang", { lang: "xx" });
-    expect(document.documentElement.dataset.theme).toBe("dark");
+    expect(textOf("#tab-home")).toContain("Dashboard");
+    speak("pl");
+    speak("xx");
+    expect(document.documentElement.dataset.theme).toBe("light");
     expect(document.documentElement.lang).toBe("pl");
+  });
+
+  it("has four tabs and shows the config error above the content of each", () => {
+    expect([...container.querySelectorAll('[role="tab"]')].map(({ id }) => id)).toEqual(["tab-home", "tab-router", "tab-usage", "tab-settings"]);
+    expect(container.querySelector(".problem")).toBeNull();
+    act(() => push({ ...STATE, configProblem: "line 3" }));
+    for (const id of ["home", "router", "usage", "settings"]) {
+      act(() => container.querySelector<HTMLElement>(`#tab-${id}`)?.click());
+      expect(container.querySelector(".panel")?.firstElementChild?.textContent).toContain("line 3");
+    }
+  });
+
+  it("orders the dashboard: waiting, at work, folded lists, today", () => {
+    expect([...(container.querySelector(".home")?.children ?? [])].map(({ className }) => className)).toEqual(["waiting", "at-work", "folded", "today"]);
   });
 
   it("keeps a running agent visible after its caller closes and removes it when finished", () => {
@@ -165,14 +195,18 @@ describe("App", () => {
     act(() => push({ ...STATE, tasks }));
     const card = container.querySelector('[data-session="claude-desktop:a"]');
     expect(card?.querySelector("output")?.textContent).toBe("Wywołani: 1");
-    expect(card?.querySelector(".run")?.textContent).toMatch(/Grok.*cart.*developer.*5 s$/u);
+    expect(card?.querySelector(".tasks > li")?.textContent).toMatch(/Claude Desktop → Grok.*5 s · developer · cart/u);
     expect(container.querySelector('.agent-counts output[aria-label="Wszyscy agenci"]')?.textContent).toBe("Wszyscy agenci: 3");
+    expect(textOf(".at-work > h3")).toBe("W kolejce: 1");
+    expect(container.querySelectorAll(".at-work > .tasks > .queued")).toHaveLength(1);
     act(() => vi.advanceTimersByTime(1000));
-    expect(card?.querySelector(".run")?.textContent).toContain("6 s");
+    expect(card?.querySelector(".tasks > li")?.textContent).toContain("6 s");
     act(() => push({ ...STATE, sessions: [], tasks }));
-    expect(container.querySelector(".sessions > li")?.textContent).toMatch(/Sesja wywołująca: Claude/u);
+    expect(textOf(".at-work > h3")).toBe("Agenci zamkniętych sesji");
+    expect(textOf(".at-work > .tasks > .working")).toContain("Claude Desktop → Grok");
     act(() => push({ ...STATE, sessions: [], tasks: parseTasks([{ ...run, state: "done", endedAt: Date.now() }]) }));
-    expect(container.querySelector(".sessions")).toBeNull();
+    expect(container.querySelector(".at-work .tasks")).toBeNull();
+    expect(folded("Zakończone i nieaktywne zadania")?.querySelectorAll(".tasks > li")).toHaveLength(1);
     expect(container.querySelector(".agent-counts")?.textContent).toContain("Wywołani: 0");
   });
 
@@ -183,7 +217,9 @@ describe("App", () => {
     }]);
     const judge = { client: "grok", startedAt: Date.now() - 65000 } as const;
     act(() => push({ ...STATE, tasks: tasks.map((task) => ({ ...task, judge })) }));
-    expect(container.querySelector(".run")?.textContent).toMatch(/Grok.*shop.*przegląd.*1 min 5 s/u);
+    expect(textOf(".sessions .tasks > li")).toMatch(/przegląd: Grok · 1 min 5 s.*shop/u);
+    expect(container.querySelector(".decide")).toBeNull();
+    expect(textOf("#tab-home b")).toBe("2");
     act(() => push({ ...STATE, tasks }));
     expect(container.querySelector(".agent-counts")?.textContent).toContain("Wywołani: 0");
   });
@@ -197,11 +233,26 @@ describe("App", () => {
   });
 
   it("connects and disconnects tools", () => {
-    openTab("Połączenia");
+    openTab("Ustawienia");
     act(() => button("Odłącz").click());
     expect(api.setConnected).toHaveBeenCalledWith("claude", false);
     act(() => button("Podłącz").click());
     expect(api.setConnected).toHaveBeenCalledWith("codex", true);
+  });
+
+  it("says which tools and routers are connected", () => {
+    openTab("Ustawienia");
+    const states = () => [...container.querySelectorAll(".connections small")].map(({ textContent }) => textContent);
+    act(() => push({ ...STATE, connected: { ...STATE.connected, claude: true, codex: false, opencode: true }, routerConnected: { ...STATE.routerConnected, claude: true, codex: false } }));
+    expect(states()[0]).toBe("✔ podłączony · ✔ router");
+    expect(states()[1]).toBe("niepodłączony · router odłączony");
+    expect(states().at(-1)).toBe("✔ podłączony");
+  });
+
+  it("leaves zero counts out of a session row", () => {
+    const [first] = STATE.sessions;
+    act(() => push({ ...STATE, sessions: [{ ...first!, tasks: [], whips: 0, quietMinutes: 0 }] }));
+    expect(textOf(".sessions .facts")).toBe("");
   });
 
   it("turns Turbo on and off on the main page", () => {
@@ -236,23 +287,29 @@ describe("App", () => {
     expect(api.saveSettings).toHaveBeenLastCalledWith(expect.objectContaining({ ownAgents: ["browser", "ops"] }));
   });
 
-  it("shows the shift report and a silent agent", () => {
-    expect(container.querySelector(".sessions")?.textContent).toContain("cisza od minut: 14");
-    openTab("Zmiana");
-    expect(container.querySelector(".shift")?.textContent).toContain("42strzały z bicza");
-    expect(container.querySelector(".sessions")).toBeNull();
+  it("shows the numbers of today, a silent agent and progress only where there are steps", () => {
+    expect(textOf(".today .shift")).toContain("42strzały z bicza");
+    const [first, second] = container.querySelectorAll(".sessions > li");
+    expect(first?.textContent).toContain("cisza od minut: 14");
+    expect(first?.textContent).toContain("zadania: 0/1");
+    expect(first?.querySelector("progress")).not.toBeNull();
+    expect(second?.textContent).not.toContain("0/0");
+    expect(second?.querySelector("progress")).toBeNull();
   });
 
-  it("walks the page, strikes working sessions and can be thrown", () => {
-    const rect = { left: 0, right: 600, top: 400 };
-    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(rect as DOMRect);
+  it("walks in the bar, strikes for working sessions and stays there when carried", () => {
+    const lane = { left: 0, top: 665, width: 800, height: 72 };
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(lane as DOMRect);
     vi.spyOn(Math, "random").mockReturnValue(0);
+    const grab = vi.spyOn(Roamer.prototype, "grab");
+    const drag = vi.spyOn(Roamer.prototype, "drag");
     const struck = new Set<string>();
     for (let frame = 0; frame < 400; frame += 1) {
       act(() => vi.advanceTimersByTime(16));
       container.querySelectorAll<HTMLElement>(".hit").forEach((card) => struck.add(card.dataset.session ?? ""));
     }
     expect([...struck]).toEqual(["codex:b"]);
+    expect(api.whip).not.toHaveBeenCalled();
     act(() => push({ ...STATE, cracks: 2, whipped: "claude-desktop:a" }));
     for (let frame = 0; frame < 200 && container.querySelector(".real") === null; frame += 1) {
       act(() => vi.advanceTimersByTime(16));
@@ -262,12 +319,21 @@ describe("App", () => {
       act(() => {
         document.body.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, bubbles: true }));
       });
-    for (let x = 0; x < 600; x += 40) {
-      point("pointerdown", x, 360);
-    }
+    const pressAt = (y: number) => {
+      for (let x = 0; x < 800; x += 20) {
+        point("pointerdown", x, y);
+      }
+    };
+    pressAt(400);
+    pressAt(750);
+    expect(grab).not.toHaveBeenCalled();
+    pressAt(715);
+    expect(grab).toHaveBeenCalled();
     point("pointermove", 300, 200);
+    expect(drag.mock.contexts.at(-1)).toMatchObject({ x: 600, y: HEAD_HEIGHT });
     point("pointerup", 300, 200);
-    act(() => vi.advanceTimersByTime(100));
+    act(() => vi.advanceTimersByTime(300));
+    expect(drag.mock.contexts.at(-1)).toMatchObject({ mode: "ground", y: 130 });
     vi.restoreAllMocks();
   });
 
@@ -278,29 +344,48 @@ describe("App", () => {
     expect(show?.textContent).toBe("Pokaż okno");
     api.showSession.mockResolvedValueOnce(false);
     await act(async () => show?.click());
-    expect(show?.textContent).toBe("Nie widzę jej okna");
+    expect(show?.textContent).toBe("Pokaż okno");
+    expect(textOf('.lost[role="status"]')).toBe("Nie widzę jej okna");
+    await act(async () => show?.click());
+    expect(container.querySelector(".lost")).toBeNull();
   });
 
   it("connects the router", () => {
-    openTab("Połączenia");
+    openTab("Ustawienia");
     act(() => button("Podłącz router").click());
     expect(api.setRouterConnected).toHaveBeenCalledWith("claude", true);
     act(() => button("Odłącz router").click());
     expect(api.setRouterConnected).toHaveBeenLastCalledWith("codex", false);
   });
 
+  const LINKED: AppState = { ...STATE, connected: { claude: true, codex: true, grok: true, opencode: true } };
+  const saved = () => api.saveRouting.mock.lastCall?.[0] ?? parseRouting({});
+  const apply = () => act(() => push({ ...LINKED, routing: saved() }));
+  const click = (selector: string) => {
+    act(() => container.querySelector<HTMLElement>(selector)?.click());
+    apply();
+  };
+
   describe("flow builder", () => {
-    const saved = () => api.saveRouting.mock.lastCall?.[0] ?? parseRouting({});
-    const apply = () => act(() => push({ ...LINKED, routing: saved() }));
     const press = (label: string) => {
       act(() => button(label).click());
       apply();
     };
     const flow = () => saved().flows[0];
-    const LINKED: AppState = { ...STATE, connected: { claude: true, codex: true, grok: true, opencode: true } };
     const pool = (index = 0) => flow()?.pools[index];
-    const click = (selector: string) => {
-      act(() => container.querySelector<HTMLElement>(selector)?.click());
+    const enter = (selector: string, value: string) => {
+      const input = container.querySelector<HTMLInputElement>(selector);
+      act(() => input?.focus());
+      act(() => {
+        if (input !== null) {
+          input.value = value;
+        }
+        input?.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }));
+      });
+      expect(document.activeElement).toBe(input);
+      act(() => {
+        input?.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
       apply();
     };
     const blur = (selector: string, value: string) => {
@@ -368,7 +453,50 @@ describe("App", () => {
       expect(container.querySelector(".pool .codex")?.textContent).toContain("niepodłączony");
       expect(container.querySelector('[aria-label="Dodaj agenta…"]')?.textContent).not.toContain("Grok");
       act(() => button("+ Podłącz kolejne").click());
-      expect(container.querySelector('[aria-selected="true"]')?.id).toBe("tab-connections");
+      expect(container.querySelector('[aria-selected="true"]')?.id).toBe("tab-settings");
+    });
+
+    it("saves the names of a flow and a pool with Enter", () => {
+      enter('[aria-label="Nazwa przebiegu"]', "Sklep");
+      expect(flow()?.name).toBe("Sklep");
+      enter(".pool header input", "Menu");
+      expect(pool()?.name).toBe("Menu");
+    });
+
+    it("asks before it removes a flow or a pool", () => {
+      const calls = api.saveRouting.mock.calls.length;
+      act(() => button("Usuń przebieg").click());
+      expect(textOf(".toolbar .confirm")).toContain("Usunąć „Przebieg 1”?");
+      expect(document.activeElement?.textContent).toBe("Anuluj");
+      act(() => button("Anuluj").click());
+      expect(container.querySelector(".confirm")).toBeNull();
+      expect(document.activeElement?.textContent).toBe("Usuń przebieg");
+      act(() => container.querySelector<HTMLElement>('[aria-label="Usuń: testy"]')?.click());
+      expect(textOf(".pool .confirm")).toContain("Usunąć „testy”?");
+      expect(api.saveRouting).toHaveBeenCalledTimes(calls);
+      press("Usuń");
+      expect(flow()?.pools).toEqual([]);
+      act(() => button("Usuń przebieg").click());
+      press("Usuń");
+      expect(saved().flows).toEqual([]);
+      expect(textOf(".router .empty")).toContain("Nie masz jeszcze przebiegu");
+    });
+
+    it("forgets the questions and half-typed names of a run when another one with the same pool ids opens", () => {
+      const [first] = saved().flows;
+      const routing = { ...saved(), flows: [first!, { ...first!, id: "other", name: "Drugi" }] };
+      act(() => push({ ...LINKED, routing }));
+      const calls = api.saveRouting.mock.calls.length;
+      act(() => button("Usuń przebieg").click());
+      act(() => container.querySelector<HTMLElement>('[aria-label="Usuń: testy"]')?.click());
+      write('[aria-label="Nazwa przebiegu"]', "Skl");
+      write(".pool header input", "Men");
+      expect(container.querySelectorAll(".confirm")).toHaveLength(2);
+      act(() => button("Drugi").click());
+      expect(container.querySelector(".confirm")).toBeNull();
+      expect(container.querySelector<HTMLInputElement>('[aria-label="Nazwa przebiegu"]')?.value).toBe("Drugi");
+      expect(container.querySelector<HTMLInputElement>(".pool header input")?.value).toBe("testy");
+      expect(api.saveRouting).toHaveBeenCalledTimes(calls);
     });
 
     it("lets the user allow agents of a background pool to pass work on", () => {
@@ -390,6 +518,7 @@ describe("App", () => {
       blur(".pool:nth-of-type(3) header input", "testy");
       expect(flow()?.pools.map(({ name }) => name)).toEqual(["tests", "Duże refaktory", "Własny zbiornik 2"]);
       click('[aria-label="Usuń: Duże refaktory"]');
+      press("Usuń");
       press("+ opisy");
       expect(flow()?.pools.map(({ name }) => name)).toEqual(["tests", "Własny zbiornik 2", "docs"]);
       expect(container.textContent).toContain("Wrzuć tu agenta");
@@ -413,8 +542,6 @@ describe("App", () => {
       expect(saved().active).toBeNull();
       blur('[aria-label="Nazwa przebiegu"]', "Sklep");
       expect(flow()?.name).toBe("Sklep");
-      press("Usuń przebieg");
-      expect(saved().flows).toEqual([]);
     });
 
     it("sets a model and effort per agent and difficulty in a background pool", () => {
@@ -434,7 +561,7 @@ describe("App", () => {
     });
 
     it("takes typed limits, a reserve and pauses", async () => {
-      openTab("Zużycie");
+      openTab("Zużycie i wyniki");
       blur('[aria-label="Ile % zostało: Grok"]', "30");
       expect(saved().typed.grok?.remaining).toBe(30);
       const codex = {
@@ -451,7 +578,7 @@ describe("App", () => {
       expect(container.querySelectorAll(".window.low")).toHaveLength(1);
       openTab("Router");
       expect(container.querySelector(".pool .codex")?.className).toContain("off");
-      openTab("Zużycie");
+      openTab("Zużycie i wyniki");
       blur('[aria-label="Ile % zostało: Grok"]', "");
       expect(saved().typed).toEqual({});
       blur(".limits > .inline input", "20");
@@ -478,7 +605,7 @@ describe("App", () => {
           { ...row, day: dayOf(noon - 80 * 86_400_000), client: "claude", model: "claude-ancient", cost: 1 },
         ],
       });
-      await act(async () => button("Zużycie").click());
+      await act(async () => button("Zużycie i wyniki").click());
       const spent = () => container.querySelector(".spent")?.textContent ?? "";
       expect(spent()).toContain("claude-x");
       expect(spent()).not.toContain("claude-old");
@@ -497,33 +624,138 @@ describe("App", () => {
       expect(spent()).not.toContain("claude-x");
       expect(spent()).toContain("—");
     });
+  });
+
+  it("offers another try when usage cannot be counted and keeps the last numbers", async () => {
+    act(() => push({ ...STATE, settings: { ...STATE.settings, desktop: true } }));
+    api.getUsage.mockRejectedValueOnce(new Error("no logs"));
+    await act(async () => button("Zużycie i wyniki").click());
+    expect(textOf('.spent [role="alert"]')).toContain("Nie udało się policzyć zużycia.");
+    expect(textOf(".spent")).not.toContain("Liczę zużycie");
+    await act(async () => button("Spróbuj ponownie").click());
+    expect(api.getUsage).toHaveBeenCalledTimes(2);
+    expect(container.querySelector(".spent .problem")).toBeNull();
+    expect(container.querySelector(".chart")).not.toBeNull();
+    api.getUsage.mockRejectedValueOnce(new Error("no logs"));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+    });
+    expect(container.querySelector(".spent .problem")).not.toBeNull();
+    expect(container.querySelector(".chart")).not.toBeNull();
+  });
+
+  describe("slow usage reports", () => {
+    type Report = Awaited<ReturnType<WhipsterApi["getUsage"]>>;
+    const hold = () => {
+      const pending = Promise.withResolvers<Report>();
+      api.getUsage.mockReturnValueOnce(pending.promise);
+      return pending;
+    };
+    const report = (model: string): Report => ({
+      at: 1,
+      rows: [{ day: dayOf(Date.now()), client: "claude", model, cost: 1, input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cacheLong: 0, requests: 1 }],
+    });
+    const wait = () => act(() => vi.advanceTimersByTimeAsync(5 * 60_000));
+    const open = () => act(async () => button("Zużycie i wyniki").click());
+
+    beforeEach(() => act(() => push({ ...STATE, settings: { ...STATE.settings, desktop: true } })));
+
+    it("does not ask again while a request still runs", async () => {
+      const first = hold();
+      await open();
+      await wait();
+      await wait();
+      expect(api.getUsage).toHaveBeenCalledTimes(1);
+      await act(async () => first.resolve(report("model-first")));
+      expect(textOf(".spent")).toContain("model-first");
+      await wait();
+      expect(api.getUsage).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(["answer", "error"])("ignores a late %s once the user has asked again", async (kind) => {
+      api.getUsage.mockRejectedValueOnce(new Error("no logs"));
+      await open();
+      const late = hold();
+      await wait();
+      const newest = hold();
+      await act(async () => button("Spróbuj ponownie").click());
+      expect(api.getUsage).toHaveBeenCalledTimes(3);
+      await act(async () => newest.resolve(report("model-new")));
+      await act(async () => (kind === "answer" ? late.resolve(report("model-late")) : late.reject(new Error("no logs"))));
+      expect(textOf(".spent")).toContain("model-new");
+      expect(textOf(".spent")).not.toContain("model-late");
+      expect(container.querySelector(".spent .problem")).toBeNull();
+    });
+  });
+
+  describe("tasks on the dashboard", () => {
+    it("shows every change to decide and keeps a typed note when newer ones come or the order changes", () => {
+      const change = { fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "done", decision: "wait" };
+      const changes = (count: number) => Array.from({ length: count }, (_, index) => ({ ...change, id: String(index + 1), endedAt: index + 1 }));
+      const show = (tasks: readonly object[]) => act(() => push({ ...STATE, tasks: parseTasks(tasks) }));
+      const list = ".home > .waiting > .tasks > li";
+      const note = (item: string) => container.querySelector<HTMLInputElement>(`${list}:${item} .decide input`)?.value;
+      show(changes(10));
+      write(`${list}:last-child .decide input`, "Dodaj ceny");
+      show(changes(12));
+      expect(container.querySelectorAll(list)).toHaveLength(12);
+      expect(container.querySelector(".home > .waiting .more")).toBeNull();
+      expect(note("last-child")).toBe("Dodaj ceny");
+      show([...changes(12).slice(1), { ...change, id: "1", endedAt: 99, result: "Report" }]);
+      expect(note("first-child")).toBe("Dodaj ceny");
+      expect(note("last-child")).toBe("");
+    });
+
+    it("puts approvals and changes to decide together and counts both on the tab", () => {
+      const change = { fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "done", decision: "wait" };
+      const tasks = parseTasks([{ ...change, id: "1" }, { ...change, id: "2", parentId: "1", rootId: "1" }, { ...change, id: "3", decision: "accept" }]);
+      act(() => push({ ...STATE, tasks }));
+      expect(textOf("#tab-home b")).toBe("4");
+      expect(textOf('tolemak-field[label="Czeka na Ciebie"]')).toBe("4");
+      expect([...(container.querySelector(".home > .waiting")?.children ?? [])].map(({ className }) => className)).toEqual(["", "approval", "approval", "tasks"]);
+      expect(container.querySelectorAll(".home > .waiting .decide")).toHaveLength(2);
+      act(() => push({ ...STATE, approvals: [], tasks: parseTasks([{ ...change, id: "1" }]) }));
+      expect(textOf("#tab-home b")).toBe("1");
+      act(() => push({ ...STATE, approvals: [] }));
+      expect(container.querySelector("#tab-home b")).toBeNull();
+      expect(textOf(".home > .waiting")).toContain("Nic nie czeka.");
+    });
+
+    it("lets the user read the whole text of a task", () => {
+      const text = `First line\n${"long ".repeat(200)}end`;
+      act(() => push({ ...STATE, tasks: parseTasks([{ id: "1", fromSource: "codex", toSource: "grok", background: true, state: "working", text }]) }));
+      const order = container.querySelector<HTMLDetailsElement>(".at-work .order");
+      expect(order?.open).toBe(false);
+      act(() => order?.querySelector("summary")?.click());
+      expect(order?.open).toBe(true);
+      expect(order?.textContent).toBe(text);
+    });
 
     it("keeps a running root in the short list and hides its finished parts", () => {
       const base = { fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "working" };
       const parts = Array.from({ length: 9 }, (_, index) => ({ ...base, id: String(index + 2), parentId: "1", rootId: "1", state: index < 8 ? "done" : "working" }));
       const others = Array.from({ length: 8 }, (_, index) => ({ ...base, id: String(index + 20), state: "done" }));
       act(() => push({ ...STATE, tasks: parseTasks([{ ...base, id: "1" }, ...parts, ...others]) }));
-      expect(container.querySelectorAll(".tasks > ul > li")).toHaveLength(1);
-      expect(container.querySelectorAll(".tasks > ul > li > .parts > li")).toHaveLength(1);
-      expect(container.querySelectorAll(".tasks li button")).toHaveLength(2);
-      expect(container.querySelector(".tasks > ul > li > details > summary")?.textContent).toBe("Zakończone i nieaktywne części: 8");
-      expect(container.querySelectorAll(".tasks > ul > li > details .parts > li")).toHaveLength(8);
-      expect(container.querySelector(".tasks > .ended > summary")?.textContent).toBe("Zakończone i nieaktywne zadania: 8");
+      expect(container.querySelectorAll(".at-work > .tasks > li")).toHaveLength(1);
+      expect(container.querySelectorAll(".at-work > .tasks > li > .parts > li")).toHaveLength(1);
+      expect(container.querySelectorAll(".at-work > .tasks li button")).toHaveLength(2);
+      expect(container.querySelector(".at-work > .tasks > li > .ended > summary")?.textContent).toBe("Zakończone i nieaktywne części: 8");
+      expect(container.querySelectorAll(".at-work > .tasks > li > .ended .parts > li")).toHaveLength(8);
+      expect(container.querySelector(".folded > .ended > summary")?.textContent).toBe("Zakończone i nieaktywne zadania: 8");
     });
 
     it("opens the report of a task older than the short list once more tasks are shown", () => {
       const base = { fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "done" };
       const tasks = parseTasks(Array.from({ length: 11 }, (_, index) => ({ ...base, id: String(index + 1), result: `Report ${index + 1}.` })));
       act(() => push({ ...STATE, tasks }));
-      expect(container.querySelector(".tasks > ul")).toBeNull();
-      expect(container.querySelector(".tasks")?.textContent).toContain("Żadne zadanie nie trwa");
-      const past = container.querySelector(".tasks > .ended");
+      expect(container.querySelector(".at-work .tasks")).toBeNull();
+      const past = container.querySelector(".folded > .ended");
       expect(past?.hasAttribute("open")).toBe(false);
       act(() => past?.querySelector("summary")?.click());
       expect(past?.hasAttribute("open")).toBe(true);
       expect(past?.textContent).not.toContain("Report 1.");
       act(() => button("Pokaż więcej").click());
-      const oldest = container.querySelector(".tasks > .ended > ul > li:last-child details");
+      const oldest = container.querySelector(".folded > .ended > ul > li:last-child details");
       act(() => oldest?.querySelector("summary")?.click());
       expect([oldest?.hasAttribute("open"), oldest?.querySelector("pre")?.textContent]).toEqual([true, "Report 1."]);
       expect(past?.textContent).not.toContain("Pokaż więcej");
@@ -537,9 +769,9 @@ describe("App", () => {
     ])("shows at most ten of %i running tasks", (count, shown, note) => {
       const base = { fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "working" };
       act(() => push({ ...STATE, tasks: parseTasks(Array.from({ length: count }, (_, index) => ({ ...base, id: String(index + 1) }))) }));
-      expect(container.querySelectorAll(".tasks > ul > li")).toHaveLength(shown);
-      expect(container.querySelector(".tasks > .more output")?.textContent ?? null).toBe(note);
-      expect(container.querySelector(".tasks > .ended")).toBeNull();
+      expect(container.querySelectorAll(".at-work > .tasks > li")).toHaveLength(shown);
+      expect(container.querySelector(".at-work > .more output")?.textContent ?? null).toBe(note);
+      expect(container.querySelector(".folded > .ended")).toBeNull();
     });
 
     it("shows the failed step, the exit code and the end of the output in both languages", () => {
@@ -554,7 +786,7 @@ describe("App", () => {
       expect(shown()).toContain("nieznany · przekroczony czas");
       show({ byCommand: true, code: 2, output: "log" });
       expect(shown()).toContain("Twoje polecenie nie podało kroku; jego własny wynik · kod wyjścia 2");
-      act(() => button("English").click());
+      speak("en");
       show({ step: "npm test", code: 1 });
       expect(shown()).toBe("Failed step: npm test · exit code 1(no output)");
       show({ step: "npm test", signal: "SIGTERM" });
@@ -563,7 +795,6 @@ describe("App", () => {
       expect(shown()).toContain("ran out of time");
       show({ step: "npm test", output: "x" });
       expect(shown()).toContain("did not start");
-      act(() => button("Polski").click());
     });
 
     it("tells a check that could not run from a failed one and accepts either only with a reason", () => {
@@ -575,11 +806,7 @@ describe("App", () => {
       expect(shown()).toContain("Sprawdzenie nie mogło ruszyć");
       expect(shown()).not.toContain("nieudane sprawdzenie");
       expect(button("Przyjmij mimo to").disabled).toBe(true);
-      const reason = container.querySelector<HTMLInputElement>(".decide input");
-      act(() => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(reason, "Brak Javy, CI przeszło");
-        reason?.dispatchEvent(new Event("input", { bubbles: true }));
-      });
+      write(".decide input", "Brak Javy, CI przeszło");
       act(() => button("Przyjmij mimo to").click());
       expect(api.decideChange).toHaveBeenLastCalledWith("1", "accept", "Brak Javy, CI przeszło");
       show({ failure: "check" });
@@ -589,13 +816,6 @@ describe("App", () => {
       expect(button("Przyjmij").disabled).toBe(true);
       show({ failure: "check", decision: "accept", override: "Brak Javy" });
       expect(shown()).toContain("nieudane sprawdzenie · zmiana przyjęta bez udanego sprawdzenia");
-    });
-
-    it("counts a missing final report apart from failed checks", () => {
-      const run = { at: Date.now(), source: "codex", pool: "tests", moved: false, ms: 1000, tokens: null } as const;
-      const runs = [{ ...run, failure: "no-report" }, { ...run, failure: "check" }] as const;
-      act(() => push({ ...STATE, history: { ...STATE.history, runs } }));
-      expect(container.querySelector(".stats")?.textContent).toContain("Nieukończone: nieudane sprawdzenie 1, brak raportu końcowego 1");
     });
 
     it("shows the role and report of a delegated task and lets the user decide about its change", () => {
@@ -609,30 +829,27 @@ describe("App", () => {
       } as const;
       const part = { ...task, id: "2", parentId: "1", from: "background:1", fromSource: "codex", toSource: "grok", text: "Part" } as const;
       act(() => push({ ...STATE, tasks: [task, part] }));
-      expect(container.querySelectorAll(".tasks > ul > li")).toHaveLength(1);
+      expect(container.querySelectorAll(".at-work > .tasks > li")).toHaveLength(1);
       expect(container.querySelector(".tasks .parts li")?.textContent).toContain("część od Codex → Grok");
       act(() => push({ ...STATE, tasks: [part] }));
-      expect(container.querySelector(".tasks > ul > li")?.textContent).toContain("część od Codex → Grok");
+      expect(container.querySelector(".at-work > .tasks > li")?.textContent).toContain("część od Codex → Grok");
       act(() => push({ ...STATE, tasks: [task] }));
       expect(container.querySelector(".tasks")?.textContent).toContain("Claude Desktop → Codex · testy");
       expect(container.querySelector(".tasks")?.textContent).toContain("example-role");
-      expect(container.querySelector(".tasks details")?.textContent).toContain("Half done");
-      click(".tasks button");
+      expect(textOf(".at-work .order")).toBe("Test the cart");
+      expect(textOf(".at-work .report")).toContain("Half done");
+      click(".at-work > .tasks button");
       expect(api.cancelTask).toHaveBeenCalledWith("1");
       act(() => push({ ...STATE, tasks: [{ ...task, id: "2", state: "queued" }] }));
-      click(".tasks button");
+      click(".at-work > .tasks button");
       expect(api.cancelTask).toHaveBeenCalledWith("2");
       act(() => push({ ...STATE, tasks: [{ ...task, state: "done", decision: "wait", place: "C:/copy", tokens: 26_386, endedAt: 60_000 }] }));
-      expect(container.querySelector(".tasks")?.textContent).toMatch(/testy · 59 s · 26.+tokeny · zmiana czeka na decyzję/u);
+      expect(container.querySelector(".tasks")?.textContent).toMatch(/testy · 59 s · 26.+tokenów · zmiana czeka na decyzję · example-role/u);
       act(() => button("Przyjmij").click());
       act(() => button("Odrzuć").click());
       expect(api.decideChange.mock.calls).toEqual([["1", "accept"], ["1", "reject"]]);
       expect(button("Odeślij").disabled).toBe(true);
-      const notes = container.querySelector<HTMLInputElement>(".decide input");
-      act(() => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(notes, "Dodaj ceny");
-        notes?.dispatchEvent(new Event("input", { bubbles: true }));
-      });
+      write(".decide input", "Dodaj ceny");
       act(() => button("Odeślij").click());
       expect(api.decideChange).toHaveBeenLastCalledWith("1", "redo", "Dodaj ceny");
       act(() => push({ ...STATE, tasks: [{ ...task, state: "failed", failure: "check", decision: "wait", place: "C:/copy", endedAt: 60_000 }] }));
@@ -641,9 +858,8 @@ describe("App", () => {
       expect(container.querySelector(".decide")?.textContent).toContain("Sprawdzenie nie przeszło");
       const newer = Array.from({ length: 9 }, (_, index) => ({ ...task, id: String(index + 2), state: "done", endedAt: 2000 }) as const);
       act(() => push({ ...STATE, tasks: [{ ...task, state: "done", decision: "wait", endedAt: 60_000 }, ...newer] }));
-      expect(container.querySelectorAll(".tasks > ul > li")).toHaveLength(1);
-      expect(container.querySelectorAll(".tasks > ul .decide")).toHaveLength(1);
-      expect(container.querySelectorAll(".tasks > .ended > ul > li")).toHaveLength(9);
+      expect(container.querySelectorAll(".home > .waiting > .tasks > li")).toHaveLength(1);
+      expect(container.querySelectorAll(".folded > .ended > ul > li")).toHaveLength(9);
       expect(container.querySelectorAll(".decide")).toHaveLength(1);
       act(() => push({ ...STATE, tasks: [{ ...task, state: "failed", failure: "limit", endedAt: 305_000 }] }));
       expect(container.querySelector(".tasks")?.textContent).toContain("5 min 4 s · koniec limitu");
@@ -655,6 +871,20 @@ describe("App", () => {
       expect(container.querySelector(".tasks")?.textContent).not.toContain("nieudane sprawdzenie");
       expect(button("Przyjmij").disabled).toBe(true);
       expect(container.querySelector(".decide")?.textContent).toContain("nie ma udanego sprawdzenia");
+    });
+  });
+
+  describe("results", () => {
+    beforeEach(() => act(async () => button("Zużycie i wyniki").click()));
+
+    const pressInStats = (label: string) =>
+      act(() => [...container.querySelectorAll<HTMLElement>(".stats button")].find(({ textContent }) => textContent === label)?.click());
+
+    it("counts a missing final report apart from failed checks", () => {
+      const run = { at: Date.now(), source: "codex", pool: "tests", moved: false, ms: 1000, tokens: null } as const;
+      const runs = [{ ...run, failure: "no-report" }, { ...run, failure: "check" }] as const;
+      act(() => push({ ...STATE, history: { ...STATE.history, runs } }));
+      expect(container.querySelector(".stats")?.textContent).toContain("Nieukończone: nieudane sprawdzenie 1, brak raportu końcowego 1");
     });
 
     it("shows how agents and pools did", () => {
@@ -672,38 +902,38 @@ describe("App", () => {
       expect(stats()).toMatch(/Codex1\/21\/159 s20.+1Nieukończone: koniec limitu 1/u);
       expect(stats()).toContain("bez odpowiedzi w porę 1. Typowe czekanie: 45 s");
       expect(stats()).toMatch(/Podagenci poza routerem: 1.+Claude.+needs the local venv/u);
-      act(() => button("30 dni").click());
+      pressInStats("30 dni");
       expect(stats()).toContain("Grok1/1—2 h 5 min");
-      act(() => button("zbiornik").click());
+      pressInStats("zbiornik");
       expect(stats()).toContain("testy1/2");
       expect(stats()).toContain("Menu1/1");
     });
+  });
 
-    it("suggests a setup from the connected tools", () => {
-      openTab("Połączenia");
+  describe("setup", () => {
+    it("suggests a flow from the connected tools and opens it", () => {
+      act(() => push(LINKED));
+      openTab("Router");
       expect(container.querySelector(".suggestion")?.textContent).toContain("testy: ");
       expect(container.querySelector(".suggestion")?.textContent).toContain("dowolne: ");
       click(".suggestion button");
       expect(saved().flows.at(-1)?.pools).toHaveLength(5);
       expect(saved().active).toBe(saved().flows.at(-1)?.id);
-      expect(container.querySelector('[aria-selected="true"]')?.id).toBe("tab-router");
-      openTab("Połączenia");
+      expect(textOf('.flows [aria-pressed="true"]')).toBe("● Proponowany");
+      expect(container.querySelectorAll(".pool")).toHaveLength(5);
       act(() => push({ ...STATE, connected: { claude: false, codex: false, grok: false, opencode: false } }));
       expect(container.querySelector(".suggestion")).toBeNull();
     });
 
-    it("opens the config file and shows what is wrong with it", () => {
-      expect(container.querySelector(".problem")).toBeNull();
-      act(() => push({ ...STATE, configProblem: "line 3" }));
-      expect(container.querySelector(".problem")?.textContent).toContain("line 3");
+    it("opens the config file", () => {
       openTab("Ustawienia");
       click(".settings > button");
       expect(api.openConfig).toHaveBeenCalledTimes(1);
     });
   });
 
-  it("moves between tabs with the arrow keys and shows waiting approvals", () => {
-    expect(container.querySelector("#tab-sessions b")?.textContent).toBe("2");
+  it("moves between tabs with the arrow keys, Home and End and shows waiting approvals", () => {
+    expect(container.querySelector("#tab-home b")?.textContent).toBe("2");
     const press = (key: string) =>
       act(() => {
         container.querySelector(".tabs")?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
@@ -712,7 +942,11 @@ describe("App", () => {
     expect(document.activeElement?.id).toBe("tab-settings");
     press("ArrowRight");
     press("Enter");
-    expect(container.querySelector('[aria-selected="true"]')?.id).toBe("tab-sessions");
+    expect(container.querySelector('[aria-selected="true"]')?.id).toBe("tab-home");
+    press("End");
+    expect(document.activeElement?.id).toBe("tab-settings");
+    press("Home");
+    expect(document.activeElement?.id).toBe("tab-home");
   });
 
   describe("long session list", () => {
@@ -722,68 +956,86 @@ describe("App", () => {
         lastSeen: index, transcript: "", quietMinutes: 0, ...extra,
       }));
     const show = (sessions: readonly Session[]) => act(() => push({ ...STATE, approvals: [], sessions }));
-    const names = (selector: string) => [...container.querySelectorAll(`${selector} > li > strong`)].map(({ textContent }) => textContent);
-    const active = ".panel > .sessions";
-    const inactive = ".panel > .ended";
+    const names = (selector: string) => [...container.querySelectorAll(`${selector} > li > .who > strong`)].map(({ textContent }) => textContent);
+    const active = ".at-work > .sessions";
+    const inFold = (title: string) => [...(folded(title)?.querySelectorAll(".sessions > li > .who > strong") ?? [])].map(({ textContent }) => textContent);
 
     it.each([
       [0, 0, null],
       [10, 10, null],
       [11, 10, "Pokazano 10 z 11"],
       [200, 10, "Pokazano 10 z 200"],
-    ])("shows at most ten of %i sessions", (count, shown, note) => {
-      show(many(count));
+    ])("shows at most ten of %i sessions, at work and finished", (count, shown, note) => {
+      show(many(count, { state: "working" }));
       expect(names(active)).toHaveLength(shown);
-      expect(container.querySelector(".panel > .more output")?.textContent ?? null).toBe(note);
-      expect(container.querySelector(inactive)).toBeNull();
+      expect(container.querySelector(".at-work > .more output")?.textContent ?? null).toBe(note);
+      expect(container.querySelector(".folded > .ended")).toBeNull();
+      show(many(count));
+      expect(names(active)).toEqual([]);
+      expect(inFold("Zakończone sesje")).toHaveLength(shown);
+      expect(folded("Zakończone sesje")?.querySelector(".more output")?.textContent ?? null).toBe(note);
+    });
+
+    it("keeps a long quiet working session in view next to many newer finished ones", () => {
+      show([...many(200, { lastSeen: 500 }), ...many(1, { id: "codex:quiet", cwd: "/src/quiet", state: "working", lastSeen: 1, quietMinutes: 95 })]);
+      expect(names(active)).toEqual(["quiet"]);
+      expect(textOf(active)).toContain("cisza od minut: 95");
+      expect(folded("Zakończone sesje")?.querySelector("summary")?.textContent).toBe("Zakończone sesje: 200");
     });
 
     it("shows ten more at a time and moves the focus to the first new one", () => {
-      show(many(25));
+      show(many(25, { state: "working" }));
       act(() => button("Pokaż więcej").click());
       expect(names(active)).toHaveLength(20);
       expect(document.activeElement?.querySelector("strong")?.textContent).toBe("p14");
       act(() => button("Pokaż więcej").click());
       expect(names(active)).toHaveLength(25);
-      expect(container.querySelector(".panel > .more button")).toBeNull();
-      expect(container.querySelector(".panel > .more output")?.textContent).toBe("Pokazano 25 z 25");
-      act(() => button("English").click());
-      expect(container.querySelector(".panel > .more output")?.textContent).toBe("Showing 25 of 25");
+      expect(container.querySelector(".at-work > .more button")).toBeNull();
+      expect(textOf(".at-work > .more output")).toBe("Pokazano 25 z 25");
+      speak("en");
+      expect(textOf(".at-work > .more output")).toBe("Showing 25 of 25");
     });
 
     it("starts with sessions at work or waiting, then the newest", () => {
       const work = { id: "codex:work", cwd: "/src/work", lastSeen: 0 };
       show([...many(3), ...many(1, { ...work, state: "waiting" }), ...many(1, { ...work, id: "codex:busy", cwd: "/src/busy", state: "working", lastSeen: 1 })]);
-      expect(names(active)).toEqual(["busy", "work", "p2", "p1", "p0"]);
+      expect(names(active)).toEqual(["busy", "work"]);
+      expect(inFold("Zakończone sesje")).toEqual(["p2", "p1", "p0"]);
     });
 
     it("keeps inactive sessions in a closed section with their number", () => {
       show([...many(2), ...many(12, { state: "working", inactive: true })]);
-      expect(names(active)).toEqual(["p1", "p0"]);
-      const section = container.querySelector(inactive);
+      expect(inFold("Zakończone sesje")).toEqual(["p1", "p0"]);
+      expect(textOf(".at-work > .empty")).toBe("Nikt teraz nie pracuje.");
+      const section = folded("Nieaktywne sesje");
       expect(section?.hasAttribute("open")).toBe(false);
       expect(section?.querySelector("summary")?.textContent).toBe("Nieaktywne sesje: 12");
       expect(section?.querySelector("em")?.textContent).toBe("nieaktywna");
-      expect(section?.querySelectorAll(".working, [data-platform]")).toHaveLength(0);
+      expect(section?.querySelectorAll(".working")).toHaveLength(0);
       act(() => section?.querySelector("summary")?.click());
       expect(section?.hasAttribute("open")).toBe(true);
-      expect(names(`${inactive} > .sessions`)).toHaveLength(10);
+      expect(inFold("Nieaktywne sesje")).toHaveLength(10);
       act(() => button("Pokaż więcej").click());
-      expect(names(`${inactive} > .sessions`)).toHaveLength(12);
+      expect(inFold("Nieaktywne sesje")).toHaveLength(12);
       expect(container.querySelector('.agent-counts output[aria-label="Wszyscy agenci"]')?.textContent).toBe("Wszyscy agenci: 2");
     });
-
-    it("says that no session is active when all are inactive", () => {
-      show(many(1, { inactive: true }));
-      expect(container.querySelector(".panel > .empty")?.textContent).toBe("Brak aktywnych sesji.");
-      expect(container.querySelector(inactive)).not.toBeNull();
-    });
   });
 
-  it("explains an empty list", () => {
+  it("explains an empty dashboard", () => {
     act(() => push({ ...STATE, sessions: [], approvals: [] }));
-    expect(container.textContent).toContain("Brak sesji");
+    expect(textOf(".waiting")).toContain("Nic nie czeka.");
+    expect(textOf(".at-work > .empty")).toContain("Podłącz narzędzie w zakładce Ustawienia");
+    expect(container.querySelector(".folded > .ended")).toBeNull();
+    expect(container.querySelector("#tab-home b")).toBeNull();
   });
+});
+
+it("says that it is loading until the first state comes", async () => {
+  api.getState.mockReturnValueOnce(new Promise<AppState>(() => {}));
+  await mount(<App />);
+  expect(textOf('.panel [role="status"]')).toBe("Wczytuję…");
+  act(() => push(STATE));
+  expect(container.querySelector(".home")).not.toBeNull();
 });
 
 describe("approval card in the panel", () => {
@@ -817,7 +1069,7 @@ describe("approval card in the panel", () => {
     expect(document.activeElement).toBe(full);
     expect(without?.querySelector("details")).toBeNull();
     expect(api.decide).not.toHaveBeenCalled();
-    act(() => button("English").click());
+    speak("en");
     expect(container.querySelector(".approval summary")?.textContent).toBe("Full role text: example-role");
   });
 });
@@ -838,6 +1090,8 @@ describe("desktop catgirl", () => {
   });
 
   it("catches the mouse only over herself and opens the panel on a click", async () => {
+    const screen = { left: 0, top: 0, width: innerWidth, height: innerHeight };
+    const measured = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(screen as DOMRect);
     await mount(<DesktopCat />);
     act(() => push({ ...onDesktop, settings: { ...onDesktop.settings, walking: false } }));
     act(() => vi.advanceTimersByTime(3000));
@@ -856,13 +1110,14 @@ describe("desktop catgirl", () => {
     expect(api.openPanel).toHaveBeenCalledTimes(1);
     pointer("pointermove", 900, 5);
     expect(api.catchMouse).toHaveBeenLastCalledWith(false);
+    measured.mockRestore();
   });
 
   it("runs to strike on the desktop floor after a real crack", async () => {
     const send = vi.spyOn(Roamer.prototype, "send");
     await mount(<DesktopCat />);
     act(() => push({ ...onDesktop, cracks: 2, whipped: "a" }));
-    expect(send).toHaveBeenCalledWith({ platform: "floor", ratio: 0.4, strike: true, real: true });
+    expect(send).toHaveBeenCalledWith({ ratio: 0.4, strike: true, real: true, session: "a" });
     send.mockRestore();
   });
 });

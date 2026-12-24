@@ -1,0 +1,65 @@
+.home,
+.home > section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.home {
+  gap: 1.75rem;
+}
+
+.home > section {
+  gap: 0.75rem;
+}
+
+.home h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.home section > .tasks > li {
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--surface);
+}
+
+.home .waiting > .tasks > li {
+  border: 2px solid #ffd447;
+}
+
+.home .quiet {
+  margin: 0;
+}
+
+.home .folded {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.home .folded > .ended > ul {
+  margin-top: 0.75rem;
+}
+
+.home .folded > .ended > .more {
+  margin-top: 0.5rem;
+}
+
+.agent-counts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 1.25rem;
+  font-weight: 700;
+}
+
+.agent-counts h2 {
+  flex: 1;
+}
+
+.agent-counts .inline {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  cursor: pointer;
+}

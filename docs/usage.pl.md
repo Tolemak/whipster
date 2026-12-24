@@ -4,7 +4,7 @@
 
 ![Limity kont i koszt dzienny (dane przykładowe)](usage.png)
 
-Zakładka **Zużycie** pokazuje, ile zostało z każdego abonamentu i ile już poszło.
+Zakładka **Zużycie i wyniki** pokazuje, ile zostało z każdego abonamentu i ile już poszło. Niżej są [wyniki routera](router.pl.md).
 
 - Claude Code, Codex i Grok same podają limity. Whipster co 5 minut pyta o nie same narzędzia, a haseł ani tokenów nie czyta.
 - OpenCode nie udostępnia limitu, więc wpisujesz go ręcznie.

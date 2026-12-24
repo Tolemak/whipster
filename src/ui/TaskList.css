@@ -1,0 +1,121 @@
+.tasks,
+.tasks .parts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tasks li {
+  display: grid;
+  grid-template-columns: 6rem minmax(0, 1fr);
+  align-content: start;
+  gap: 0.2rem 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.tasks li > button {
+  grid-column: 2;
+  justify-self: start;
+  align-self: start;
+}
+
+.tasks details {
+  grid-column: 2 / -1;
+}
+
+.tasks .parts,
+.tasks li > .ended {
+  grid-column: 1 / -1;
+}
+
+.tasks .parts {
+  padding-left: 1.5rem;
+}
+
+.tasks details {
+  font-size: 0.85rem;
+}
+
+.tasks summary {
+  cursor: pointer;
+}
+
+.tasks .order[open] > summary {
+  white-space: pre-wrap;
+}
+
+.tasks .ended > .parts {
+  margin-top: 0.5rem;
+}
+
+.tasks pre {
+  max-height: 20rem;
+  margin: 0.5rem 0 0;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+
+.tasks .working > b {
+  color: #ffb13d;
+}
+
+.tasks .done > b {
+  color: #3fcf7f;
+}
+
+.tasks .failed > b {
+  color: #e0525c;
+}
+
+.tasks .decide {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  grid-column: 2;
+}
+
+.tasks .decide small {
+  flex-basis: 100%;
+}
+
+.tasks .decide input {
+  box-sizing: border-box;
+  flex: 1;
+  min-width: 0;
+  padding: 0.35rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.375rem;
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+}
+
+@media (min-width: 481px) {
+  .at-work .tasks li {
+    grid-template-columns: 6rem minmax(0, 1fr) auto;
+  }
+
+  .at-work .tasks li > button {
+    grid-row: 1;
+    grid-column: 3;
+    padding: 0.3rem 0.75rem;
+  }
+}
+
+@media (max-width: 480px) {
+  .tasks li {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .tasks .parts {
+    padding-left: 0.75rem;
+  }
+
+  .tasks .decide input {
+    flex-basis: 100%;
+  }
+}

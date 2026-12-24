@@ -50,8 +50,8 @@ export class Effects {
     });
   }
 
-  shout(x: number, y: number, text: string, real: boolean): void {
-    this.add({ x, y, vx: 0, vy: -70, life: 1, fade: 0.9, size: real ? 30 : 18, color: "#ffd447", text });
+  shout(x: number, y: number, text: string, real: boolean, size = real ? 30 : 18, rise = 70): void {
+    this.add({ x, y, vx: 0, vy: -rise, life: 1, fade: 0.9, size, color: "#ffd447", text });
   }
 
   step(dt: number): void {

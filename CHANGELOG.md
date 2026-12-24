@@ -2,19 +2,22 @@
 
 ## Unreleased
 
+- New layout of the panel. **Dashboard** shows what waits for you, approvals and changes together, then sessions at work with the agents they called, queued tasks, closed sections for the rest and the numbers of today. **Router** holds only its setup, **Usage and results** also the results, and **Settings** also the connections.
+- The catgirl in the panel walks only along the bottom bar and no longer covers text or buttons. She is bigger there and drives your working agents, shown as small figures with their project names.
+- The panel asks before it deletes a setup or a pool, shows the full text of a task, offers a retry when usage cannot be read and no longer scrolls sideways when it is narrow. Theme and language are only in the bottom bar.
 - In a pool that does not ask and where an agent decides, any program or script inside the project can be the check: `.venv/bin/pytest`, `cd server && uv run pytest`, `bash scripts/check.sh`. Whipster still asks about dangerous commands, such as `sudo`, publishing, paths outside the project, pipes and inline code.
 - The approval request, and the refusal without a window, name the word that needs approval and say how to change the command. The refusal asks the agent to correct the check and send the task again before it does the work itself.
 - Claude Code and Grok in the background may run the commands of the approved check themselves, and the task asks them to do it before they end. Commands after `cd` and commands with special characters, such as brackets, commas or `*`, are left to Whipster.
-- Sessions that ended without a word no longer look alive: after 2 hours without a sign of life they move to **Inactive sessions**, and their tasks no longer stay open for good. The lists of sessions and of tasks in the Router tab show 10 entries, those at work or waiting for a decision first, with **Show more** and a separate section for ended and inactive ones.
+- Sessions that ended without a word no longer look alive: after 2 hours without a sign of life they move to **Inactive sessions**, and their tasks no longer stay open for good. The lists of sessions and of tasks show 10 entries with **Show more**.
 - A check that could not run is no longer shown as a failed check. The report says why: a command that was not found, a setup step that failed or Java that is missing. When the reason is not clear, the check stays failed.
-- A failed check and one that could not run show the step, the exit code, signal or time limit and the end of the output in the report, the task and the Router tab, with secrets hidden. A command of your own can report the same with `failedCheck`.
+- A failed check and one that could not run show the step, the exit code, signal or time limit and the end of the output in the report, the task and the Dashboard tab, with secrets hidden. A command of your own can report the same with `failedCheck`.
 - On Windows a check stops at a step that calls `bash` when there is none or only the one of the Windows Subsystem for Linux, and the report says so. The steps before it run, and their failure counts.
 - Secrets are hidden in every report of a background agent, also in the raw output of a command of your own. A quoted value is hidden whole.
 - A refusal says why: you refused, time ran out, nobody could be asked or the request was withdrawn.
 - A session that moved with `cd` into a worktree of a repository elsewhere can still name the folder it was opened in. Whipster remembers that folder once per session.
 - `yarn --cwd <folder> test` and the like are no longer taken for an install step, a missing Java or bash counts against a change only when it touched a file of the program that failed or a file named in the command or its last lines, and a renamed file is judged by both its names.
 - The results record who accepted a change without a passing check.
-- A change whose check failed or could not run can be accepted with a reason, by the lead with `override` in `decide_change` or by you in the Router tab. Whipster records the reason. Without one the change is still refused, and an agent that Whipster started cannot do it.
+- A change whose check failed or could not run can be accepted with a reason, by the lead with `override` in `decide_change` or by you in the Dashboard tab. Whipster records the reason. Without one the change is still refused, and an agent that Whipster started cannot do it.
 - An agent that ends without a final report and without a passing check gets "no final report" instead of "failed check".
 - On Windows a check uses Git Bash when `bash` would start the Windows Subsystem for Linux.
 - `uv venv` in a check reuses an environment that is already in the worktree.
