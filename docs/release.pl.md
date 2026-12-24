@@ -2,7 +2,7 @@
 
 [English version](release.md) · [↑ README](../README.pl.md)
 
-Tag zaczynający się od `v` uruchamia [workflow wydania](../.github/workflows/release.yml). Buduje on instalatory i tworzy szkic wydania. Nic nie jest publiczne, dopóki nie opublikujesz szkicu.
+Tag zaczynający się od `v` uruchamia [workflow wydania](../.github/workflows/release.yml). Buduje on instalatory i tworzy szkic wydania. Tag jest publiczny od razu, a instalatory dopiero po opublikowaniu szkicu.
 
 W przykładach jest wersja `0.2.0`.
 

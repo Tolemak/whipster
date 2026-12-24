@@ -2,7 +2,7 @@
 
 [Polska wersja](release.pl.md) · [↑ README](../README.md)
 
-A tag that starts with `v` runs the [release workflow](../.github/workflows/release.yml). It builds the installers and makes a draft release. Nothing is public until you publish the draft.
+A tag that starts with `v` runs the [release workflow](../.github/workflows/release.yml). It builds the installers and makes a draft release. The tag is public at once, the installers only after you publish the draft.
 
 The examples use version `0.2.0`.
 
