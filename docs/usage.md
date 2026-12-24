@@ -4,7 +4,7 @@
 
 ![Account limits and daily cost (sample data)](usage.png)
 
-The **Usage** tab shows what is left of each subscription and what you have spent.
+The **Usage and results** tab shows what is left of each subscription and what you have spent. Below are the [results of the router](router.md).
 
 - Claude Code, Codex and Grok report their own limits. Whipster asks the tools themselves every 5 minutes and never reads your passwords or tokens.
 - OpenCode does not share its limit, so you type it in.

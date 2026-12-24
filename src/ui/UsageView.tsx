@@ -4,6 +4,7 @@ import type { Routing } from "../core/flow.ts";
 import { CLIENTS, type AppState, type Client } from "../core/types.ts";
 import { dayOf, totalsOf, type UsageReport, type UsageRow } from "../core/usage.ts";
 import { CLIENT_NAMES, type Lang, type Messages } from "../i18n.ts";
+import { RouterStats } from "./RouterStats.tsx";
 import "./UsageView.css";
 
 interface Props {
@@ -19,6 +20,11 @@ const REFRESH_MS = 5 * MINUTE_MS;
 const LOW = 10;
 
 type Measure = "cost" | "tokens";
+
+interface Result {
+  readonly report: UsageReport | null;
+  readonly failed: boolean;
+}
 
 function save(routing: Routing): void {
   void window.whipster.saveRouting(routing);
@@ -87,7 +93,7 @@ function Accounts({ state, text }: Omit<Props, "lang">) {
     setBusy(false);
   };
   return (
-    <section className="card limits" data-platform="limits">
+    <section className="card limits">
       <header>
         <h2>{text.limits}</h2>
         <button type="button" disabled={busy} onClick={() => void refresh()}>
@@ -178,18 +184,15 @@ function Chart({ rows, days, measure, format, lang }: {
   );
 }
 
-export function UsageView({ state, text, lang }: Props) {
-  const [report, setReport] = useState<UsageReport | null>(null);
-  const [period, setPeriod] = useState<(typeof PERIODS)[number]>(7);
-  const [client, setClient] = useState<Client | null>(null);
-  const [measure, setMeasure] = useState<Measure>("cost");
-
+function useUsage() {
+  const [result, setResult] = useState<Result>({ report: null, failed: false });
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
     const load = async () => {
-      const next = await window.whipster.getUsage();
+      const next = await window.whipster.getUsage().catch(() => null);
       if (live) {
-        setReport(next);
+        setResult(({ report }) => ({ report: next ?? report, failed: next === null }));
       }
     };
     void load();
@@ -198,7 +201,19 @@ export function UsageView({ state, text, lang }: Props) {
       live = false;
       clearInterval(timer);
     };
-  }, []);
+  }, [attempt]);
+  const retry = () => {
+    setResult(({ report }) => ({ report, failed: false }));
+    setAttempt((count) => count + 1);
+  };
+  return { ...result, retry };
+}
+
+export function UsageView({ state, text, lang }: Props) {
+  const { report, failed, retry } = useUsage();
+  const [period, setPeriod] = useState<(typeof PERIODS)[number]>(7);
+  const [client, setClient] = useState<Client | null>(null);
+  const [measure, setMeasure] = useState<Measure>("cost");
 
   const compact = new Intl.NumberFormat(lang, { notation: "compact", maximumFractionDigits: 1 });
   const money = new Intl.NumberFormat(lang, { style: "currency", currency: "USD", maximumFractionDigits: 2 });
@@ -215,7 +230,7 @@ export function UsageView({ state, text, lang }: Props) {
   return (
     <div className="usage">
       <Accounts state={state} text={text} />
-      <section className="card spent" data-platform="spent">
+      <section className="card spent">
         <header>
           <h2>{text.usage}</h2>
           <span>
@@ -233,8 +248,16 @@ export function UsageView({ state, text, lang }: Props) {
             ))}
           </span>
         </header>
+        {failed && (
+          <div className="problem" role="alert">
+            <p>{text.usageProblem}</p>
+            <button type="button" onClick={retry}>
+              {text.retry}
+            </button>
+          </div>
+        )}
         {report === null ? (
-          <p>{text.counting}</p>
+          !failed && <p>{text.counting}</p>
         ) : (
           <>
             <dl>
@@ -284,6 +307,7 @@ export function UsageView({ state, text, lang }: Props) {
           </>
         )}
       </section>
+      <RouterStats state={state} text={text} lang={lang} />
     </div>
   );
 }

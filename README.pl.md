@@ -6,7 +6,7 @@ Pikselowa kotodziewczynka z biczem, która pilnuje agentów AI, odpowiada na pro
 
 ![Kotodziewczynka chodzi po pulpicie i strzela z bicza](docs/desktop.png)
 
-![Kotodziewczynka biega po kartach sesji i strzela z bicza](docs/demo.png)
+![Kotodziewczynka chodzi po dolnym pasku i strzela z bicza](docs/demo.png)
 
 ## Pobieranie
 
@@ -42,11 +42,13 @@ Instalatory są w [najnowszym wydaniu](https://github.com/Tolemak/whipster/relea
 
 Bicz jest potwierdzony w prawdziwej sesji Claude Code w aplikacji desktopowej, reszta na symulowanych zdarzeniach.
 
-## Router i zużycie
+## Pulpit, router i zużycie
 
-Zakładka **Router** rozdziela pracę między agentów: tworzysz zbiorniki, np. na testy albo przegląd, a zadanie bierze wolny agent z dużym zapasem limitu, w tle albo w swojej otwartej sesji. Zmiana, która przeszła sprawdzenie, czeka na decyzję; taką, której sprawdzenie się nie udało albo nie ruszyło, można przyjąć tylko z zapisanym powodem. Szczegóły: [router, ustawienia i role](docs/router.pl.md) oraz [komendy w tle](docs/runners.pl.md).
+Zakładka **Pulpit** pokazuje, co czeka na Ciebie (zgody i zmiany do decyzji), a pod tym pracujące sesje z agentami, których wezwały.
 
-Zakładka **Zużycie** pokazuje, ile zostało z każdego abonamentu, i szacuje koszt według cennika API: [zużycie](docs/usage.pl.md).
+Router, ustawiany w zakładce **Router**, rozdziela pracę między agentów: tworzysz zbiorniki, np. na testy albo przegląd, a zadanie bierze wolny agent z dużym zapasem limitu, w tle albo w swojej otwartej sesji. Zmiana, która przeszła sprawdzenie, czeka na decyzję; taką, której sprawdzenie się nie udało albo nie ruszyło, można przyjąć tylko z zapisanym powodem. Szczegóły: [router, ustawienia i role](docs/router.pl.md) oraz [komendy w tle](docs/runners.pl.md).
+
+Zakładka **Zużycie i wyniki** pokazuje, ile zostało z każdego abonamentu, szacunkowy koszt według cennika API i to, jak radzą sobie agenci: [zużycie](docs/usage.pl.md).
 
 ## Uruchomienie ze źródeł
 
@@ -57,7 +59,7 @@ npm ci
 npm start
 ```
 
-Otwórz panel ikoną w zasobniku i wybierz **Podłącz** przy narzędziu. Whipster pokazuje plik, który zmieni, i zostawia kopię `.whipster.bak`. Codex poprosi o zaufanie nowym hookom w `/hooks`; Grok uruchamia hooki tylko w zaufanych folderach. `npm run demo` w drugim terminalu pokazuje działanie bez agenta.
+Otwórz panel ikoną w zasobniku, przejdź do **Ustawień** i wybierz **Podłącz** przy narzędziu. Whipster pokazuje plik, który zmieni, i zostawia kopię `.whipster.bak`. Codex poprosi o zaufanie nowym hookom w `/hooks`; Grok uruchamia hooki tylko w zaufanych folderach. `npm run demo` w drugim terminalu pokazuje działanie bez agenta.
 
 Żeby usunąć Whipstera, najpierw kliknij **Odłącz** i **Odłącz router** przy każdym narzędziu, a potem odinstaluj aplikację i usuń `~/.whipster`. Inaczej hooki zostaną w narzędziach.
 

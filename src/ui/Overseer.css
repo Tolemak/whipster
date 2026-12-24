@@ -1,8 +1,17 @@
 .overseer {
   position: fixed;
-  inset: 0;
+  inset: auto 0 calc(31px + env(safe-area-inset-bottom, 0px));
   z-index: 5;
-  width: 100vw;
+  width: 100%;
+  height: var(--lane);
+  background: var(--surface);
+  box-shadow: 0 -1px 0 var(--line);
+}
+
+.overseer.desktop {
+  inset: 0;
   height: 100vh;
+  background: none;
+  box-shadow: none;
   pointer-events: none;
 }

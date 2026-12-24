@@ -6,7 +6,7 @@ A pixel catgirl with a whip that watches your AI coding agents, answers simple a
 
 ![The catgirl walks on the desktop and cracks her whip](docs/desktop.png)
 
-![The catgirl runs across session cards and cracks her whip](docs/demo.png)
+![The catgirl walks along the bottom bar and cracks her whip](docs/demo.png)
 
 ## Download
 
@@ -42,11 +42,13 @@ Installers are on the [latest release](https://github.com/Tolemak/whipster/relea
 
 Only the whip in Claude Code desktop is confirmed live, the rest with simulated events.
 
-## Router and usage
+## Dashboard, router and usage
 
-The **Router** tab passes work between your agents: you make pools, such as tests or reviews, and a free agent with plenty of limit left takes the task, in the background or in its open session. A change that passed its check waits for a decision; one whose check failed or could not run is accepted only with a recorded reason. Details: [router, settings and roles](docs/router.md) and [background commands](docs/runners.md).
+The **Dashboard** tab shows what waits for you (approvals and changes to decide), then the sessions at work with the agents they called.
 
-The **Usage** tab shows what is left of each subscription and an estimated cost at API prices: [usage](docs/usage.md).
+The router, set up in the **Router** tab, passes work between your agents: you make pools, such as tests or reviews, and a free agent with plenty of limit left takes the task, in the background or in its open session. A change that passed its check waits for a decision; one whose check failed or could not run is accepted only with a recorded reason. Details: [router, settings and roles](docs/router.md) and [background commands](docs/runners.md).
+
+The **Usage and results** tab shows what is left of each subscription, an estimated cost at API prices and how the agents did: [usage](docs/usage.md).
 
 ## Run from source
 
@@ -57,7 +59,7 @@ npm ci
 npm start
 ```
 
-Open the panel from the tray icon and press **Connect** next to a tool. Whipster shows the file it will change and keeps a `.whipster.bak` copy. Codex asks you to trust the new hooks in `/hooks`; Grok runs hooks only in trusted folders. `npm run demo` in a second terminal shows it without any agent.
+Open the panel from the tray icon, go to **Settings** and press **Connect** next to a tool. Whipster shows the file it will change and keeps a `.whipster.bak` copy. Codex asks you to trust the new hooks in `/hooks`; Grok runs hooks only in trusted folders. `npm run demo` in a second terminal shows it without any agent.
 
 To remove Whipster, first press **Disconnect** and **Disconnect router** next to each tool, then uninstall the app and delete `~/.whipster`. Otherwise the hooks stay in the tools.
 

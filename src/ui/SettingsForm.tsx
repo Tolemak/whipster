@@ -22,10 +22,11 @@ export function SettingsForm({ settings, text }: Props) {
   const changeSource = (source: Source, patch: Partial<SourceSettings>) =>
     change({ sources: { ...settings.sources, [source]: { ...settings.sources[source], ...patch } } });
   return (
-    <div className="settings" data-platform="settings">
+    <div className="settings">
       <button type="button" title={text.configHint} onClick={() => void window.whipster.openConfig()}>
         {text.openConfig}
       </button>
+      <h2>{text.settingsWhip}</h2>
       <table>
         <thead>
           <tr>
@@ -78,6 +79,7 @@ export function SettingsForm({ settings, text }: Props) {
           ))}
         </select>
       </label>
+      <h2>{text.settingsCat}</h2>
       <label className="inline">
         <input
           type="checkbox"
@@ -115,6 +117,7 @@ export function SettingsForm({ settings, text }: Props) {
         />
         {text.hideAtLogin}
       </label>
+      <h2>{text.settingsFolders}</h2>
       <label>
         {text.folders}
         <textarea

@@ -1,16 +1,13 @@
-export interface Platform {
-  readonly id: string;
-  readonly left: number;
-  readonly right: number;
-  readonly top: number;
-  readonly session: string | null;
+export interface Ground {
+  readonly width: number;
+  readonly floor: number;
 }
 
 export interface Goal {
-  readonly platform: string;
   readonly ratio: number;
   readonly strike: boolean;
   readonly real: boolean;
+  readonly session: string | null;
 }
 
 export interface Point {
@@ -25,12 +22,12 @@ interface RopePoint extends Point {
 
 export type RoamerEvent =
   | { readonly type: "land"; readonly x: number; readonly y: number }
-  | { readonly type: "hit"; readonly x: number; readonly y: number; readonly platform: string; readonly real: boolean };
+  | { readonly type: "hit"; readonly x: number; readonly y: number; readonly session: string | null; readonly real: boolean };
 
 const GRAVITY = 1700;
 const WALK_SPEED = 110;
 const RUN_SPEED = 520;
-const JUMP_CLEARANCE = 44;
+const EDGE = 20;
 const ARRIVED_PX = 4;
 const MAX_THROW = 1300;
 const MAX_STEP_S = 0.05;
@@ -43,10 +40,11 @@ const REST_S = 0.9;
 const IDLE_REST_S = 3;
 const IDLE_REST_SPREAD_S = 4;
 const PREY_CHANCE = 0.35;
-const STAY_CHANCE = 0.75;
+const REACH = 92;
 
 export const HEAD_HEIGHT = 124;
-export const REACH = 92;
+
+const inside = (x: number, width: number): number => Math.min(Math.max(x, EDGE), width - EDGE);
 
 export class Roamer {
   x = 120;
@@ -60,8 +58,6 @@ export class Roamer {
   readonly rope: RopePoint[];
   private vx = 0;
   private vy = 0;
-  private platform: string | null = null;
-  private target: string | null = null;
   private goal: Goal | null = null;
   private rest = 0;
   private readonly random: () => number;
@@ -87,30 +83,23 @@ export class Roamer {
     this.strikeTime = null;
   }
 
-  wander(platforms: readonly Platform[], busy: ReadonlySet<string>): void {
+  wander(busy: readonly string[]): void {
     if (this.goal !== null || this.strikeTime !== null || this.rest > 0 || this.mode !== "ground") {
       return;
     }
-    const prey = platforms.filter(({ session }) => session !== null && busy.has(session));
-    const here = platforms.filter(({ id }) => id === this.platform);
-    const hunting = prey.length > 0 && this.random() < PREY_CHANCE;
-    const pool = hunting ? prey : here.length > 0 && this.random() < STAY_CHANCE ? here : platforms;
-    const pick = pool[Math.floor(this.random() * pool.length)];
-    if (pick !== undefined) {
-      const strike = prey.includes(pick);
-      this.goal = { platform: pick.id, ratio: 0.1 + this.random() * 0.8, strike, real: false };
-    }
+    const strike = busy.length > 0 && this.random() < PREY_CHANCE;
+    const session = strike ? (busy[Math.floor(this.random() * busy.length)] ?? null) : null;
+    this.goal = { ratio: 0.1 + this.random() * 0.8, strike, real: false, session };
   }
 
   grab(): void {
     this.mode = "held";
-    this.platform = null;
-    this.target = null;
     this.goal = null;
     this.strikeTime = null;
   }
 
-  drag(x: number, y: number): void {
+  drag(x: number, wanted: number, floor: number): void {
+    const y = Math.min(Math.max(wanted, HEAD_HEIGHT), floor);
     this.vx = Math.max(-MAX_THROW, Math.min((x - this.x) * 12, MAX_THROW));
     this.vy = Math.max(-MAX_THROW, Math.min((y - this.y) * 12, MAX_THROW));
     this.x = x;
@@ -121,52 +110,33 @@ export class Roamer {
     this.mode = "air";
   }
 
-  step(elapsed: number, platforms: readonly Platform[], width: number): readonly RoamerEvent[] {
+  step(elapsed: number, ground: Ground): readonly RoamerEvent[] {
     const dt = Math.min(elapsed, MAX_STEP_S);
     const events: RoamerEvent[] = [];
     this.moving = false;
     this.squash = Math.max(0, this.squash - dt * 5);
     this.rest = Math.max(0, this.rest - dt);
     if (this.mode === "ground") {
-      this.act(dt, platforms, events);
+      this.act(dt, ground, events);
     } else if (this.mode === "air") {
-      this.fly(dt, platforms, width, events);
+      this.fly(dt, ground, events);
     }
     this.swingRope(dt);
     return events;
   }
 
-  private act(dt: number, platforms: readonly Platform[], events: RoamerEvent[]): void {
-    const ground = platforms.find(({ id }) => id === this.platform);
-    if (ground === undefined || this.x < ground.left || this.x > ground.right) {
-      this.mode = "air";
-      this.platform = null;
-      this.strikeTime = null;
-      this.vx = 0;
-      this.vy = 0;
-      return;
-    }
-    this.y = ground.top;
+  private act(dt: number, { width, floor }: Ground, events: RoamerEvent[]): void {
+    this.x = inside(this.x, width);
+    this.y = floor;
     if (this.strikeTime !== null) {
-      this.strike(dt, ground, events);
-      return;
+      this.strike(dt, events);
+    } else if (this.goal !== null) {
+      this.walk(dt, width, this.goal);
     }
-    const { goal } = this;
-    const target = platforms.find(({ id }) => id === goal?.platform);
-    if (goal === null || target === undefined) {
-      this.goal = null;
-      return;
-    }
-    const x = target.left + goal.ratio * (target.right - target.left);
-    if (target.id !== ground.id) {
-      this.jump(x, target);
-      return;
-    }
-    this.walk(dt, x, ground, goal);
   }
 
-  private walk(dt: number, x: number, ground: Platform, goal: Goal): void {
-    const distance = x - this.x;
+  private walk(dt: number, width: number, goal: Goal): void {
+    const distance = inside(goal.ratio * width, width) - this.x;
     if (Math.abs(distance) > ARRIVED_PX) {
       const speed = goal.real ? RUN_SPEED : WALK_SPEED;
       this.facing = distance > 0 ? 1 : -1;
@@ -176,7 +146,7 @@ export class Roamer {
       return;
     }
     if (goal.strike) {
-      this.facing = ground.right - this.x > this.x - ground.left ? 1 : -1;
+      this.facing = this.x < width / 2 ? 1 : -1;
       this.strikeTime = 0;
       return;
     }
@@ -184,13 +154,13 @@ export class Roamer {
     this.rest = this.restAfter(goal);
   }
 
-  private strike(dt: number, ground: Platform, events: RoamerEvent[]): void {
+  private strike(dt: number, events: RoamerEvent[]): void {
     const before = this.strikeTime ?? 0;
     const now = before + dt;
     this.strikeTime = now;
     if (before < HIT_AT_S && now >= HIT_AT_S) {
       const { x, y } = this.impact();
-      events.push({ type: "hit", x, y, platform: ground.id, real: this.goal?.real ?? false });
+      events.push({ type: "hit", x, y, session: this.goal?.session ?? null, real: this.goal?.real ?? false });
     }
     if (now >= STRIKE_LASTS_S) {
       this.strikeTime = null;
@@ -203,47 +173,25 @@ export class Roamer {
     return goal?.real === true ? REST_S : IDLE_REST_S + this.random() * IDLE_REST_SPREAD_S;
   }
 
-  private jump(x: number, target: Platform): void {
-    const peak = Math.min(this.y, target.top) - JUMP_CLEARANCE;
-    const up = Math.sqrt((2 * (this.y - peak)) / GRAVITY);
-    const down = Math.sqrt((2 * (target.top - peak)) / GRAVITY);
-    this.vy = -GRAVITY * up;
-    this.vx = (x - this.x) / (up + down);
-    this.facing = this.vx >= 0 ? 1 : -1;
-    this.mode = "air";
-    this.target = target.id;
-    this.platform = null;
-  }
-
-  private fly(dt: number, platforms: readonly Platform[], width: number, events: RoamerEvent[]): void {
-    const before = this.y;
+  private fly(dt: number, { width, floor }: Ground, events: RoamerEvent[]): void {
     this.vy += GRAVITY * dt;
     this.x += this.vx * dt;
     this.y += this.vy * dt;
-    if (this.x < 20 || this.x > width - 20) {
-      this.x = Math.min(Math.max(this.x, 20), width - 20);
+    if (this.x !== inside(this.x, width)) {
+      this.x = inside(this.x, width);
       this.vx *= -0.5;
     }
-    if (this.vy <= 0) {
-      return;
+    if (this.vy < 0 && this.y < HEAD_HEIGHT) {
+      this.y = HEAD_HEIGHT;
+      this.vy = 0;
     }
-    const aimed = platforms.some(({ id }) => id === this.target);
-    const landing = platforms
-      .filter(({ id, left, right, top }) => {
-        const crossed = before <= top + 1 && this.y >= top && this.x >= left && this.x <= right;
-        return crossed && (!aimed || id === this.target);
-      })
-      .toSorted((a, b) => a.top - b.top)[0];
-    if (landing !== undefined) {
+    if (this.y >= floor) {
       this.mode = "ground";
-      this.platform = landing.id;
-      this.target = null;
-      this.y = landing.top;
+      this.y = floor;
       this.vx = 0;
+      this.vy = 0;
       this.squash = 1;
       events.push({ type: "land", x: this.x, y: this.y });
-    } else if (aimed && platforms.every(({ id, top }) => id !== this.target || this.y > top + 40)) {
-      this.target = null;
     }
   }
 

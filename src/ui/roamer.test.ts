@@ -1,16 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import { draw } from "./draw.ts";
 import { Effects } from "./effects.ts";
-import { Roamer, type Platform, type RoamerEvent } from "./roamer.ts";
+import { HEAD_HEIGHT, Roamer, type Ground, type RoamerEvent } from "./roamer.ts";
 
-const FLOOR: Platform = { id: "floor", left: 0, right: 800, top: 600, session: null };
-const CARD: Platform = { id: "card", left: 300, right: 600, top: 300, session: "s" };
-const WORLD = [CARD, FLOOR];
+const WORLD: Ground = { width: 800, floor: 600 };
+const LANE: Ground = { width: 800, floor: 130 };
 
-function run(roamer: Roamer, seconds: number, world: readonly Platform[] = WORLD): RoamerEvent[] {
+function run(roamer: Roamer, seconds: number, world: Ground = WORLD): RoamerEvent[] {
   const events: RoamerEvent[] = [];
   for (let time = 0; time < seconds; time += 0.016) {
-    events.push(...roamer.step(0.016, world, 800));
+    events.push(...roamer.step(0.016, world));
   }
   return events;
 }
@@ -29,49 +28,46 @@ describe("Roamer", () => {
     expect(roamer).toMatchObject({ mode: "ground", y: 600 });
   });
 
-  it("jumps to a card, walks to the spot and strikes it once", () => {
+  it("runs to the spot and strikes once for the whipped session", () => {
     const roamer = landed();
-    roamer.send({ platform: "card", ratio: 0.2, strike: true, real: true });
+    roamer.send({ ratio: 0.4, strike: true, real: true, session: "s" });
     const events = run(roamer, 3);
-    expect(events.map(({ type }) => type)).toEqual(["land", "hit"]);
-    expect(events[1]).toMatchObject({ platform: "card", real: true });
-    expect(roamer.y).toBe(300);
-    expect(roamer.x).toBeCloseTo(360, -1);
+    expect(events).toMatchObject([{ type: "hit", session: "s", real: true }]);
+    expect(roamer.y).toBe(600);
+    expect(roamer.x).toBeCloseTo(320, -1);
     expect(roamer.facing).toBe(1);
   });
 
   it("walks left without striking on a stroll", () => {
     const roamer = landed();
-    roamer.send({ platform: "floor", ratio: 0.05, strike: false, real: false });
-    roamer.step(0.016, WORLD, 800);
+    roamer.send({ ratio: 0.05, strike: false, real: false, session: null });
+    roamer.step(0.016, WORLD);
     expect(roamer).toMatchObject({ moving: true, facing: -1 });
     expect(run(roamer, 6)).toEqual([]);
   });
 
-  it("wanders to working sessions first and waits for its turn", () => {
+  it("sometimes strikes for a working session and never without one", () => {
     const roamer = landed();
-    roamer.wander(WORLD, new Set(["s"]));
-    roamer.wander(WORLD, new Set());
-    expect(run(roamer, 4).some((event) => event.type === "hit" && !event.real)).toBe(true);
-    const idle = landed(() => 0.99);
-    idle.wander(WORLD, new Set());
-    expect(run(idle, 8).some((event) => event.type === "hit")).toBe(false);
-    idle.wander([], new Set());
+    roamer.wander(["s"]);
+    roamer.wander([]);
+    expect(run(roamer, 4)).toMatchObject([{ type: "hit", session: "s", real: false }]);
+    const idle = landed(() => 0);
+    idle.wander([]);
+    expect(run(idle, 8)).toEqual([]);
   });
 
-  it("strolls on its own card and rests for seconds before wandering again", () => {
+  it("rests for seconds before wandering again", () => {
     let chance = 0.5;
     const roamer = landed(() => chance);
-    roamer.wander(WORLD, new Set());
+    roamer.wander([]);
     expect(run(roamer, 4)).toEqual([]);
-    expect(roamer.y).toBe(600);
-    roamer.wander(WORLD, new Set());
-    roamer.step(0.016, WORLD, 800);
+    roamer.wander([]);
+    roamer.step(0.016, WORLD);
     expect(roamer.moving).toBe(false);
-    run(roamer, 4);
+    run(roamer, 5);
     chance = 0.6;
-    roamer.wander(WORLD, new Set());
-    roamer.step(0.016, WORLD, 800);
+    roamer.wander([]);
+    roamer.step(0.016, WORLD);
     expect(roamer.moving).toBe(true);
   });
 
@@ -79,29 +75,18 @@ describe("Roamer", () => {
     const roamer = new Roamer();
     run(roamer, 2);
     const chance = vi.spyOn(Math, "random").mockReturnValue(0.99);
-    roamer.wander(WORLD, new Set(["s"]));
+    roamer.wander(["s"]);
     expect(run(roamer, 14)).toEqual([]);
     chance.mockReturnValue(0);
-    roamer.wander(WORLD, new Set(["s"]));
-    expect(run(roamer, 3)).toMatchObject([{ type: "land" }, { type: "hit", platform: "card" }]);
+    roamer.wander(["s"]);
+    expect(run(roamer, 8)).toMatchObject([{ type: "hit", session: "s" }]);
     chance.mockRestore();
-  });
-
-  it("falls when its card disappears and forgets a missing goal", () => {
-    const roamer = landed();
-    roamer.send({ platform: "card", ratio: 0.5, strike: false, real: false });
-    run(roamer, 3);
-    expect(roamer.y).toBe(300);
-    run(roamer, 2, [FLOOR]);
-    expect(roamer.y).toBe(600);
-    roamer.send({ platform: "gone", ratio: 0.5, strike: true, real: true });
-    expect(run(roamer, 1)).toEqual([]);
   });
 
   it("can be picked up, thrown at a wall and still lands", () => {
     const roamer = landed();
     roamer.grab();
-    roamer.drag(700, 200);
+    roamer.drag(700, 200, WORLD.floor);
     run(roamer, 0.5);
     expect(roamer).toMatchObject({ mode: "held", x: 700, y: 200 });
     roamer.release();
@@ -111,9 +96,28 @@ describe("Roamer", () => {
     expect(roamer.x).toBeLessThanOrEqual(780);
   });
 
+  it("stays in the bar when carried, thrown up or when the window gets narrower", () => {
+    const roamer = new Roamer(() => 0);
+    run(roamer, 2, LANE);
+    roamer.grab();
+    roamer.drag(400, -500, LANE.floor);
+    expect(roamer.y).toBe(HEAD_HEIGHT);
+    roamer.drag(400, 900, LANE.floor);
+    expect(roamer.y).toBe(LANE.floor);
+    roamer.drag(420, 0, LANE.floor);
+    roamer.release();
+    for (let frame = 0; frame < 200; frame += 1) {
+      roamer.step(0.016, LANE);
+      expect(roamer.y).toBeGreaterThanOrEqual(HEAD_HEIGHT);
+      expect(roamer.y).toBeLessThanOrEqual(LANE.floor);
+    }
+    roamer.step(0.016, { width: 200, floor: LANE.floor });
+    expect(roamer.x).toBe(180);
+  });
+
   it("keeps the whip attached to the hand and at full length at most", () => {
     const roamer = landed();
-    roamer.send({ platform: "floor", ratio: 0.5, strike: true, real: true });
+    roamer.send({ ratio: 0.5, strike: true, real: true, session: null });
     for (let frame = 0; frame < 200; frame += 1) {
       run(roamer, 0.016);
       const [first] = roamer.rope;
@@ -152,10 +156,10 @@ describe("draw", () => {
     draw(context, roamer, effects, 0, 800);
     run(roamer, 2);
     draw(context, roamer, effects, 1, 800);
-    roamer.send({ platform: "floor", ratio: 0.5, strike: true, real: false });
-    roamer.step(0.016, WORLD, 800);
+    roamer.send({ ratio: 0.5, strike: true, real: false, session: null });
+    roamer.step(0.016, WORLD);
     draw(context, roamer, effects, 2, 800);
-    run(roamer, 2.2);
+    run(roamer, 3);
     draw(context, roamer, effects, 3, 800);
     expect(save).toHaveBeenCalledTimes(4);
     expect(restore).toHaveBeenCalledTimes(4);

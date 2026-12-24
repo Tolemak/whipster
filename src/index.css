@@ -8,6 +8,7 @@
   --fg: #e4e7eb;
   --surface: #171d2c;
   --line: #3c4762;
+  --lane: 72px;
   font-family: system-ui, sans-serif;
   line-height: 1.5;
 }
