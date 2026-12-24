@@ -56,7 +56,7 @@ function SessionsView({ state, text, hit }: ViewProps & { readonly hit: Hit | nu
           ))}
         </section>
       )}
-      {agents.all === 0 ? (
+      {agents.all + agents.inactive.length === 0 ? (
         <p className="empty" data-platform="empty">
           {text.noSessions}
         </p>
@@ -219,7 +219,7 @@ export function App() {
         ontolemak-theme={onBarTheme}
         ontolemak-lang={onBarLang}
       >
-        <tolemak-field label={text.sessions}>{state?.sessions.length ?? 0}</tolemak-field>
+        <tolemak-field label={text.sessions}>{state?.sessions.filter(({ inactive }) => inactive !== true).length ?? 0}</tolemak-field>
         <tolemak-field label={text.approvals}>{state?.approvals.length ?? 0}</tolemak-field>
       </tolemak-bar>
     </>

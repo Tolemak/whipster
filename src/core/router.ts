@@ -319,6 +319,10 @@ export class Router {
     return waitsForUser ? null : (this.takeReport(session.id) ?? this.takeTask(session.id));
   }
 
+  hasTask(sessionId: string): boolean {
+    return this.tasks.some((task) => isOpen(task) && (task.background ? task.from === sessionId : task.state === "working" && task.to === sessionId));
+  }
+
   drop(sessionId: string): void {
     this.leave(sessionId, () => {
       this.failAll(sessionId, "closed", "The session was closed.");

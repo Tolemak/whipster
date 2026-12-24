@@ -101,6 +101,10 @@ export class SessionWindows {
     return agent !== undefined && this.alive(agent);
   }
 
+  forget(id: string): void {
+    this.owners.delete(id);
+  }
+
   async hosts(id: string, program: RegExp): Promise<boolean> {
     const agent = agentOf(id, this.owners.get(id) ?? []);
     if (agent === undefined) {

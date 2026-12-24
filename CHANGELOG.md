@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Sessions that ended without a word no longer look alive: after 2 hours without a sign of life they move to **Inactive sessions**, and their tasks no longer stay open for good. The lists of sessions and of tasks in the Router tab show 10 entries, those at work or waiting for a decision first, with **Show more** and a separate section for ended and inactive ones.
 - A check that could not run is no longer shown as a failed check. The report says why: a command that was not found, a setup step that failed or Java that is missing. When the reason is not clear, the check stays failed.
 - A failed check and one that could not run show the step, the exit code, signal or time limit and the end of the output in the report, the task and the Router tab, with secrets hidden. A command of your own can report the same with `failedCheck`.
 - On Windows a check stops at a step that calls `bash` when there is none or only the one of the Windows Subsystem for Linux, and the report says so. The steps before it run, and their failure counts.

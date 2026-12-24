@@ -2,9 +2,11 @@ import { useState, type ReactNode } from "react";
 import { PRESETS, type Flow, type Routing } from "../core/flow.ts";
 import { canOverride, isOpen, type CheckFailure, type RouterTask } from "../core/ledger.ts";
 import { clientOf } from "../core/limits.ts";
+import { arrangeTasks, isWaiting, type Family } from "../core/live.ts";
 import { SOURCES, type AppState } from "../core/types.ts";
 import { SOURCE_NAMES, type Lang, type Messages } from "../i18n.ts";
 import { duration } from "./duration.ts";
+import { PagedList } from "./PagedList.tsx";
 import { Pools } from "./Pools.tsx";
 import { RouterStats } from "./RouterStats.tsx";
 import "./RouterView.css";
@@ -18,8 +20,6 @@ interface ViewProps extends Props {
   readonly lang: Lang;
   readonly onConnect: () => void;
 }
-
-const SHOWN_TASKS = 8;
 
 function save(routing: Routing): void {
   void window.whipster.saveRouting(routing);
@@ -45,8 +45,6 @@ function detailsOf(task: RouterTask, text: Messages, lang: Lang): string {
   const decision = task.decision === null ? [] : [task.override === undefined ? text.decisions[task.decision] : text.overridden];
   return ["", ...spent, ...tokens, ...failure, ...decision].join(" · ");
 }
-
-const isWaiting = (task: RouterTask) => task.decision === "wait" && !isOpen(task);
 
 function blockedBy(task: RouterTask, text: Messages): string {
   if (task.stopReason === "no-report") {
@@ -141,35 +139,48 @@ function Task({ task, text, lang, children }: { readonly task: RouterTask; reado
   );
 }
 
+function TaskFamily({ family, text, lang }: { readonly family: Family; readonly text: Messages; readonly lang: Lang }) {
+  const { root, live, ended } = family;
+  const listOf = (parts: readonly RouterTask[]) => (
+    <ul className="parts">
+      {parts.map((part) => <Task key={part.id} task={part} text={text} lang={lang} />)}
+    </ul>
+  );
+  return (
+    <Task task={root} text={text} lang={lang}>
+      {live.length > 0 && listOf(live)}
+      {ended.length > 0 && (
+        <details>
+          <summary>
+            {text.endedParts}: {ended.length}
+          </summary>
+          {listOf(ended)}
+        </details>
+      )}
+    </Task>
+  );
+}
+
 function Tasks({ state, text, lang }: Props & { readonly lang: Lang }) {
-  const [expanded, setExpanded] = useState(false);
-  const tasks = state.tasks.toReversed();
-  const ids = new Set(tasks.map(({ id }) => id));
-  const isPart = (task: RouterTask) => task.parentId !== null && ids.has(task.rootId);
-  const isLive = (task: RouterTask) => isOpen(task) || isWaiting(task);
-  const families = tasks
-    .filter((task) => !isPart(task))
-    .map((root) => ({ root, parts: tasks.filter((task) => isPart(task) && task.rootId === root.id).toReversed() }))
-    .filter(({ root, parts }, index) => expanded || index < SHOWN_TASKS || [root, ...parts].some(isLive))
-    .map(({ root, parts }) => ({ root, parts: expanded ? parts : parts.filter(isLive) }));
-  const shown = families.reduce((count, { parts }) => count + 1 + parts.length, 0);
+  const families = arrangeTasks(state.tasks, state.sessions);
+  const rows = (isLive: boolean) =>
+    families
+      .filter((family) => family.isLive === isLive)
+      .map((family) => <TaskFamily key={family.root.id} family={family} text={text} lang={lang} />);
+  const live = rows(true);
+  const ended = rows(false);
   return (
     <section className="card tasks">
       <h2>{text.routed}</h2>
-      {state.tasks.length === 0 && <p>{text.noTasks}</p>}
-      <ul>
-        {families.map(({ root, parts }) => (
-          <Task key={root.id} task={root} text={text} lang={lang}>
-            {parts.length > 0 && (
-              <ul className="parts">
-                {parts.map((part) => <Task key={part.id} task={part} text={text} lang={lang} />)}
-              </ul>
-            )}
-          </Task>
-        ))}
-      </ul>
-      {shown < state.tasks.length && (
-        <button type="button" onClick={() => setExpanded(true)}>{text.showTasks}</button>
+      {live.length === 0 && <p>{ended.length === 0 ? text.noTasks : text.noLiveTasks}</p>}
+      <PagedList items={live} text={text} />
+      {ended.length > 0 && (
+        <details className="ended">
+          <summary>
+            {text.endedTasks}: {ended.length}
+          </summary>
+          <PagedList items={ended} text={text} />
+        </details>
       )}
     </section>
   );
