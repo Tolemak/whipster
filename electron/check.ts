@@ -37,9 +37,20 @@ const NPM_SCRIPT = /^npm (?:error|ERR!) command /mu;
 const NPM_OWN_PATH = /^npm (?:error|ERR!) path (?!.*node_modules)/mu;
 const NO_JAVA = /^(?:error:\s*)?(?:the\s+)?JAVA_HOME\b.*\b(?:not set|not defined|not found|invalid directory)\b|Unable to locate a Java Runtime/iu;
 const NO_WSL = /Windows Subsystem for Linux|Podsystem Windows dla systemu Linux|WSL_E_DEFAULT_DISTRO_NOT_FOUND|execvpe\(\/bin\/bash\) failed/iu;
+const OWN_FILES: readonly (readonly [RegExp, RegExp])[] = [
+  [
+    /(?<![\w.:-])(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?(?![\w.:-])/iu,
+    /^(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|pnpm-(?:lock|workspace)\.yaml|yarn\.lock|bun\.lockb?|\.npmrc|\.yarnrc(?:\.yml)?)$/iu,
+  ],
+  [
+    /(?<![\w.:-])gradlew?(?:\.bat)?(?![\w.:-])/iu,
+    /^(?:.+\.gradle(?:\.kts)?|gradle(?:-wrapper)?\.properties|gradle-wrapper\.jar|gradlew(?:\.bat)?|.+\.versions\.toml)$/iu,
+  ],
+];
 const UNKNOWN_COMMAND = /^'.+' is not recognized as an internal or external command|^Nazwa '.+' nie jest rozpoznawana jako polecenie/iu;
 const WSL_FOLDER = /[\\/](?:system32|sysnative|syswow64|windowsapps)[\\/]*$/iu;
-const BASH_CALL = /(?:^|[;&|(])\s*(?:\w+=\S*\s+)*bash(?:\.exe)?(?=$|[\s;&|)<>])/iu;
+const BASH_CALL = /^[\s(]*(?:\w+=\S*\s+)*bash(?:\.exe)?(?=$|[\s;&|)<>])/iu;
+const OTHER_WAY = /\|\||(?<![&<>])&(?![&>])/u;
 const BASH_FILES = ["bash.exe", "bash.cmd", "bash.bat"];
 
 const JAVA_REASON = "JAVA_HOME does not point to a Java installation. Set it to the folder of a JDK and restart Whipster, because checks get its environment.";
@@ -68,10 +79,12 @@ function stepsOf(check: string): readonly string[] {
   return steps.some((step) => step.trim() === "") ? [check] : steps;
 }
 
+const commandOf = (steps: readonly string[], mark: string) =>
+  steps.reduce((line, step, at) => `${line}&& echo ${mark}-${at}&& >&2 echo ${mark}-${at}&&${step}`);
+
 export function planCheck(check: string, mark: string): Plan {
   const steps = stepsOf(check).map((step) => step.replace(NEW_VENV, "$1 --allow-existing"));
-  const command = steps.reduce((line, step, at) => `${line}&& echo ${mark}-${at}&& >&2 echo ${mark}-${at}&&${step}`);
-  return { command, steps, mark };
+  return { command: commandOf(steps, mark), steps, mark };
 }
 
 const marksOf = ({ mark }: Plan) => new RegExp(`${mark}-(\\d+)[ \\r]*\\n?`, "gu");
@@ -123,6 +136,13 @@ function endingOf(output: string): readonly string[] {
     .slice(-ENDING);
 }
 
+function environmentError(ending: readonly string[], isWindows: boolean): string | null {
+  if (ending.some((line) => NO_JAVA.test(line))) {
+    return JAVA_REASON;
+  }
+  return isWindows && ending.some((line) => NO_WSL.test(line)) ? WSL_REASON : null;
+}
+
 export function cannotRun(plan: Plan, { code, problem, stdout, stderr }: Ended, changed: readonly string[], platform: NodeJS.Platform): string | null {
   if (problem !== "") {
     return `The shell could not start: ${problem}`;
@@ -136,7 +156,11 @@ export function cannotRun(plan: Plan, { code, problem, stdout, stderr }: Ended, 
   const ending = endingOf(output);
   const names = changed.map((path) => posix.basename(path)).filter((name) => name !== "");
   const isNamed = names.some((name) => step.includes(name));
-  const isOwnDoing = isNamed || names.some((name) => BUILD_FILE.test(name) || ending.some((line) => line.includes(name)));
+  const isWindows = platform === "win32";
+  const environment = environmentError(ending, isWindows);
+  const mayBeCause = (name: string) =>
+    environment === null ? BUILD_FILE.test(name) : OWN_FILES.some(([program, files]) => program.test(step) && files.test(name));
+  const isOwnDoing = isNamed || names.some((name) => mayBeCause(name) || ending.some((line) => line.includes(name)));
 
   if (at !== null && at < plan.steps.length - 1 && SETUP.test(step)) {
     const isOwnScript = output.includes("ELIFECYCLE") || (NPM_SCRIPT.test(output) && NPM_OWN_PATH.test(output));
@@ -148,12 +172,8 @@ export function cannotRun(plan: Plan, { code, problem, stdout, stderr }: Ended, 
   if (isOwnDoing) {
     return null;
   }
-  if (ending.some((line) => NO_JAVA.test(line))) {
-    return JAVA_REASON;
-  }
-  const isWindows = platform === "win32";
-  if (isWindows && ending.some((line) => NO_WSL.test(line))) {
-    return WSL_REASON;
+  if (environment !== null) {
+    return environment;
   }
   const unknown = isWindows ? ending.slice(-2).find((line) => UNKNOWN_COMMAND.test(line)) : undefined;
   if (unknown !== undefined) {
@@ -172,13 +192,21 @@ function foldersIn(env: NodeJS.ProcessEnv): readonly string[] {
   return path.split(win32.delimiter).map((folder) => folder.replaceAll('"', "")).filter((folder) => folder !== "");
 }
 
+export interface MissingBash {
+  readonly step: string;
+  readonly before: string;
+  readonly reason: string;
+}
+
 export function missingBash(
   plan: Plan,
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform,
   exists: (file: string) => boolean = existsSync,
-): { readonly step: string; readonly reason: string } | null {
-  const step = platform === "win32" ? plan.steps.find((item) => BASH_CALL.test(item.replace(QUOTED, "_"))) : undefined;
+): MissingBash | null {
+  const needsBash = (item: string) => BASH_CALL.test(item) && !OTHER_WAY.test(item);
+  const at = platform === "win32" ? plan.steps.findIndex((item) => needsBash(item.replace(QUOTED, "_"))) : -1;
+  const step = plan.steps[at];
   if (step === undefined) {
     return null;
   }
@@ -189,7 +217,8 @@ export function missingBash(
   const found = bash === undefined ? "there is no bash on this computer" : "the only bash on this computer is the one of the Windows Subsystem for Linux";
   return {
     step: step.trim(),
-    reason: `The check needs bash, but ${found}, so it was not started. Install Git for Windows, so that Whipster can use Git Bash.`,
+    before: at === 0 ? "" : commandOf(plan.steps.slice(0, at), plan.mark),
+    reason: `The step "${step.trim()}" needs bash, but ${found}, so it was not started. Install Git for Windows, so that Whipster can use Git Bash.`,
   };
 }
 

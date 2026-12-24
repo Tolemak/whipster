@@ -13,11 +13,15 @@ const SHAPES: readonly (readonly [RegExp, string])[] = [
   [/\bAIza[\w-]{30,}/gu, HIDDEN],
   [/\bxox[abposr]-[A-Za-z0-9-]{10,}/gu, HIDDEN],
   [/\bnpm_[A-Za-z0-9]{30,}/gu, HIDDEN],
-  [/\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/gu, HIDDEN],
+  [/(?<![\w-])((?:(?!\beyJ)[\w-])*)\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]{8,}/gu, `$1${HIDDEN}`],
   [/\b(Bearer|Basic)(\s+)[\w.~+/=-]{12,}/giu, `$1$2${HIDDEN}`],
-  [/(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@'"]+(?::[^\s/@'"]*)?@/giu, `$1${HIDDEN}@`],
+  [/([a-z0-9+.-]:\/\/)[^\s/@'"]+@/giu, `$1${HIDDEN}@`],
   [
-    /((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)["']?\s*[=:]\s*["']?)(?!\*{3})[^\s"',;&]{6,}/giu,
+    /((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)\\*["']?\s*[=:]\s*(\\*)(["']))(?:(?!(?<!\\)\2\3)[^\r\n]){6,}/giu,
+    `$1${HIDDEN}`,
+  ],
+  [
+    /((?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key)\\*["']?\s*[=:]\s*["']?)(?!\*{3})[^\s"',;&]{6,}/giu,
     `$1${HIDDEN}`,
   ],
 ];
@@ -27,7 +31,7 @@ function secretsIn(env: Readonly<Record<string, string | undefined>>): readonly 
     .filter(([name]) => SECRET_NAME.test(name) && !PLACE_NAME.test(name))
     .flatMap(([, value = ""]) => value.split("\n").concat(value))
     .map((value) => value.trim())
-    .filter((value) => value.length >= SHORTEST)
+    .flatMap((value) => (value.length < SHORTEST ? [] : [value, JSON.stringify(value).slice(1, -1)]))
     .toSorted((a, b) => b.length - a.length);
 }
 

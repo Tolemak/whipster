@@ -29,6 +29,11 @@ interface Pending {
   readonly resolve: (reply: Reply) => void;
 }
 
+interface Opening {
+  readonly folder: string;
+  readonly isSettled: boolean;
+}
+
 export interface SupervisorOptions {
   readonly settings: () => Settings;
   readonly onChange: () => void;
@@ -127,6 +132,7 @@ function whipReason(session: Session): string {
 
 export class Supervisor {
   private readonly sessions = new Map<string, Session>();
+  private readonly openings = new Map<string, Opening>();
   private readonly pending = new Map<string, Pending>();
   private readonly options: SupervisorOptions;
   private sequence = 0;
@@ -196,7 +202,17 @@ export class Supervisor {
     }
   }
 
+  openingOf(id: string, reported: string, isVerified: (first: string, reported: string) => boolean): string {
+    const opening = this.openings.get(id);
+    if (opening === undefined || opening.isSettled || !isVerified(opening.folder, reported)) {
+      return opening?.folder ?? "";
+    }
+    this.openings.set(id, { folder: reported, isSettled: true });
+    return reported;
+  }
+
   forget(id: string): void {
+    this.openings.delete(id);
     if (this.sessions.delete(id)) {
       this.options.onChange();
     }
@@ -270,6 +286,9 @@ export class Supervisor {
 
   private touch(key: string, event: AgentEvent): Session {
     const known = this.sessions.get(key);
+    if (event.cwd !== "" && !this.openings.has(key)) {
+      this.openings.set(key, { folder: event.cwd, isSettled: false });
+    }
     const base: Session = known ?? {
       id: key,
       source: event.source,
@@ -301,6 +320,7 @@ export class Supervisor {
     for (const session of this.sessions.values()) {
       if (session.lastSeen < limit) {
         this.sessions.delete(session.id);
+        this.openings.delete(session.id);
       }
     }
   }

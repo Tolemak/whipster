@@ -130,7 +130,33 @@ describe("a check that ran and failed", () => {
   it("stays failed when the change may be why Java or bash is missing", () => {
     const changed = ["package.json"];
     expect(reasonOf("npm test", { stderr: "ERROR: JAVA_HOME is not set" }, { changed })).toBeNull();
-    expect(reasonOf("bash check.sh", { stdout: "Windows Subsystem for Linux has no installed distributions." }, { changed, platform: "win32" })).toBeNull();
+    expect(reasonOf("npm test", { stdout: "Windows Subsystem for Linux has no installed distributions." }, { changed, platform: "win32" })).toBeNull();
+  });
+
+  it.each([
+    ["gradlew.bat test", "package.json", false],
+    ["npm ci && ./gradlew test", "package.json", false],
+    ["./gradlew test", "pyproject.toml", false],
+    ["npm test", "app/build.gradle", false],
+    ["npm-check test", "package.json", false],
+    ["npm test", "package.json", true],
+    ["pnpm.cmd test", "app/package.json", true],
+    ["yarn test", "package.json", true],
+    ["bun test", "package.json", true],
+    ["./gradlew test", "app/build.gradle.kts", true],
+    ["gradlew.bat test", "gradle.properties", true],
+    ["./gradlew test", "gradle/wrapper/gradle-wrapper.properties", true],
+    ["sh verify.sh", "scripts/verify.sh", true],
+    ["make test", "tools/java.env", true],
+  ])("judges a missing Java in %s after a change of %s: the agent's doing is %s", (check, file, isOwn) => {
+    const mark = check.includes("&&") ? "mark-1\n" : "";
+    const stderr = `${mark}ERROR: JAVA_HOME is not set\nread from java.env`;
+    expect(reasonOf(check, { stdout: mark, stderr }, { changed: [file] }) === null).toBe(isOwn);
+  });
+
+  it("does not blame a changed package.json for the empty WSL stub in a step that runs no script of it", () => {
+    const stdout = "Windows Subsystem for Linux has no installed distributions.";
+    expect(reasonOf("bash check.sh", { stdout }, { changed: ["package.json"], platform: "win32" })).toContain("Install Git for Windows");
   });
 
   it("stays failed when the change itself may be the cause", () => {
@@ -174,16 +200,26 @@ describe("a check that needs bash on Windows", () => {
   const missing = (check: string, folders: readonly string[], platform: NodeJS.Platform = "win32") =>
     missingBash(planCheck(check, MARK), { Path: folders.join(";") }, platform, (file) => [`${STUB}\\bash.exe`, `${GIT}\\bash.exe`].includes(file));
 
-  it.each(["bash check.sh", "npm ci && bash.exe ./check.sh", "CI=1 bash -c 'make'", "npm test || bash report.sh"])("says before %s that bash is missing", (check) => {
+  it.each(["bash check.sh", "npm ci && bash.exe ./check.sh", "CI=1 bash -c 'make'", "bash check.sh 2>&1", "bash -c 'a || b'"])("says before %s that bash is missing", (check) => {
     expect(missing(check, [STUB])?.reason).toContain("the only bash on this computer is the one of the Windows Subsystem for Linux");
     expect(missing(check, ["C:\\tools"])?.reason).toMatch(/there is no bash.+not started.+Git for Windows/u);
   });
 
-  it("names the step that needs it", () => {
-    expect(missing("npm ci && bash check.sh", [STUB])?.step).toBe("bash check.sh");
+  it("names the step that needs it and keeps the ones before it", () => {
+    expect(missing("npm ci && npm test && bash check.sh && npm run lint", [STUB])).toMatchObject({
+      step: "bash check.sh",
+      before: planCheck("npm ci && npm test ", MARK).command,
+    });
+    expect(missing("bash check.sh && npm test", [STUB])).toMatchObject({ step: "bash check.sh", before: "" });
   });
 
-  it.each(["npm test", 'node -e "bash"', "git bash-completion", "rebash x"])("lets %s run", (check) => {
+  it("judges a bash behind another operator by what the shell says about it", () => {
+    const stderr = "'bash' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n";
+    expect(reasonOf("npm test || bash report.sh", { stderr }, { platform: "win32" })).toContain("'bash' is not recognized");
+    expect(reasonOf("npm test || bash report.sh", { stdout: "Tests: 1 failed, 2 passed\n", stderr }, { platform: "win32" })).toBeNull();
+  });
+
+  it.each(["npm test || bash report.sh", "bash check.sh || npm test", "bash check.sh & npm test", "npm test; bash report.sh", "npm test", 'node -e "bash"', "git bash-completion", "rebash x"])("lets %s run", (check) => {
     expect(missing(check, [STUB])).toBeNull();
   });
 

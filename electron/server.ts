@@ -10,7 +10,7 @@ import { keyOf, type Supervisor } from "../src/core/supervisor.ts";
 import { clientOf } from "../src/core/limits.ts";
 import { CLIENTS, type Client, type Session } from "../src/core/types.ts";
 import type { SessionWindows } from "./windows.ts";
-import { belongsToFolder, copyOf, repoOfWorktree } from "./worktree.ts";
+import { belongsToFolder, copyOf, isOpening, repoOfWorktree } from "./worktree.ts";
 
 const BODY_LIMIT = 4 * 1024 * 1024;
 const MISMATCHED =
@@ -111,7 +111,7 @@ async function route(client: Client, payload: unknown, bridge: Bridge, signal: A
     }
     return { text: "Whipster cannot tell which session this is. Connect the tool in Whipster and start a new session.", error: true };
   }
-  const opened = asString(raw.cwd);
+  const opened = bridge.supervisor.openingOf(session.id, asString(raw.cwd), isOpening);
   const away = repoOfWorktree(session.cwd) === null ? session : { ...session, home: opened };
   const caller = belongsToFolder(session.cwd, opened) ? { ...session, root: opened } : away;
   return bridge.router.call(caller, asString(raw.tool), asObject(raw.args), signal);

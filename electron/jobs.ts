@@ -657,9 +657,12 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
     }
     const plan = planCheck(job.check, `whipster-${randomBytes(8).toString("hex")}`);
     const missing = missingBash(plan, environment(temp), process.platform);
-    const check = missing === null ? await inTurn(signal, () => execute(plan.command, cwd, "", signal, temp)) : NOT_STARTED;
+    const command = missing === null ? plan.command : missing.before;
+    const done = command === "" ? NOT_STARTED : await inTurn(signal, () => execute(command, cwd, "", signal, temp));
+    const reached = missing !== null && (command === "" || done.ok) ? missing : null;
+    const check = reached === null ? done : NOT_STARTED;
     const tail = redact(withoutMarks(plan, `${check.stdout}\n${check.stderr}`), process.env).trim().slice(-TAIL) || "(no output)";
-    const found = check.ok || signal.aborted ? null : (missing?.reason ?? cannotRun(plan, check, await changedNames(), process.platform));
+    const found = check.ok || signal.aborted ? null : (reached?.reason ?? cannotRun(plan, check, await changedNames(), process.platform));
     const reason = found === null ? null : redact(found, process.env);
     if (!check.ok && reason === null && !signal.aborted && round < ROUNDS) {
       return attempt(round + 1, retryOf(job, tail));
@@ -673,7 +676,7 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
       failure: check.ok ? null : failure,
       stopReason: !check.ok && failure === "no-report" ? failure : null,
       report: `${result.report}\n\nCheck "${redact(job.check, process.env)}", attempt ${round}: ${check.ok ? "passed" : problem}`,
-      ...(check.ok ? {} : { checkFailure: missing === null ? failureDetails(plan, exit, process.env) : notStarted(missing.step) }),
+      ...(check.ok ? {} : { checkFailure: reached === null ? failureDetails(plan, exit, process.env) : notStarted(reached.step) }),
     };
   };
 
@@ -792,7 +795,8 @@ export function startJob(
     },
   };
   const complete = ({ file = "", ...result }: FiledResult) => {
-    const text = late.aborted ? `It ran out of time.\n\n${result.report}` : result.report;
+    const shown = redact(result.report, process.env);
+    const text = late.aborted ? `It ran out of time.\n\n${shown}` : shown;
     const full = job.judges ? text : withFile(text, file);
     const hide = (value: string) => (job.token === undefined ? value : value.replaceAll(job.token, "***"));
     const report = hide(full);

@@ -398,6 +398,40 @@ describe("background jobs", () => {
       expect(runs()).toBe("+");
     });
 
+    describe("and has a later step that needs a missing bash on Windows", () => {
+      beforeEach(async () => {
+        const check = await vi.importActual<typeof import("./check.ts")>("./check.ts");
+        vi.mocked(missingBash).mockImplementation((plan) => check.missingBash(plan, {}, "win32", () => false));
+        fakeCodex(work("cart.txt"));
+      });
+
+      afterEach(async () => {
+        const check = await vi.importActual<typeof import("./check.ts")>("./check.ts");
+        vi.mocked(missingBash).mockImplementation(check.missingBash);
+      });
+
+      it("shows the failure of the first step and asks the agent again", async () => {
+        const first = `node -e "console.log('expected 2 to be 3');process.exit(1)"`;
+        const result = await perform({ check: `${first} && bash verify.sh` });
+        expect(result).toMatchObject({ failure: "check", checkFailure: { step: first, code: 1, output: "expected 2 to be 3" } });
+        expect(runs()).toBe("++");
+      });
+
+      it("stops at that step when the ones before it passed", async () => {
+        const [first, second] = [join(home, "first"), join(home, "second")];
+        const touch = `node -e "require('fs').writeFileSync(process.argv[1],'')"`;
+        const result = await perform({ check: `${touch} "${first}" && bash -c "touch '${second}'"` });
+        expect(result).toMatchObject({ failure: "check-not-run", report: expect.stringContaining("there is no bash on this computer") });
+        expect(result.checkFailure).toMatchObject({ step: expect.stringMatching(/^bash -c/u), code: null, output: "" });
+        expect([existsSync(first), existsSync(second)]).toEqual([true, false]);
+        expect(runs()).toBe("+");
+      });
+
+      it("passes when bash is only the other way out", async () => {
+        expect(await perform({ check: "node --version || bash report.sh" })).toMatchObject({ failure: null, report: expect.stringContaining("attempt 1: passed") });
+      });
+    });
+
     it.each([
       ["a command that does not exist", "whipster-no-such-tool"],
       ["a command that cannot be executed", `node -e "process.exit(126)"`],
@@ -535,8 +569,28 @@ describe("background jobs", () => {
       return perform({ check: "npm test" }, { codex: { read: command, run: command, edit: command, report: [] } });
     };
     const failedCheck = { step: "npm test", code: 1, output: "1 failed with synthetic-value-123" };
-    expect((await runWith({ tests: "fail", failedCheck })).checkFailure).toEqual({ ...failedCheck, signal: null, timedOut: false, output: "1 failed with ***" });
+    const hidden = { ...failedCheck, output: "1 failed with ***" };
+    expect(await runWith({ tests: "fail", failedCheck })).toEqual({
+      failure: "check", stopReason: null, tokens: null, place: "",
+      report: JSON.stringify({ tests: "fail", failedCheck: hidden }),
+      checkFailure: { ...hidden, signal: null, timedOut: false },
+    });
     expect((await runWith({ tests: "fail" })).checkFailure).toEqual({ step: "", code: 2, signal: null, timedOut: false, output: "log says ***", byCommand: true });
+    const quoted = await runWith({ tests: "fail", failedCheck: { ...failedCheck, output: 'password="abcdef second-half"' } });
+    expect(quoted.checkFailure?.output).toBe('password="***"');
+    expect(JSON.stringify(quoted)).not.toMatch(/abcdef|second-half/u);
+  });
+
+  it("hides secrets in the report of a built-in agent and in a report file", GIT_TIMEOUT, async () => {
+    vi.stubEnv("SHOP_API_KEY", "synthetic-value-123");
+    fakeCodex('console.log("used synthetic-value-123");');
+    expect((await perform({})).report).toBe("used ***");
+    const tool = join(home, "own.mjs");
+    const file = join(home, "report.md");
+    writeFileSync(file, "wrote synthetic-value-123");
+    writeFileSync(tool, `console.log(${JSON.stringify(JSON.stringify({ file }))});`);
+    const command = ["node", tool];
+    expect((await perform({}, { codex: { read: command, run: command, edit: command, report: ["file"] } })).report).toBe("wrote ***");
   });
 
   it("uses the user's own command and reads the report it names", async () => {
