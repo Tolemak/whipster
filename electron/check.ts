@@ -145,6 +145,9 @@ export function cannotRun(plan: Plan, { code, problem, stdout, stderr }: Ended, 
   if (RESULTS.test(output) || isNamed) {
     return null;
   }
+  if (isOwnDoing) {
+    return null;
+  }
   if (ending.some((line) => NO_JAVA.test(line))) {
     return JAVA_REASON;
   }
@@ -153,9 +156,6 @@ export function cannotRun(plan: Plan, { code, problem, stdout, stderr }: Ended, 
     return WSL_REASON;
   }
   const unknown = isWindows ? ending.slice(-2).find((line) => UNKNOWN_COMMAND.test(line)) : undefined;
-  if (isOwnDoing) {
-    return null;
-  }
   if (unknown !== undefined) {
     return `A command was not found: ${unknown}`;
   }

@@ -127,6 +127,12 @@ describe("a check that ran and failed", () => {
     expect(reasonOf("pnpm install && pnpm test", { stdout: "ELIFECYCLE  Command failed with exit code 1." })).toBeNull();
   });
 
+  it("stays failed when the change may be why Java or bash is missing", () => {
+    const changed = ["package.json"];
+    expect(reasonOf("npm test", { stderr: "ERROR: JAVA_HOME is not set" }, { changed })).toBeNull();
+    expect(reasonOf("bash check.sh", { stdout: "Windows Subsystem for Linux has no installed distributions." }, { changed, platform: "win32" })).toBeNull();
+  });
+
   it("stays failed when the change itself may be the cause", () => {
     expect(reasonOf("npm ci && npm test", {}, { changed: ["app/package-lock.json"] })).toBeNull();
     expect(reasonOf("npm test", { code: 127, stderr: "sh: 1: vitst: not found" }, { changed: ["package.json"] })).toBeNull();
