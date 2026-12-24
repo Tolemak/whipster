@@ -12,13 +12,17 @@ interface Props<Id extends string> {
   readonly onChange: (id: Id) => void;
 }
 
-const STEPS: Readonly<Record<string, number>> = { ArrowLeft: -1, ArrowRight: 1 };
+const MOVES: Readonly<Record<string, (index: number, count: number) => number>> = {
+  ArrowLeft: (index, count) => (index - 1 + count) % count,
+  ArrowRight: (index, count) => (index + 1) % count,
+  Home: () => 0,
+  End: (_index, count) => count - 1,
+};
 
 export function Tabs<Id extends string>({ tabs, current, onChange }: Props<Id>) {
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const step = STEPS[event.key];
     const index = tabs.findIndex(({ id }) => id === current);
-    const next = step === undefined ? undefined : tabs[(index + step + tabs.length) % tabs.length];
+    const next = tabs[MOVES[event.key]?.(index, tabs.length) ?? -1];
     if (next !== undefined) {
       event.preventDefault();
       onChange(next.id);
@@ -26,7 +30,7 @@ export function Tabs<Id extends string>({ tabs, current, onChange }: Props<Id>) 
     }
   };
   return (
-    <div className="tabs" role="tablist" data-platform="tabs" onKeyDown={onKeyDown}>
+    <div className="tabs" role="tablist" onKeyDown={onKeyDown}>
       {tabs.map(({ id, label, badge }) => (
         <button
           key={id}

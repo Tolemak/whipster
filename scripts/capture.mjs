@@ -141,9 +141,7 @@ async function record(name, width) {
   const frames = await Array.fromAsync({ length: FRAMES }, async () => {
     const image = await capture("index.html");
     await sleep(FRAME_MS / 2);
-    const { width: full, height } = image.getSize();
-    const stage = image.crop({ x: 0, y: 0, width: full, height: Math.round(height * 0.66) });
-    return stage.resize({ width, quality: "good" }).toPNG();
+    return image.resize({ width, quality: "good" }).toPNG();
   });
   writeFileSync(join(shots, `${name}.png`), animate(frames, FRAME_MS));
 }
@@ -212,18 +210,16 @@ async function main() {
   await click("index.html", "#tab-router");
   await sleep(2500);
   await shoot("index.html", "router");
-  await run("index.html", 'document.querySelector(".stats").scrollIntoView({ block: "center" })');
-  await sleep(500);
-  writeFileSync(join(home, "results.png"), (await capture("index.html")).toPNG());
   windowOf("index.html").setContentSize(980, 1400);
   await click("index.html", "#tab-usage");
   await sleep(4000);
   await shoot("index.html", "usage");
-  await Array.fromAsync(["shift", "connections", "settings"], async (tab) => {
-    await click("index.html", `#tab-${tab}`);
-    await sleep(1800);
-    writeFileSync(join(home, `${tab}.png`), (await capture("index.html")).toPNG());
-  });
+  await run("index.html", 'document.querySelector(".stats").scrollIntoView({ block: "center" })');
+  await sleep(500);
+  writeFileSync(join(home, "results.png"), (await capture("index.html")).toPNG());
+  await click("index.html", "#tab-settings");
+  await sleep(1800);
+  writeFileSync(join(home, "settings.png"), (await capture("index.html")).toPNG());
   process.stdout.write(`${JSON.stringify({ home, safe, asked, stopped }, null, 2)}\n`);
   app.quit();
 }

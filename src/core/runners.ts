@@ -45,6 +45,11 @@ const LEADING =
   "You lead this task. You may pass parts of it on to other agents with list_agents and send_task of the whipster MCP server. Wait for every part with wait_for_result before you end, because ending stops the unfinished ones. Check their reports yourself. You may only send a change back, with decide_change, verdict redo and notes; accepting and rejecting is for your lead. A part without check and output reads your current folder, uncommitted changes included; a part with check or output starts from the project itself, a check from its last commit, and does not see them. Return one report for the whole task.";
 const ALONE = "Do the whole task yourself; the Whipster tools are not available in this run.";
 
+const CHECK_TOKEN = /"[^"]*"|'[^']*'|&&|[^"'&]+|["'&]/gu;
+const ESCAPED_QUOTE = /\\["']/u;
+const FOLDER_CHANGE = /(?:^|[;&|(\n])\s*(?:cd|chdir|pushd|popd|set-location)(?![\w-])/iu;
+const UNSAFE_IN_RULE = /[()[\]{},*?$`\\%!^&|<>;'\p{Cc}]/u;
+
 const DEFAULTS: Readonly<Record<Client, Readonly<Record<Mode, string>>>> = {
   claude: {
     read: "claude -p --output-format json --tools Read,Glob,Grep",
@@ -100,6 +105,39 @@ export function modeOf(job: Pick<Job, "check" | "output">): Mode {
   return (job.output ?? "") === "" ? "read" : "run";
 }
 
+const takesRules = (client: Client) => client === "claude" || client === "grok";
+
+export function commandsIn(check: string): readonly string[] {
+  const tokens = Array.from(check.matchAll(CHECK_TOKEN), ([token = ""]) => token);
+  if (ESCAPED_QUOTE.test(check) || tokens.includes('"') || tokens.includes("'")) {
+    return [];
+  }
+  const parts = [""];
+  for (const token of tokens) {
+    if (token === "&&") {
+      parts.push("");
+    } else {
+      parts.push(`${parts.pop() ?? ""}${token}`);
+    }
+  }
+  const moved = parts.findIndex((part) => FOLDER_CHANGE.test(part));
+  const here = (moved < 0 ? parts : parts.slice(0, moved)).map((part) => part.trim());
+  return Array.from(new Set(here.filter((part) => part !== "" && !UNSAFE_IN_RULE.test(part))));
+}
+
+function withCheck(job: Job, words: readonly string[]): readonly string[] {
+  if (modeOf(job) !== "edit" || !takesRules(job.client)) {
+    return words;
+  }
+  const rules = commandsIn(job.check).map((command) => `Bash(${command.replaceAll('"', String.raw`\"`)})`);
+  if (rules.length === 0) {
+    return words;
+  }
+  return job.client === "claude"
+    ? [...words, "--allowedTools", `"${rules.join(",")}"`]
+    : [...words, ...rules.flatMap((rule) => ["--allow", `"${rule}"`])];
+}
+
 function withBridge(job: Job, words: readonly string[]): readonly string[] {
   if (job.client !== "claude" || job.token === undefined) {
     return words;
@@ -109,7 +147,7 @@ function withBridge(job: Job, words: readonly string[]): readonly string[] {
 }
 
 export function defaultCommand(job: Job, brief: string, session = ""): string {
-  const words = withBridge(job, DEFAULTS[job.client][modeOf(job)].split(" "));
+  const words = withBridge(job, withCheck(job, DEFAULTS[job.client][modeOf(job)].split(" ")));
   const command = words.toSpliced(job.client === "codex" || job.client === "opencode" ? 2 : 1, 0, ...flagsOf(job)).join(" ");
   if (job.client !== "grok" && job.client !== "claude") {
     return command;
@@ -147,11 +185,19 @@ export function canDelegate(runners: Runners, job: Pick<Job, "client" | "check" 
   return job.client === "claude" || ownRunner(runners, job) !== undefined;
 }
 
-export function briefOf(job: Job, isHere = false): string {
+function checkNote(job: Job, isOwn: boolean): string {
+  const commands = isOwn || !takesRules(job.client) ? [] : commandsIn(job.check);
+  const note = `Your work is then checked with: ${job.check}`;
+  return commands.length === 0
+    ? note
+    : `${note}\nYou may run these commands from it, each alone and exactly as written. Run them before you end and fix what fails:\n${commands.map((command) => `- ${command}`).join("\n")}`;
+}
+
+export function briefOf(job: Job, isHere = false, isOwn = false): string {
   const rules: Readonly<Record<Mode, string>> = {
     read: "Only read and analyse. Do not change any files.",
     run: `You may run commands and scripts and use the network. Write files only in ${job.output}. Do not change, add or delete any other file, and do not commit. Whipster reports tracked files that change while you work.`,
-    edit: `Your work is then checked with: ${job.check}`,
+    edit: checkNote(job, isOwn),
   };
   const shared = (job.share ?? []).length === 0 ? "" : `\n${sharedNote(job.share ?? [])}`;
   const rule = `${rules[modeOf(job)]}${modeOf(job) === "edit" ? shared : ""}`;

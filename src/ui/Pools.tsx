@@ -4,6 +4,8 @@ import { trustIn } from "../core/history.ts";
 import { clientOf, remainingOf } from "../core/limits.ts";
 import { CLIENTS, SOURCES, type AppState, type Source } from "../core/types.ts";
 import { SOURCE_NAMES, type Messages } from "../i18n.ts";
+import { ConfirmButton } from "./ConfirmButton.tsx";
+import { saveOnEnter } from "./enter.ts";
 
 interface Props {
   readonly flow: Flow;
@@ -175,7 +177,6 @@ export function Pools({ flow, state, text, onChange, onConnect }: Props) {
           <article
             key={pool.id}
             className={`pool${over === pool.id ? " over" : ""}`}
-            data-platform={`pool-${pool.id}`}
             onDragOver={(event) => {
               event.preventDefault();
               setOver(pool.id);
@@ -189,6 +190,7 @@ export function Pools({ flow, state, text, onChange, onConnect }: Props) {
                 aria-label={text.poolName}
                 defaultValue={labelOf(pool.name, text)}
                 maxLength={40}
+                onKeyDown={saveOnEnter}
                 onBlur={(event) => rename(pool, event.target.value)}
               />
               <button
@@ -208,14 +210,12 @@ export function Pools({ flow, state, text, onChange, onConnect }: Props) {
               <button type="button" aria-pressed={pool.ask} onClick={() => change(pool, { ask: !pool.ask })}>
                 {pool.ask ? text.asks : text.free}
               </button>
-              <button
-                type="button"
-                className="close"
-                aria-label={`${text.remove}: ${labelOf(pool.name, text)}`}
-                onClick={() => onChange({ ...flow, pools: flow.pools.filter((item) => item.id !== pool.id) })}
-              >
-                ×
-              </button>
+              <ConfirmButton
+                short
+                name={labelOf(pool.name, text)}
+                text={text}
+                onConfirm={() => onChange({ ...flow, pools: flow.pools.filter((item) => item.id !== pool.id) })}
+              />
             </header>
             <ol>
               {ranked(pool, limits, (source) => trustIn(state.history, pool.name, source)).map((source, index) => provider(source, pool, index))}

@@ -138,6 +138,19 @@ describe("background jobs", () => {
     expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("old");
   });
 
+  it.each(["claude", "grok"] as const)("hands %s the rules for the check whole, quotes included", GIT_TIMEOUT, async (client) => {
+    writeFileSync(join(shop, "my check.cjs"), "");
+    git("add", "-A");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "check");
+    fakeAgent(client, `
+      const args = process.argv.slice(2).filter((arg) => arg.startsWith("Bash(")).join(",");
+      console.log(JSON.stringify(${client === "claude" ? "{ result: args }" : '{ type: "text", data: args }'}));
+    `);
+    const { failure, report } = await perform({ client, check: 'node --version && node "my check.cjs"' });
+    expect(failure).toBeNull();
+    expect(report.split("\n")[0]).toBe('Bash(node --version),Bash(node "my check.cjs")');
+  });
+
   it("keeps a finished Claude review successful when one command was denied on the way", async () => {
     fakeAgent("claude", `
       console.log(JSON.stringify({ result: "Read the cart; could not run the tests", permission_denials: [{ tool_name: "Bash" }] }));

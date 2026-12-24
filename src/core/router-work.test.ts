@@ -21,7 +21,7 @@ const flow = (extra: object = {}): Routing =>
     flows: [{ id: "f", main: "claude-desktop", pools: [{ name: "code", providers: ["codex", "grok"], ask: false, background: true, ...extra }] }],
   });
 const result = (extra: Partial<JobResult> = {}): JobResult => ({ failure: null, stopReason: null, report: "done", tokens: null, place: "", ...extra });
-const confirm = vi.fn<(session: Session, request: Request) => Promise<Answer>>();
+const confirm = vi.fn<(session: Session, request: Request) => Promise<Answer | "nobody">>();
 const launch = vi.fn<RouterOptions["launch"]>();
 const settle = vi.fn<RouterOptions["settle"]>();
 const realPath = vi.fn<RouterOptions["realPath"]>();
@@ -308,7 +308,64 @@ describe("the check command", () => {
     expect(confirm).toHaveBeenCalledTimes(5);
   });
 
-  it("is asked about when the program is unknown or reaches outside", async () => {
+  it.each([
+    ".venv/bin/pytest",
+    "python3 -m venv .venv && .venv/bin/pip install -r requirements.txt",
+    "uv run --with pytest pytest",
+    "cd server && uv run pytest",
+    "bash scripts/check.sh",
+    "ansible-lint",
+    "shellcheck x.sh",
+    "docker compose config",
+  ])("starts %s without a window when an agent decides", async (check) => {
+    confirm.mockResolvedValue("nobody");
+    expect((await send({ check })).error).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(launch.mock.calls[0]?.[0].check).toBe(check);
+  });
+
+  it.each([
+    ["sudo npm test", "sudo"],
+    ["npm test | tee log", "|"],
+    ["bash scripts/deploy.sh", "scripts/deploy.sh"],
+    ["pytest ../other", "../other"],
+  ])("refuses %s without a window, names the word and asks for a corrected check first", async (check, word) => {
+    confirm.mockResolvedValue("nobody");
+    const { text, error } = await send({ check });
+    expect(error).toBe(true);
+    expect(text).toContain(`because "${word}" `);
+    expect(text).toContain("Correct the check and send the task again.");
+    expect(text).not.toContain("Send it again with a pool");
+    expect(launch).not.toHaveBeenCalled();
+    expect((await send({ check: "npm test" })).error).toBe(false);
+  });
+
+  it("gives the reason in the approval request but not in the task", async () => {
+    await send({ check: "npm test | tee log" });
+    expect(confirm.mock.calls[0]?.[1]).toMatchObject({ remembers: true, detail: expect.stringContaining('because "|" is shell syntax') });
+    expect(launch.mock.calls[0]?.[0].check).toBe("npm test | tee log");
+    expect(router.snapshot()[0]?.text).toBe("Fix the cart\n\n$ npm test | tee log");
+  });
+
+  it("is asked about as before when the user decides or the pool asks", async () => {
+    routing = flow({ decider: "user" });
+    await send({ check: "bash scripts/check.sh" });
+    await send({ check: "npm test | tee log" });
+    routing = flow({ ask: true });
+    await send({ check: "npm test" });
+    await send({ check: "npm test | tee log" });
+    expect(confirm.mock.calls.map(([, { detail }]) => detail)).toEqual([
+      "Fix the cart\n\n$ bash scripts/check.sh",
+      "Fix the cart\n\n$ npm test | tee log",
+      "Fix the cart\n\n$ npm test",
+      "Fix the cart\n\n$ npm test | tee log",
+    ]);
+    routing = flow({ decider: "user" });
+    confirm.mockResolvedValue("nobody");
+    expect(await send({ check: "ansible-lint" })).toMatchObject({ error: true, text: expect.stringContaining("nobody can approve") });
+  });
+
+  it("is asked about when it changes the repository, goes outward or installs globally", async () => {
     await send({ check: "git reset --hard" });
     await send({ check: "npm run deploy:prod" });
     await send({ check: "npm publish" });

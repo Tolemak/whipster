@@ -8,8 +8,15 @@
   --fg: #e4e7eb;
   --surface: #171d2c;
   --line: #3c4762;
+  --lane: 108px;
   font-family: system-ui, sans-serif;
   line-height: 1.5;
+}
+
+@media (max-height: 600px) {
+  :root {
+    --lane: 72px;
+  }
 }
 
 :root[data-theme="light"] {

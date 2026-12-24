@@ -1,3 +1,7 @@
+html:has(.app) {
+  scroll-padding-bottom: calc(31px + var(--lane) + 1rem);
+}
+
 body:has(.app) {
   min-height: 100vh;
   background:
@@ -6,32 +10,32 @@ body:has(.app) {
 }
 
 .app {
-  max-width: 60rem;
+  box-sizing: border-box;
+  max-width: 64rem;
   margin: 0 auto;
-  padding: 1.5rem 2rem calc(31px + 7rem + env(safe-area-inset-bottom, 0px));
+  padding: 1rem 2rem calc(31px + var(--lane) + 1.5rem + env(safe-area-inset-bottom, 0px));
 }
 
 .app > header {
   display: flex;
   flex-wrap: wrap;
-  align-items: end;
-  justify-content: space-between;
-  gap: 1rem;
-  margin-bottom: 1.75rem;
+  align-items: baseline;
+  gap: 0.25rem 1rem;
+  margin-bottom: 1rem;
 }
 
 .app h1 {
   margin: 0;
   font-family: ui-monospace, Consolas, monospace;
-  font-size: clamp(2.4rem, 8vw, 4rem);
+  font-size: 2.4rem;
   font-weight: 900;
   line-height: 1;
   letter-spacing: -0.06em;
-  text-shadow: 4px 4px 0 var(--pink);
+  text-shadow: 3px 3px 0 var(--pink);
 }
 
 .app > header p {
-  margin: 0.75rem 0 0;
+  margin: 0;
 }
 
 .app h2 {
@@ -39,14 +43,10 @@ body:has(.app) {
   font-size: 1.15rem;
 }
 
-.actions,
 .tabs {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
-}
-
-.tabs {
   border-bottom: 4px solid var(--pink);
 }
 
@@ -76,15 +76,10 @@ body:has(.app) {
 }
 
 .panel {
-  padding-top: 6.5rem;
-}
-
-.app .approvals {
-  position: relative;
-  z-index: 6;
   display: grid;
-  gap: 0.75rem;
-  margin: -5rem 0 6rem;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.25rem;
+  padding-top: 1.25rem;
 }
 
 .empty,
@@ -101,10 +96,16 @@ body:has(.app) {
   padding: 1.5rem;
 }
 
+.connected {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
 .connections {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
-  gap: 5.5rem 1.25rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 0.75rem;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -124,21 +125,24 @@ body:has(.app) {
 }
 
 .shift {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.5rem;
   margin: 0;
+  padding: 0.6rem 1.25rem;
 }
 
 .shift div {
-  padding: 1.25rem;
+  display: flex;
+  align-items: baseline;
+  gap: 0.4rem;
 }
 
 .shift dd {
   margin: 0;
   font-family: ui-monospace, Consolas, monospace;
-  font-size: 3rem;
+  font-size: 1.3rem;
   font-weight: 900;
-  line-height: 1.1;
 }
 
 .shift dt {
@@ -147,8 +151,19 @@ body:has(.app) {
 
 .settings {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1rem;
   padding: 1.25rem;
+}
+
+.settings > button {
+  justify-self: start;
+}
+
+.settings h2 {
+  margin-top: 0.75rem;
+  padding-bottom: 0.25rem;
+  border-bottom: 1px solid var(--line);
 }
 
 .settings th {
@@ -162,6 +177,7 @@ body:has(.app) {
 
 .settings label {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 0.3rem;
 }
 
@@ -171,6 +187,8 @@ body:has(.app) {
 
 .settings select,
 .settings textarea {
+  box-sizing: border-box;
+  width: 100%;
   background: var(--bg);
 }
 
@@ -181,6 +199,7 @@ body:has(.app) {
 
 .card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 0.6rem;
   padding: 1rem 1.25rem;
@@ -201,6 +220,12 @@ body:has(.app) {
   list-style: none;
 }
 
+.connections small {
+  flex-basis: 100%;
+  order: 1;
+  font-size: 0.85rem;
+}
+
 .hint {
   margin: 0;
   font-size: 0.85rem;
@@ -213,24 +238,29 @@ body:has(.app) {
   gap: 0.75rem;
 }
 
-.sessions + .more,
-.panel > .ended {
-  margin-top: 1.5rem;
-}
-
 .ended > summary {
   font-weight: 700;
   cursor: pointer;
 }
 
 .problem {
+  margin: 0;
   padding: 0.75rem 1rem;
   border: 1px solid #e0525c;
   border-radius: 0.5rem;
+  overflow-wrap: anywhere;
 }
 
-.suggestion {
-  margin-top: 5.5rem;
+.problem button {
+  margin-top: 0.5rem;
+}
+
+.confirm {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
 }
 
 .suggestion button {
@@ -245,4 +275,44 @@ body:has(.app) {
 
 .app footer a {
   color: inherit;
+}
+
+@media (max-width: 480px) {
+  .app {
+    padding-inline: 0.75rem;
+  }
+
+  .tabs {
+    gap: 0;
+  }
+
+  .tabs button {
+    padding: 0.55rem 0.35rem;
+    font-size: 0.8rem;
+  }
+
+  .tabs b {
+    margin-left: 0.25rem;
+  }
+
+  tolemak-bar::part(app) {
+    display: none;
+  }
+
+  .settings th {
+    padding-right: 0.75rem;
+  }
+
+  .app table {
+    font-size: 0.68rem;
+  }
+
+  .app .card {
+    padding-inline: 0.6rem;
+  }
+
+  .app .card th,
+  .app .card td {
+    padding: 0.35rem 0.15rem;
+  }
 }

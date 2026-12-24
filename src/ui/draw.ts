@@ -1,5 +1,7 @@
 import type { Effects } from "./effects.ts";
 import { HEAD_HEIGHT, type Roamer } from "./roamer.ts";
+import { drawTroupe } from "./troupe-draw.ts";
+import type { Troupe } from "./troupe.ts";
 import { BODY, FACE_ROWS, FIERCE_BODY, HEART, HIP_BODY, layers, LEG_HEIGHT, PALETTE, pixels, SHOULDER, type Pixel } from "./sprite.ts";
 
 const SCALE = 4;
@@ -160,12 +162,19 @@ function drawEffects(context: CanvasRenderingContext2D, effects: Effects, width:
   context.globalAlpha = 1;
 }
 
+export interface Herd {
+  readonly troupe: Troupe;
+  readonly floor: number;
+  readonly scale: number;
+}
+
 export function draw(
   context: CanvasRenderingContext2D,
   roamer: Roamer,
   effects: Effects,
   time: number,
   width: number,
+  herd?: Herd,
 ): void {
   if (roamer.mode === "ground") {
     context.fillStyle = "rgb(0 0 0 / 30%)";
@@ -174,6 +183,9 @@ export function draw(
     context.fill();
   }
   drawFigure(context, roamer, time);
+  if (herd !== undefined) {
+    drawTroupe(context, herd.troupe, herd.floor, width, herd.scale);
+  }
   drawWhip(context, roamer, time);
   drawEffects(context, effects, width);
 }
