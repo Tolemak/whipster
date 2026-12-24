@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- In a pool that does not ask and where an agent decides, any program or script inside the project can be the check: `.venv/bin/pytest`, `cd server && uv run pytest`, `bash scripts/check.sh`. Whipster still asks about dangerous commands, such as `sudo`, publishing, paths outside the project, pipes and inline code.
+- The approval request, and the refusal without a window, name the word that needs approval and say how to change the command. The refusal asks the agent to correct the check and send the task again before it does the work itself.
+
 ## 0.1.0 - 2026-12-22
 
 The first release.

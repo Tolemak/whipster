@@ -19,7 +19,7 @@ W zakładce **Router** tworzysz zbiorniki na zadania, np. testy, przegląd albo 
 - **Decyzje**: gotowa zmiana, która przeszła sprawdzenie, czeka na decyzję: przyjęcie, odesłanie z uwagami (najwyżej dwa razy) albo odrzucenie. Domyślnie decyduje agent, który przekazał zadanie, zwykle prowadzący. Dla każdego zbiornika możesz wybrać innego agenta albo siebie. Przyjęta zmiana trafia do folderu projektu bez commita i tylko wtedy, gdy pasuje. Odrzucona zostaje jako plik patch. Jeśli sprawdzenie się nie uda, agent skończy bez raportu końcowego lub Whipster uruchomi się ponownie w trakcie zadania, zmianę nadal można odesłać albo odrzucić, dopóki istnieje jej worktree. Przyjęcie wymaga udanego sprawdzenia. Gdy zastosowanie zmiany lub odesłanie jej do poprawy się nie uda, nadawca dostaje błąd i może ponowić decyzję.
 - **Modele**: w zbiorniku w tle ustawiasz model i wysiłek dla każdego agenta oraz dla zadań lekkich, standardowych i trudnych. Prowadzący podaje trudność w `send_task`; trudne wymaga uzasadnienia, które widzisz przy zatwierdzaniu. Bez trudności agent dostaje ustawienie standardowe albo swoje domyślne. Wysiłek dla trudności bez Twojego ustawienia: low, medium, high.
 - **W otwartej sesji**: zadanie trafia do sesji otwartej w tym samym folderze i rusza, gdy agent skończy turę.
-- Dla każdego zbiornika wybierasz, czy Whipster ma pytać o zgodę przed przekazaniem. Gdy o zmianach decydujesz Ty, zatwierdzasz też każdą komendę sprawdzającą, raz na folder; zapamiętane są w **Ustawieniach**. Gdy decyduje agent, proste komendy znanych narzędzi do budowania i testów, np. `npm ci && npm test`, ruszają bez pytania. Whipster pyta o inne programy, słowa takie jak `deploy` czy `publish`, komendy pobierające pakiet po nazwie, np. `npm install left-pad`, instalacje globalne, inną składnię powłoki, ścieżki spoza projektu i nazwy plików z sekretami. Komenda sprawdzająca uruchamia kod projektu z Twoimi uprawnieniami. Żeby wszystkie komendy i zadania z `output` ruszały bez pytania, wyłącz w Ustawieniach **Pytaj o nowe komendy sprawdzające i zadania z wynikami do folderu** (`"askCommands": false`); zbiornik, który ma pytać, dalej pyta. Gdy zadanie nie zostanie wysłane, nadawca dowie się dlaczego: odmowa, brak odpowiedzi na czas albo zamknięcie Whipstera.
+- Dla każdego zbiornika wybierasz, czy Whipster ma pytać o zgodę przed przekazaniem. Gdy o zmianach decydujesz Ty, zatwierdzasz też każdą komendę sprawdzającą, raz na folder; zapamiętane są w **Ustawieniach**. Gdy decyduje agent, a zbiornik nie pyta, każdy program i skrypt w projekcie rusza jako sprawdzenie bez pytania; [Komendy sprawdzające](#komendy-sprawdzające) wymieniają wyjątki. Komenda sprawdzająca uruchamia kod projektu z Twoimi uprawnieniami. Żeby wszystkie komendy i zadania z `output` ruszały bez pytania, wyłącz w Ustawieniach **Pytaj o nowe komendy sprawdzające i zadania z wynikami do folderu** (`"askCommands": false`); zbiornik, który ma pytać, dalej pyta. Gdy zadanie nie zostanie wysłane, nadawca dowie się dlaczego: odmowa, brak odpowiedzi na czas albo zamknięcie Whipstera.
 - Jeden agent zleca pracę. Pozostali mogą przekazać dalej część otrzymanego zadania tylko wtedy, gdy zbiornik na to pozwala, najwyżej trzy kroki w głąb.
 - Agent pracujący w folderze z wieloma projektami może skierować zadanie do jednego z nich albo do worktree Gita repozytorium z tego folderu, gdziekolwiek ten worktree leży.
 - **Podagenci**: gdy prowadzący chce uruchomić własnego podagenta, a któryś zbiornik może teraz wziąć pracę, Whipster go zatrzymuje i każe użyć `send_task`. Podagent rusza normalnie, gdy router jest wyłączony lub nie działa w tej sesji, nikt nie jest wolny albo od Twojego ostatniego polecenia jakieś zadanie się nie udało lub zostało odrzucone. Rodzaje wpisane w **Ustawieniach**, np. `browser`, ruszają zawsze. `Workflow` w Claude Code jest zatrzymywany tak samo. Gdy żaden zbiornik nie podoła pracy, np. bo wymaga danych, narzędzi albo dostępu, które ma tylko prowadzący, prowadzący uruchamia podagenta ponownie z linią `whipster:local: <powód>` w poleceniu. Podagent rusza, a **Wyniki** pokazują go z powodem w części **Podagenci poza routerem**.
@@ -32,12 +32,34 @@ Kontrola podagentów korzysta z hooka `PreToolUse` w Claude Code, Codeksie i Gro
 
 Sprawdzone z prawdziwymi narzędziami: Claude Code przekazał zadanie Codexowi w tle, ze zgodą, osobnym worktree, sprawdzeniem i raportem. Przekazanie do otwartej sesji sprawdzono z prawdziwym Claude Code i symulowanym Codexem. Grok, OpenCode i Claude Code jako wykonawcy w tle nie były jeszcze próbowane.
 
+## Komendy sprawdzające
+
+W zbiorniku, który nie pyta i w którym decyduje agent, bez pytania ruszają na przykład:
+
+- `npm ci && npm test`, `cd server && uv run pytest`, `bash scripts/check.sh`, `docker compose config`,
+- `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`: pakiety z plików projektu,
+- `uv run --with pytest pytest`, `npx vitest run`: znane narzędzia do testów po nazwie.
+
+Whipster pyta, a [bez okna](headless.pl.md) odmawia, gdy w komendzie jest:
+
+- `sudo`, `su`, `doas` albo `pkexec`,
+- słowo takie jak `publish`, `deploy`, `release`, `push`, `upload` czy `login`, także w nazwie uruchamianego skryptu, np. `scripts/deploy.sh`,
+- instalacja globalna albo pakiet po nazwie, który nie jest znanym narzędziem do testów, np. `npm install left-pad`,
+- nazwa pliku z sekretami, np. `.env`,
+- ścieżka bezwzględna, z katalogu domowego albo z `..`,
+- składnia powłoki inna niż `&&`, podwójne cudzysłowy i wzorce z `*` lub `?`: potoki, przekierowania, podstawienia, pojedyncze cudzysłowy, nawiasy, `#`; w podwójnym cudzysłowie zatrzymywane są też `$`, odwrotny apostrof, `\`, `%`, `!` i `^`, a wszędzie wzorce plików ukrytych lub z sekretami, np. `.e*` czy `*.pem`,
+- `ssh`, `scp`, `sftp`, `rsync`, `curl` albo `wget`,
+- rekurencyjne `rm`, `find -delete` albo komenda Gita, która coś zapisuje,
+- kod w wierszu, np. `bash -c`, `python -c` czy `node -e`, albo program uruchamiający inny, np. `env`, `xargs` czy `eval`.
+
+Prośba o zgodę i odmowa podają słowo, które ją wywołało, i mówią, jak zmienić komendę. Zwykle wystarczy przenieść ten krok do skryptu w projekcie. Whipster czyta tylko komendę, nie skrypty, które ona uruchamia.
+
 ## Przekazywanie pracy dalej
 
 Agentowi w tle można pozwolić przekazywać części zadania innym agentom w tle. Domyślnie jest to wyłączone. Potrzebne są dwie rzeczy: pula na to pozwala (`"delegate": true`), a lead prosi o to przez `delegate: true` w `send_task`. Jeśli pojawia się prośba o zgodę, mówi o tym.
 
 - Taki agent wysyła części tylko do pul w tle z tego samego układu, w folderze swojego zadania. Działa to też wtedy, gdy ten folder jest worktree Gita poza dozwolonymi folderami, o ile własny folder leada jest dozwolony; inne projekty leada pozostają dla niego zamknięte, podobnie jak inne worktree tego repozytorium, chyba że leżą w dozwolonym folderze leada. Jego części nie mogą przekazywać pracy dalej.
-- Dostajesz pytanie tak jak przy leadzie: gdy pula pyta albo komenda sprawdzająca jest nowa i nie jest zwykłą komendą znanego narzędzia do budowania lub testów w puli, w której decyduje agent.
+- Dostajesz pytanie tak jak przy leadzie: gdy pula pyta albo komenda sprawdzająca jest nowa, a w puli decydujesz Ty albo komenda należy do [wyjątków](#komendy-sprawdzające).
 - Jedno zadanie może uruchomić łącznie najwyżej 16 części, a naraz otwartych może być najwyżej 8. Limity trybów Normal i Turbo nadal obowiązują. W trybie Normal agent, który przekazuje pracę, jest zajęty, więc część trafia do kogoś innego.
 - Część bez `check` i `output` czyta folder, w którym pracuje agent, razem z jego niezacommitowanymi zmianami. Część z `check` albo `output` startuje od samego projektu (z `check` od ostatniego commita), więc ich nie widzi, a przyjęta zmiana trafia do folderu projektu.
 - Część nigdy nie czeka w kolejce. Gdy nikt nie jest wolny, dostaje odmowę i agent robi to sam albo próbuje później. Tak samo, gdy część przechodzi do innego agenta albo wraca do poprawki.

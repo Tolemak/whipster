@@ -19,7 +19,7 @@ In the **Router** tab you make pools of work, such as tests, reviews or your own
 - **Decisions**: a finished change that passed its check waits for a decision: accept, send back with notes (at most twice) or reject. By default the agent that passed the task on decides, usually the lead. For each pool you can choose another agent or yourself. An accepted change lands in your project folder without a commit, and only if it fits. A rejected one is kept as a patch file. If the check fails, the agent ends without a final report or Whipster restarts during the task, you can still send the change back or reject it while its worktree exists. Acceptance requires a passing check. If applying the change or sending it back fails, the sender gets an error and can decide again.
 - **Models**: in a background pool you set a model and effort for each agent and for light, standard and hard tasks. The lead names the difficulty in `send_task`; hard needs a reason, which you see when you approve. Without a difficulty the agent gets the standard setting, or its own defaults. Effort for a difficulty without your setting: low, medium, high.
 - **In open session**: the task goes to a session open in the same folder and starts when that agent ends its turn.
-- Each pool asks you before a task is passed on, or not, as you choose. When you decide about changes, you also approve each check command, once per folder; **Settings** lists the remembered ones. When an agent decides, plain commands of known build and test tools, such as `npm ci && npm test`, start without asking. You are asked about other programs, words such as `deploy` or `publish`, commands that fetch a package by name, such as `npm install left-pad`, global installs, other shell syntax, paths outside the project and names of secret files. A check command runs the project's own code with your permissions. To let every command and every `output` task start without asking, turn off **Ask about new check commands and tasks with an output folder** in Settings (`"askCommands": false`); a pool set to ask still asks. When a task is not sent, the sender learns why: you refused, you did not answer in time, or Whipster was closed.
+- Each pool asks you before a task is passed on, or not, as you choose. When you decide about changes, you also approve each check command, once per folder; **Settings** lists the remembered ones. When an agent decides and the pool does not ask, any program or script inside the project starts as a check without asking; [Check commands](#check-commands) lists the exceptions. A check command runs the project's own code with your permissions. To let every command and every `output` task start without asking, turn off **Ask about new check commands and tasks with an output folder** in Settings (`"askCommands": false`); a pool set to ask still asks. When a task is not sent, the sender learns why: you refused, you did not answer in time, or Whipster was closed.
 - One agent hands out work. The others may pass on parts of a received task only if the pool allows it, at most three steps deep.
 - An agent working in a folder with many projects can point a task at one of them, or at a Git worktree of a repository there, wherever the worktree lies.
 - **Subagents**: when the lead tries to start its own subagent and a pool can take work now, Whipster stops it and tells it to use `send_task`. The subagent starts as usual when the router is off or not running in that session, nobody is free, or a task failed or was refused since your last prompt. Kinds listed in **Settings**, such as `browser`, always start. A `Workflow` in Claude Code is stopped the same way. When no pool can do the work, for example because it needs data, tools or access only the lead has, the lead starts the subagent again with a line `whipster:local: <why>` in its prompt. It starts, and **Results** lists it with the reason under **Subagents outside the router**.
@@ -32,12 +32,34 @@ The subagent check uses the `PreToolUse` hook of Claude Code, Codex and Grok. Op
 
 Checked with real tools: Claude Code passing a task to Codex in the background, with approval, a separate worktree, the check and the report. Handing a task to an open session was checked with a real Claude Code and a simulated Codex. Grok, OpenCode and Claude Code as background workers have not been tried yet.
 
+## Check commands
+
+In a pool that does not ask and where an agent decides, these start without asking, for example:
+
+- `npm ci && npm test`, `cd server && uv run pytest`, `bash scripts/check.sh`, `docker compose config`
+- `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`: packages from the project's own files
+- `uv run --with pytest pytest`, `npx vitest run`: known test tools by name
+
+Whipster asks, and [without a window](headless.md) refuses, when the command has:
+
+- `sudo`, `su`, `doas` or `pkexec`
+- a word such as `publish`, `deploy`, `release`, `push`, `upload` or `login`, also in the name of the script it runs, such as `scripts/deploy.sh`
+- a global install, or a package by name that is not a known test tool, such as `npm install left-pad`
+- the name of a secret file, such as `.env`
+- an absolute path, a home path or `..`
+- shell syntax other than `&&`, double quotes and `*` or `?` patterns: pipes, redirections, substitutions, single quotes, brackets, `#`; also `$`, a backtick, `\`, `%`, `!` or `^` inside double quotes, and anywhere a pattern for hidden or secret files, such as `.e*` or `*.pem`
+- `ssh`, `scp`, `sftp`, `rsync`, `curl` or `wget`
+- a recursive `rm`, `find -delete` or a Git command that writes
+- code in the line, such as `bash -c`, `python -c` or `node -e`, or a program that starts another one, such as `env`, `xargs` or `eval`
+
+The approval request and the refusal name the word that caused them and say how to change the command. Moving that step to a script in the project is usually enough. Whipster reads only the command, not the scripts it runs.
+
 ## Passing work on
 
 A background agent can be allowed to pass parts of its task to other background agents. It is off by default. Two things are needed: the pool allows it (`"delegate": true`), and the lead asks for it with `delegate: true` in `send_task`. The approval, when there is one, says so.
 
 - Such an agent sends parts only to background pools of the same flow, inside the folder of its own task. This also works when that folder is a Git worktree outside the allowed folders, as long as the lead's own folder is allowed; the lead's other projects stay closed to it, and so do other worktrees of the repository, unless they lie in the lead's allowed folder. Its parts cannot pass work on again.
-- You are asked as for the lead: when the pool asks, or a check command is new and not a plain one of a known build or test tool in a pool where an agent decides.
+- You are asked as for the lead: when the pool asks, or a check command is new and either you decide in that pool or the command is one of the [exceptions](#check-commands).
 - One task can start at most 16 parts in total, with at most 8 open at once. The Normal and Turbo limits still count. In Normal the agent that passes work on is busy, so a part goes to someone else.
 - A part without `check` and `output` reads the folder the agent works in, with its uncommitted changes. A part with `check` or `output` starts from the project itself (with `check` from the last commit), so it does not see them, and an accepted change goes to the project folder.
 - A part never waits in a queue. When nobody is free, it is refused and the agent does the work itself or tries later. The same holds when a part moves to another agent or is sent back.
