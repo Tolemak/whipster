@@ -29,7 +29,7 @@ const CONTAINER_PATH = /^(?:(?:-w|--workdir) \/|(?:-v|--volume) \.(?:\/[^:.]*)?:
 const ROOT = /^(?:sudo|su|doas|pkexec|runas)$/u;
 const NETWORK = /^(?:ssh|scp|sftp|rsync|curl|wget)$/u;
 const ASSIGNMENT = /^[a-z_]\w*=/iu;
-const GLOBAL_SETTING = /^npm_config_(?:global|location|prefix)=/iu;
+const GLOBAL_SETTING = /^(?:npm_config_(?:global|location|prefix)=|(?:UV_SYSTEM_PYTHON|UV_BREAK_SYSTEM_PACKAGES|PIP_USER|PIP_BREAK_SYSTEM_PACKAGES)=(?!(?:0|false|no|off)?$))/iu;
 const GLOBAL_OPTION = /^(?:-g|--global(?:=(?!false$).*)?|--location(?:=global)?)$/iu;
 const JOINED_GLOBAL_OPTION = /^-(?=[A-Za-z]*g)[aBCcDdEFfgHhiLlmNnOPpqrSsvwy]{2,}$/u;
 const OUTWARD = [
@@ -38,14 +38,14 @@ const OUTWARD = [
   /^--push(?:$|=(?!false$))|,push=true|PublishProfile=/iu,
 ];
 const CAMEL_BORDER = /[a-z\d](?=[A-Z])|[A-Z](?=[A-Z][a-z])/gu;
-const OUTWARD_PROGRAM = /(?:^|[._-])(?:publish|unpublish|deploy|release|push|upload|login)(?:$|[._-])/iu;
+const OUTWARD_PROGRAM = /(?:^|[.:_-])(?:publish|unpublish|deploy|release|push|upload|login)(?:$|[.:_-])/iu;
 const NOT_OUTWARD = [
   /^(?:(?:-C|--prefix|--cwd|--dir|--directory|--project|--features|--tests|--skip-tags) |dotnet publish$)/u,
   /(?:^(?:-[cpt]|--?config(?:uration)?|--profile|--target) |=|\s-\S*:)release[\w-]*$/iu,
   /\s(?:(?:test|lint|check|e2e):|build:release$|-Dtest=|(?:\S*\/)?(?:(?:__)?tests?(?:__)?\/|test[_-])|\S*(?:\.(?:test|spec)\.|_test\.py$)|(?:\S*\/)?[A-Z]\w*Test\.php$)/u,
 ];
 const STARTER =
-  /^(?:run|exec|source|time|nice|timeout|[\d.]+[smh]?|(?:ba|z|da|k|fi)?sh|pwsh|powershell|python[\d.]*|py|node|bun|deno|tsx|perl|ruby|php|npx|bunx|uvx|dlx|pnx|pnpm|yarn)$/u;
+  /^(?:run|run-script|exec|source|time|nice|timeout|[\d.]+[smh]?|(?:ba|z|da|k|fi)?sh|pwsh|powershell|python[\d.]*|py|node|bun|deno|tsx|perl|ruby|php|npx|bunx|uvx|dlx|pnx|pnpm|yarn)$/u;
 const TESTER =
   /^(?:pytest|vitest|jest|mocha|ava|playwright|cypress|phpunit|pest|ruff|mypy|black|isort|flake8|pylint|eslint|oxlint|prettier|stylelint|biome|ansible-lint|yamllint|shellcheck)(?:@.*)?$/u;
 const TEST_RUN =
@@ -228,7 +228,8 @@ function packageProblem(program: string, written: readonly string[]): Problem | 
   if (everywhere !== undefined) {
     return ["global", everywhere];
   }
-  const linked = NODE_PACKAGES.test(program) && args.length === 1 && /^(?:link|ln)$/iu.test(args[0] ?? "") ? args[0] : undefined;
+  const named = args.filter((word) => !isOption(word));
+  const linked = NODE_PACKAGES.test(program) && named.length === 1 && /^(?:link|ln)$/iu.test(named[0] ?? "") ? named[0] : undefined;
   const installed = matching(GLOBAL_TOOLS, program, args) ?? linked;
   if (installed !== undefined) {
     return ["global", `${program} ${installed}`];
