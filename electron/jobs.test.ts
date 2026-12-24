@@ -398,6 +398,19 @@ describe("background jobs", () => {
       expect(runs()).toBe("+");
     });
 
+    it.each([
+      ["a command that does not exist", "whipster-no-such-tool"],
+      ["a command that cannot be executed", `node -e "process.exit(126)"`],
+      ["a missing Java", `node -e "console.error('ERROR: JAVA_HOME is not set');process.exit(1)"`],
+      ["a setup step that failed", `npm install --no-such && ${never}`],
+    ])("never sends the agent into another round after %s", async (_name, check) => {
+      fakeCodex(work("cart.txt"));
+      fakeAgent("npm", 'console.error("no network");process.exit(1);');
+      const result = await perform({ check });
+      expect(result).toMatchObject({ failure: "check-not-run", report: expect.stringContaining("attempt 1: could not run.") });
+      expect(runs()).toBe("+");
+    });
+
     it("says so when it printed nothing", async () => {
       fakeCodex(work("cart.txt"));
       expect((await perform({ check: never })).checkFailure).toMatchObject({ step: never, code: 1, output: "" });
