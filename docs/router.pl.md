@@ -42,14 +42,14 @@ W zbiorniku, który nie pyta i w którym decyduje agent, bez pytania ruszają na
 
 Whipster pyta, a [bez okna](headless.pl.md) odmawia, gdy w komendzie jest:
 
-- `sudo`, `su`, `doas` albo `pkexec`,
-- słowo takie jak `publish`, `deploy`, `release`, `push`, `upload` czy `login`, także w nazwie uruchamianego skryptu, np. `scripts/deploy.sh`,
-- instalacja globalna albo pakiet po nazwie, który nie jest znanym narzędziem do testów, np. `npm install left-pad`,
+- `sudo`, `su`, `doas`, `pkexec` albo `runas`,
+- krok o nazwie `publish`, `unpublish`, `deploy`, `release`, `push`, `upload` lub `login`, `docker build --push` albo skrypt z takim słowem w nazwie, np. `scripts/deploy.sh`; przechodzą argumenty popularnych narzędzi do testów, pliki testów, `dotnet publish` bez profilu publikacji oraz konfiguracja lub profil `Release`,
+- instalacja globalna albo instalacja po nazwie pakietu, który nie jest znanym narzędziem do budowania lub testów, np. `npm install left-pad`,
 - nazwa pliku z sekretami, np. `.env`,
-- ścieżka bezwzględna, z katalogu domowego albo z `..`,
+- ścieżka bezwzględna, z katalogu domowego albo z `..`, a także adres WWW inny niż `localhost`; przechodzą przełączniki MSBuild, np. `/p:Nazwa=wartość`, i ścieżki wewnątrz kontenera w `docker run -v ./:/app -w /app`,
 - składnia powłoki inna niż `&&`, podwójne cudzysłowy i wzorce z `*` lub `?`: potoki, przekierowania, podstawienia, pojedyncze cudzysłowy, nawiasy, `#`; w podwójnym cudzysłowie zatrzymywane są też `$`, odwrotny apostrof, `\`, `%`, `!` i `^`, a wszędzie wzorce plików ukrytych lub z sekretami, np. `.e*` czy `*.pem`,
 - `ssh`, `scp`, `sftp`, `rsync`, `curl` albo `wget`,
-- rekurencyjne `rm`, `find -delete` albo komenda Gita, która coś zapisuje,
+- rekurencyjne `rm`, `find -delete` albo komenda Gita inna niż typowe komendy, które tylko czytają,
 - kod w wierszu, np. `bash -c`, `python -c` czy `node -e`, albo program uruchamiający inny, np. `env`, `xargs` czy `eval`.
 
 Prośba o zgodę i odmowa podają słowo, które ją wywołało, i mówią, jak zmienić komendę. Zwykle wystarczy przenieść ten krok do skryptu w projekcie. Whipster czyta tylko komendę, nie skrypty, które ona uruchamia.

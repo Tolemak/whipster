@@ -43,7 +43,6 @@ const LEADING =
   "You lead this task. You may pass parts of it on to other agents with list_agents and send_task of the whipster MCP server. Wait for every part with wait_for_result before you end, because ending stops the unfinished ones. Check their reports yourself. You may only send a change back, with decide_change, verdict redo and notes; accepting and rejecting is for your lead. A part without check and output reads your current folder, uncommitted changes included; a part with check or output starts from the project itself, a check from its last commit, and does not see them. Return one report for the whole task.";
 const ALONE = "Do the whole task yourself; the Whipster tools are not available in this run.";
 
-const GIT_READS = ["git status *", "git diff *", "git log *", "git show *"];
 const CHECK_TOKEN = /"[^"]*"|'[^']*'|&&|[^"'&]+|["'&]/gu;
 const ESCAPED_QUOTE = /\\["']/u;
 const FOLDER_CHANGE = /(?:^|[;&|(\n])\s*(?:cd|chdir|pushd|popd|set-location)(?![\w-])/iu;
@@ -128,7 +127,10 @@ function withCheck(job: Job, words: readonly string[]): readonly string[] {
   if (modeOf(job) !== "edit" || !takesRules(job.client)) {
     return words;
   }
-  const rules = [...commandsIn(job.check), ...GIT_READS].map((command) => `Bash(${command.replaceAll('"', String.raw`\"`)})`);
+  const rules = commandsIn(job.check).map((command) => `Bash(${command.replaceAll('"', String.raw`\"`)})`);
+  if (rules.length === 0) {
+    return words;
+  }
   return job.client === "claude"
     ? [...words, "--allowedTools", `"${rules.join(",")}"`]
     : [...words, ...rules.flatMap((rule) => ["--allow", `"${rule}"`])];
@@ -186,7 +188,7 @@ function checkNote(job: Job, isOwn: boolean): string {
   const note = `Your work is then checked with: ${job.check}`;
   return commands.length === 0
     ? note
-    : `${note}\nYou may run these commands from it, each alone and exactly as written. Run them before you end and fix what fails:\n${commands.map((command) => `- ${command}`).join("\n")}\nYou may also use git status, git diff, git log and git show.`;
+    : `${note}\nYou may run these commands from it, each alone and exactly as written. Run them before you end and fix what fails:\n${commands.map((command) => `- ${command}`).join("\n")}`;
 }
 
 export function briefOf(job: Job, isHere = false, isOwn = false): string {

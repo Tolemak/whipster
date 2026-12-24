@@ -142,9 +142,7 @@ describe("background jobs", () => {
     `);
     const { failure, report } = await perform({ client, check: 'node --version && node "my check.cjs"' });
     expect(failure).toBeNull();
-    expect(report.split("\n")[0]).toBe(
-      'Bash(node --version),Bash(node "my check.cjs"),Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git show *)',
-    );
+    expect(report.split("\n")[0]).toBe('Bash(node --version),Bash(node "my check.cjs")');
   });
 
   it("keeps a finished Claude review successful when one command was denied on the way", async () => {

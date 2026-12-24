@@ -9,7 +9,7 @@ const REASONS: Readonly<Record<Kind, string>> = {
   root: "runs as another user. Use a command that works without it.",
   outward: "looks like it publishes, deploys or signs in. Use a command that only builds or tests.",
   global: "installs outside the project. Install into the project instead, for example with npm ci or .venv/bin/pip.",
-  fetch: "can install a package that is not a known test tool. Add it to the project's own files and install from them, for example with npm ci or pip install -r requirements.txt.",
+  fetch: "can install a package that is not a known build or test tool. Add it to the project's own files and install from them, for example with npm ci or pip install -r requirements.txt.",
   secret: "is a name used for secret files. Leave it out of the command.",
   path: "points outside the project. Use a relative path inside it, without .. in it.",
   network: "connects to another computer. Use a command that works inside the project.",
@@ -22,21 +22,34 @@ const TOKEN = /&&|[^\S\r\n]+|"([^"$`\\%!^\r\n]*)"|([^\s;&|<>`$(){}%^!\\"'[\]#]+)
 const SYNTAX = /\|\||>>|<<|\$[({]|[;&|<>`$(){}\r\n%^!\\"'[\]#]/u;
 const QUOTED_SYNTAX = /^"[^"$`\\%!^\r\n]*(\$[({]|[$`\\%!^\r\n])[^"]*"/u;
 const PATTERN = /[*?]/u;
-const HIDDEN_PART = /(?:^|[/=:,])\.(?!\.?(?:\/|$))/u;
-const OUTSIDE = /^[/~]|^[a-z]:|(?<!\.)\.\.(?:$|[/:,])/iu;
+const HIDDEN_PART = /(?:^|[/=:,])\.(?!\.?(?:\/|$))[^/]*[*?]/u;
+const OUTSIDE = /^~|^\/(?!(?:p|property|t|target|v|verbosity):)|^[a-z]:|(?<!\.)\.\.(?:$|[/:,])/iu;
+const LOCAL_URL = /\b(?!file:)[a-z][\w+.-]*:\/\/(?:[\w.:-]+@)?(?:localhost|127\.0\.0\.1)(?=[:/]|$)[^\s,=]*/giu;
+const CONTAINER_PATH = /^(?:(?:-w|--workdir) \/|(?:-v|--volume) \.(?:\/[^:.]*)?:\/)/u;
 const ROOT = /^(?:sudo|su|doas|pkexec|runas)$/u;
 const NETWORK = /^(?:ssh|scp|sftp|rsync|curl|wget)$/u;
 const ASSIGNMENT = /^[a-z_]\w*=/iu;
-const GLOBAL = /^(?:-g|--global|--location(?:=global)?)$|^npm_config_(?:global|location|prefix)=/iu;
+const GLOBAL_SETTING = /^npm_config_(?:global|location|prefix)=/iu;
+const GLOBAL_OPTION = /^(?:-g|--global(?:=(?!false$).*)?|--location(?:=global)?)$/iu;
 const OUTWARD = [
   /(?:^|[:=])(?:publish|unpublish|deploy|release|push|upload|login)(?:$|:|[_-][^./]*$)/iu,
   /(?:^|:)(?:publish|unpublish|deploy|release|push|upload|login)[A-Z]/u,
+  /^--push(?:$|=(?!false$))|,push=true|PublishProfile=/iu,
 ];
 const OUTWARD_PROGRAM = /(?:^|[_-])(?:publish|unpublish|deploy|release|push|upload|login)(?:$|[._-])/iu;
-const STARTER = /^(?:run|exec|source|\.|time|nice|timeout|\d+[smh]?|(?:ba|z|da|k|fi)?sh|pwsh|powershell|python[\d.]*|py|node|bun|deno|tsx|perl|ruby|php)$/u;
+const NOT_OUTWARD = [
+  /^(?:(?:-C|--prefix|--cwd|--dir|--directory|--project|--features|--tests|--skip-tags) |dotnet publish$)/u,
+  /(?:^(?:-[cpt]|--?config(?:uration)?|--profile|--target) |=|\s-\S*:)release[\w-]*$/iu,
+  /\s(?:(?:test|lint|check|e2e):|build:release$|-Dtest=|(?:\S*\/)?(?:(?:__)?tests?(?:__)?\/|test[_-])|\S*(?:\.(?:test|spec)\.|_test\.py$))/u,
+];
+const STARTER =
+  /^(?:run|exec|source|time|nice|timeout|[\d.]+[smh]?|(?:ba|z|da|k|fi)?sh|pwsh|powershell|python[\d.]*|py|node|bun|deno|tsx|perl|ruby|php|npx|bunx|uvx|dlx|pnx|pnpm|yarn)$/u;
+const TESTER =
+  /^(?:pytest|vitest|jest|mocha|ava|playwright|cypress|phpunit|pest|ruff|mypy|black|isort|flake8|pylint|eslint|oxlint|prettier|stylelint|biome|ansible-lint|yamllint|shellcheck)(?:@.*)?$/u;
+const TEST_RUN =
+  /(?:^|\s)(?:(?:go|cargo|dotnet|bun|pnpm|yarn|artisan|manage\.py) test|cargo nextest|(?:npm|pnpm|yarn|bun) (?:.* )?(?:run(?:-script)? \w\S*|test|t) --)$/u;
 const SHELL_WORD = /^(?:eval|exec|command|builtin|trap)$/u;
 const WRAPPER = /^(?:env|xargs|nohup|setsid|parallel|busybox)$/u;
-const VENV = /^(?:venv|virtualenv)$/u;
 const PYTHON = /^(?:python[\d.]*|py)$/u;
 const INLINE: readonly (readonly [RegExp, RegExp])[] = [
   [/^(?:ba|z|da|k|fi)?sh$/u, /^-[^-]*c|^--command/u],
@@ -55,18 +68,29 @@ const COMMAND_ARGUMENT: readonly (readonly [RegExp, RegExp])[] = [
 const GIT_READS =
   /^(?:status|diff|log|show|rev-parse|rev-list|ls-files|ls-tree|grep|blame|describe|merge-base|cat-file|check-ignore|check-attr|diff-index|diff-files|diff-tree|show-ref|for-each-ref|shortlog|name-rev|fsck|version|help)$/u;
 const GIT_BRANCH_READS = /^(?:--show-current|--list|--all|--remotes|-[arv]+)$/u;
-const GIT_UNSAFE = /^(?:--outp|--ext|--textc|--no-ind|--open|-O)/u;
+const GIT_UNSAFE = /^(?:--outp|--ext|--textc|--no-ind|--open|--los|--lo?$|-O)/u;
 
-const TEST_TOOL =
-  /^(?:pytest(?:-(?:cov|xdist|asyncio|mock|django|timeout|randomly|benchmark|playwright))?|coverage|tox|nox|ruff|mypy|pyright|basedpyright|black|isort|flake8|pylint|bandit|hypothesis|pre-commit|codespell|ansible-lint|yamllint|sqlfluff|shellcheck(?:-py)?|vitest|@vitest\/coverage-(?:v8|istanbul)|jest|mocha|ava|c8|nyc|tsx|tsc|typescript|vue-tsc|svelte-check|eslint|oxlint|prettier|stylelint|knip|markdownlint-cli2?|(?:@biomejs\/)?biome|playwright|@playwright\/test|cypress)(?:(?:==|@)v?\d[\w.]*|@latest)?$/u;
-const BASE_PACKAGE = /^(?:pip|setuptools|wheel)$/u;
+const LOCAL_PACKAGE = /^\.(?:$|[/[])|^[\w.*/-]+\.whl$/u;
+const KNOWN_TOOL =
+  /^(?:pip|setuptools|wheel|vite|next|astro|webpack|rollup|esbuild|tsup|turbo|nx|react-scripts|jasmine|cspell|publint|pytest(?:-(?:cov|xdist|asyncio|mock|django|timeout|randomly|benchmark|playwright))?|coverage|tox|nox|ruff|mypy|pyright|basedpyright|black|isort|flake8|pylint|bandit|hypothesis|pre-commit|codespell|ansible-lint|yamllint|sqlfluff|shellcheck(?:-py)?|vitest|@vitest\/coverage-(?:v8|istanbul)|jest|mocha|ava|c8|nyc|tsx|tsc|typescript|vue-tsc|svelte-check|eslint|oxlint|prettier|stylelint|knip|markdownlint-cli2?|(?:@biomejs\/)?biome|playwright|@playwright\/test|cypress)(?:\[[\w-]+\])?(?:@(?:latest|~?v?\d[\w.-]*))?(?:[,@]?\s*(?:[=~]=|[<>]=?)\s*v?\d[\w.*-]*)*$/u;
 const PACKAGE_OPTION = /^(?:-p|--package|--from|--with|--spec)$/u;
-const FILE_OPTION = /^(?:-r|--requirement|-c|--constraint|-e|--editable)$/u;
+const VALUE_OPTIONS: readonly (readonly [RegExp, RegExp])[] = [
+  [/^(?:npm|npx)$/u, /^(?:-C|-w|--prefix|--workspace|--cache|--registry|--loglevel|--omit|--include)$/u],
+  [/^pnpm$/u, /^(?:-C|-F|--dir|--filter|--reporter)$/u],
+  [/^(?:yarn|bun)$/u, /^--cwd$/u],
+  [/^(?:uv|uvx|pipx)$/u, /^(?:-p|--python|--directory|--project|--group|--extra)$/u],
+  [
+    /^pip(?:env|[\d.]*)$/u,
+    /^(?:-\w*[rceftwd]|--requirement|--constraint|--editable|--find-links|--target|--wheel-dir|--dest|--python|--timeout|--retries|--progress-bar|--cache-dir)$/u,
+  ],
+];
+const SCRIPT = /^(?:run|run-script|test|t)$/u;
 const PACKAGE_RUNNER = /^(?:npx|bunx|uvx|dlx|pnx)$/u;
 const NODE_PACKAGES = /^(?:npm|pnpm|yarn|bun)$/u;
 const PIP = /^pip[\d.]*$/u;
 const INSTALL = /^(?:i|in|ins|inst\w*|isnt\w*|isntall|install-\w+|it|cit|a|add|up|update|upgrade|udpate|link|ln|pack)$/iu;
 const INSTALLER = /^(?:easy_install|ensurepip)$/u;
+const TAKES_GLOBAL = /^(?:npm|pnpm|yarn|bun|deno|dotnet|pip[\d.]*)$/u;
 const GLOBAL_TOOLS: readonly (readonly [RegExp, RegExp])[] = [
   [/^(?:apt|apt-get|brew|dnf|yum|apk|zypper|choco|winget|scoop|snap|port|gem|conda|mamba)$/u, /^(?:install|add|upgrade|update|remove)$/iu],
   [/^pacman$/u, /^-/u],
@@ -76,13 +100,13 @@ const GLOBAL_TOOLS: readonly (readonly [RegExp, RegExp])[] = [
   [/^pipx$/u, /^(?:install\S*|inject|upgrade\S*|runpip|ensurepath)$/iu],
 ];
 const FETCHERS: readonly (readonly [RegExp, RegExp])[] = [
-  [NODE_PACKAGES, /^(?:(?:create|init|global)$|(?:--yes|-y)(?:=|$))/iu],
+  [NODE_PACKAGES, /^(?:--yes|-y)(?:=|$)/iu],
   [/^(?:uv|poetry|pdm|pixi|rye|bundle|cargo)$/u, /^add$/iu],
   [/^go$/u, /^(?:get|-mod=mod)$|@/iu],
   [/^composer$/u, /^(?:require|req|r|global|create-project)$/iu],
   [/^dotnet$/u, /^(?:add|install|update)$/iu],
   [/^deno$/u, /^(?:(?:add|install)$|npm:|jsr:|https?:)/iu],
-  [/^mvnw?$/u, /^[^:=]+:[^:]+:|^dependency:get$/u],
+  [/^mvnw?$/u, /^(?!org\.apache\.maven\.plugins:(?!maven-(?:release|deploy|scm|dependency)-))[^:=]+:[^:]+:|^dependency:get$/u],
 ];
 
 const isProblem = (found: readonly (readonly string[])[] | Problem): found is Problem => typeof found[0] === "string";
@@ -94,13 +118,47 @@ const attachedModule = (word: string) => {
   return module === undefined ? [word] : ["-m", module];
 };
 
+const isUnknown = (name: string) => !LOCAL_PACKAGE.test(name) && !KNOWN_TOOL.test(name);
+
 function unknownPackage(names: string): string | undefined {
-  return names.split(",").find((name) => !TEST_TOOL.test(name));
+  return names.split(/,(?=[\w@.])/u).find(isUnknown);
+}
+
+function startsOf(words: readonly string[]): readonly boolean[] {
+  let starts = true;
+  return words.map((word, at) => {
+    const previous = words[at - 1] ?? "";
+    if (isOption(word) || ASSIGNMENT.test(word) || (previous.startsWith("--") && PACKAGE_OPTION.test(previous))) {
+      return false;
+    }
+    const isStart = starts;
+    starts = STARTER.test(programOf(word));
+    return isStart;
+  });
+}
+
+function withoutTestArguments(words: readonly string[]): readonly string[] {
+  const starts = startsOf(words);
+  const programs = words.map(programOf);
+  const end = programs.findIndex(
+    (program, at) =>
+      (starts[at] === true && TESTER.test(program) && !PACKAGE_OPTION.test(words[at - 1] ?? "")) ||
+      TEST_RUN.test(programs.slice(0, at + 1).join(" ")),
+  );
+  return end < 0 ? words : words.slice(0, end + 1);
+}
+
+function withoutValues(program: string, args: readonly string[]): readonly string[] {
+  const option = VALUE_OPTIONS.find(([tool]) => tool.test(program))?.[1];
+  return option === undefined ? args : args.filter((word, at) => !option.test(word) && !option.test(args[at - 1] ?? ""));
 }
 
 function fromRunner(args: readonly string[]): string | undefined {
   const start = args.findIndex((word, at) => !isOption(word) && !PACKAGE_OPTION.test(args[at - 1] ?? ""));
   const options = start < 0 ? args : args.slice(0, start);
+  if (options.some((word) => /^--no(?:-install)?$/u.test(word))) {
+    return undefined;
+  }
   const named = options.flatMap((word, at) => {
     const [option = "", value] = word.split("=", 2);
     return PACKAGE_OPTION.test(option) ? [value ?? options[at + 1] ?? ""] : [];
@@ -120,21 +178,24 @@ function fromUv(args: readonly string[]): string | undefined {
 
 function fromPip(args: readonly string[]): string | undefined {
   const start = args.findIndex((word) => /^(?:install|download|wheel)$/iu.test(word));
-  return start < 0
-    ? undefined
-    : args
-        .slice(start + 1)
-        .find((word, at, rest) => !isOption(word) && !FILE_OPTION.test(rest[at - 1] ?? "") && !/^\.(?:\/|$)/u.test(word) && !BASE_PACKAGE.test(word) && !TEST_TOOL.test(word));
+  return start < 0 ? undefined : args.slice(start + 1).find((word) => !isOption(word) && isUnknown(word));
 }
 
-function fromNode(args: readonly string[]): string | undefined {
-  const runner = args.findIndex((word) => /^(?:exec|x)$/iu.test(word));
-  const install = args.findIndex((word) => INSTALL.test(word));
-  const named = install < 0 ? undefined : args.slice(install + 1).find((word) => !isOption(word) && !TEST_TOOL.test(word));
-  return named ?? (runner < 0 ? undefined : fromRunner(args.slice(runner + 1)));
+function fromNode(args: readonly string[], program: string): string | undefined {
+  const words = args.filter((word) => !isOption(word));
+  if (SCRIPT.test(words[0] ?? "")) {
+    return undefined;
+  }
+  const runner = /^(?:npm|bun)$/u.test(program) ? args.findIndex((word) => /^(?:exec|x)$/iu.test(word)) : -1;
+  const install = words.findIndex((word) => INSTALL.test(word));
+  return (
+    words.find((word) => /^(?:create|init|global)$/iu.test(word)) ??
+    (install < 0 ? undefined : words.slice(install + 1).find(isUnknown)) ??
+    (runner < 0 ? undefined : fromRunner(args.slice(runner + 1)))
+  );
 }
 
-const NAMED_PACKAGES: readonly (readonly [RegExp, (args: readonly string[]) => string | undefined])[] = [
+const NAMED_PACKAGES: readonly (readonly [RegExp, (args: readonly string[], program: string) => string | undefined])[] = [
   [PACKAGE_RUNNER, fromRunner],
   [/^pipx$/u, (args) => fromRunner(args.slice(args.indexOf("run") + 1))],
   [/^uv$/u, fromUv],
@@ -147,7 +208,13 @@ function matching(rules: readonly (readonly [RegExp, RegExp])[], program: string
   return args.find((word) => pattern?.test(word) === true);
 }
 
-function packageProblem(program: string, args: readonly string[]): Problem | null {
+function packageProblem(program: string, written: readonly string[]): Problem | null {
+  const args = withoutValues(program, written);
+  const command = args.find((word) => !isOption(word)) ?? "";
+  const everywhere = TAKES_GLOBAL.test(program) && !SCRIPT.test(command) ? args.find((word) => GLOBAL_OPTION.test(word)) : undefined;
+  if (everywhere !== undefined) {
+    return ["global", everywhere];
+  }
   const linked = NODE_PACKAGES.test(program) && args.length === 1 && /^(?:link|ln)$/iu.test(args[0] ?? "") ? args[0] : undefined;
   const installed = matching(GLOBAL_TOOLS, program, args) ?? linked;
   if (installed !== undefined) {
@@ -155,7 +222,7 @@ function packageProblem(program: string, args: readonly string[]): Problem | nul
   }
   const word = INSTALLER.test(program)
     ? program
-    : (matching(FETCHERS, program, args) ?? NAMED_PACKAGES.find(([tool]) => tool.test(program))?.[1](args));
+    : (matching(FETCHERS, program, args) ?? NAMED_PACKAGES.find(([tool]) => tool.test(program))?.[1](args, program));
   return word === undefined ? null : ["fetch", word];
 }
 
@@ -173,7 +240,7 @@ function inlineProblem(program: string, args: readonly string[]): Problem | null
       return ["inline", `${program} ${word}`];
     }
     const isScript = !/^[-+]/u.test(word) && !/^[-+]/u.test(args[at - 1] ?? "");
-    if (isScript || (PYTHON.test(program) && /^-\w*m$/u.test(word))) {
+    if (isScript || /^-File$/iu.test(word) || (PYTHON.test(program) && /^-\w*m$/u.test(word))) {
       return null;
     }
   }
@@ -210,34 +277,27 @@ function wordProblem(word: string): Problem | null {
   const rules: readonly (readonly [Kind, boolean])[] = [
     ["root", names.some((name) => ROOT.test(name))],
     ["network", names.some((name) => NETWORK.test(name))],
-    ["global", GLOBAL.test(word)],
-    ["outward", OUTWARD.some((pattern) => pattern.test(word))],
+    ["global", GLOBAL_SETTING.test(word)],
   ];
   const kind = rules.find(([, applies]) => applies)?.[0];
   return kind === undefined ? null : [kind, word];
 }
 
-function outwardProgram(words: readonly string[]): Problem | null {
-  let starts = true;
-  for (const word of words) {
-    if (!isOption(word) && !ASSIGNMENT.test(word)) {
-      const program = programOf(word);
-      if (starts && OUTWARD_PROGRAM.test(program)) {
-        return ["outward", word];
-      }
-      starts = STARTER.test(program);
-    }
-  }
-  return null;
+function outwardProblem(words: readonly string[], starts: readonly boolean[]): Problem | null {
+  const found = words.find((word, at) => {
+    const step = word.replace(/^:.*:/u, "");
+    const isOutward = OUTWARD.some((pattern) => pattern.test(step)) || (starts[at] === true && OUTWARD_PROGRAM.test(programOf(word)));
+    return isOutward && !NOT_OUTWARD.some((pattern) => pattern.test(`${words[at - 1] ?? ""} ${word}`));
+  });
+  return found === undefined ? null : ["outward", found];
 }
 
-function wrapperProblem(words: readonly string[]): Problem | null {
+function wrapperProblem(words: readonly string[], starts: readonly boolean[]): Problem | null {
   const first = words.find((word) => !ASSIGNMENT.test(word)) ?? "";
   if (SHELL_WORD.test(first)) {
     return ["inline", first];
   }
-  const makesVenv = words.some((word) => VENV.test(programOf(word)));
-  const wrapper = words.find((word) => WRAPPER.test(bare(word)) && !(makesVenv && word === "env" && word !== first));
+  const wrapper = words.find((word, at) => starts[at] === true && WRAPPER.test(programOf(word)));
   return wrapper === undefined ? null : ["inline", wrapper];
 }
 
@@ -278,26 +338,37 @@ function partProblem(written: readonly string[]): Problem | null {
   if (secret !== undefined) {
     return ["secret", secret];
   }
-  const outside = written.find((word) => OUTSIDE.test(word) || HIDDEN_PATH.test(word));
+  const usesContainer = /^(?:docker|podman)$/u.test(written[0] ?? "");
+  const outside = written.find((word, at) => {
+    const path = word.replace(LOCAL_URL, "");
+    return (OUTSIDE.test(path) || HIDDEN_PATH.test(path)) && !(usesContainer && CONTAINER_PATH.test(`${written[at - 1] ?? ""} ${word}`));
+  });
   if (outside !== undefined) {
     return ["path", outside];
   }
   if (written[0] === "cd") {
     return written.length === 2 && !isOption(written[1] ?? "") ? null : ["path", written.join(" ")];
   }
-  const words = written.flatMap(attachedModule);
-  const found = [...written.map(valueProblem), ...words.map(wordProblem)].find((problem) => problem !== null) ??wrapperProblem(words) ?? outwardProgram(words);
+  const words = withoutTestArguments(written.flatMap(attachedModule));
+  const starts = startsOf(words);
+  const found =
+    [...written.map(valueProblem), ...written.map(wordProblem)].find((problem) => problem !== null) ??
+    wrapperProblem(words, starts) ??
+    outwardProblem(words, starts);
   if (found !== null) {
     return found;
   }
   for (const [at, word] of words.entries()) {
+    if (word.includes("/") && starts[at] !== true) {
+      continue;
+    }
     const args = words.slice(at + 1);
     const program = programOf(word);
     const problem =
       inlineProblem(program, args) ??
       packageProblem(program, args) ??
-      removeProblem(bare(word), args) ??
-      (bare(word) === "git" ? gitProblem(args) : null);
+      removeProblem(program, args) ??
+      (program === "git" ? gitProblem(args) : null);
     if (problem !== null) {
       return problem;
     }

@@ -42,14 +42,14 @@ In a pool that does not ask and where an agent decides, these start without aski
 
 Whipster asks, and [without a window](headless.md) refuses, when the command has:
 
-- `sudo`, `su`, `doas` or `pkexec`
-- a word such as `publish`, `deploy`, `release`, `push`, `upload` or `login`, also in the name of the script it runs, such as `scripts/deploy.sh`
-- a global install, or a package by name that is not a known test tool, such as `npm install left-pad`
+- `sudo`, `su`, `doas`, `pkexec` or `runas`
+- a step called `publish`, `unpublish`, `deploy`, `release`, `push`, `upload` or `login`, `docker build --push`, or a script with such a word in its name, such as `scripts/deploy.sh`. Arguments of common test tools, test files, `dotnet publish` without a publish profile and a `Release` configuration or profile pass
+- a global install, or an install by name of a package that is not a known build or test tool, such as `npm install left-pad`
 - the name of a secret file, such as `.env`
-- an absolute path, a home path or `..`
+- an absolute path, a home path, `..` or a web address other than `localhost`. MSBuild switches such as `/p:Name=value` pass, and so do paths inside the container in `docker run -v ./:/app -w /app`
 - shell syntax other than `&&`, double quotes and `*` or `?` patterns: pipes, redirections, substitutions, single quotes, brackets, `#`; also `$`, a backtick, `\`, `%`, `!` or `^` inside double quotes, and anywhere a pattern for hidden or secret files, such as `.e*` or `*.pem`
 - `ssh`, `scp`, `sftp`, `rsync`, `curl` or `wget`
-- a recursive `rm`, `find -delete` or a Git command that writes
+- a recursive `rm`, `find -delete` or a Git command other than the common ones that only read
 - code in the line, such as `bash -c`, `python -c` or `node -e`, or a program that starts another one, such as `env`, `xargs` or `eval`
 
 The approval request and the refusal name the word that caused them and say how to change the command. Moving that step to a script in the project is usually enough. Whipster reads only the command, not the scripts it runs.

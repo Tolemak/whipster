@@ -45,20 +45,24 @@ describe("runners", () => {
   });
 
   describe("commands of the check", () => {
-    const GIT = "Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git show *)";
-    const GROK_GIT = '--allow "Bash(git status *)" --allow "Bash(git diff *)" --allow "Bash(git log *)" --allow "Bash(git show *)"';
     const claude: Job = { ...job, client: "claude" };
     const edit = "claude -p --output-format json --permission-mode acceptEdits";
 
     it.each([
-      ["npm test", "Bash(npm test),"],
-      ["npm ci && npm run lint&&npm test", "Bash(npm ci),Bash(npm run lint),Bash(npm test),"],
-      ["npm test && npm test", "Bash(npm test),"],
-      ['npm ci && node "my check.mjs"', String.raw`Bash(npm ci),Bash(node \"my check.mjs\"),`],
-      ["cd server && uv run pytest", ""],
-      ["npm ci && cd server && uv run pytest && cd .. && npm test", "Bash(npm ci),"],
+      ["npm test", "Bash(npm test)"],
+      ["npm ci && npm run lint&&npm test", "Bash(npm ci),Bash(npm run lint),Bash(npm test)"],
+      ["npm test && npm test", "Bash(npm test)"],
+      ['npm ci && node "my check.mjs"', String.raw`Bash(npm ci),Bash(node \"my check.mjs\")`],
+      ["npm ci && cd server && uv run pytest && cd .. && npm test", "Bash(npm ci)"],
     ])("allows Claude exactly the parts of %j", (check, rules) => {
-      expect(defaultCommand({ ...claude, check }, "b.md")).toBe(`${edit} --allowedTools "${rules}${GIT}" --max-turns 200`);
+      expect(defaultCommand({ ...claude, check }, "b.md")).toBe(`${edit} --allowedTools "${rules}" --max-turns 200`);
+    });
+
+    it("adds no rules when nothing of the check can run alone", () => {
+      const check = "cd server && uv run pytest";
+      expect(defaultCommand({ ...claude, check }, "b.md")).toBe(`${edit} --max-turns 200`);
+      expect(defaultCommand({ ...claude, check, token: "t" }, "b.md")).toContain(`${edit} --allowedTools mcp__whipster__list_agents,`);
+      expect(defaultCommand({ ...job, client: "grok", check }, "b.md")).not.toContain("--allow ");
     });
 
     it.each([
@@ -78,7 +82,7 @@ describe("runners", () => {
     });
 
     it("keeps the rules next to the bridge tools and in a resumed run", () => {
-      const rules = `"Bash(npm test),${GIT}"`;
+      const rules = '"Bash(npm test)"';
       const tools = "mcp__whipster__list_agents,mcp__whipster__send_task,mcp__whipster__wait_for_result,mcp__whipster__decide_change";
       expect(defaultCommand({ ...claude, token: "t" }, "b.md")).toBe(`${edit} --allowedTools ${rules},${tools} --max-turns 200`);
       expect(defaultCommand(claude, "b.md", "cart-1")).toBe(`${edit} --allowedTools ${rules} --max-turns 40 --resume cart-1`);
@@ -86,7 +90,7 @@ describe("runners", () => {
 
     it("gives Grok one rule per flag", () => {
       expect(defaultCommand({ ...job, client: "grok", check: 'npm ci && node "my check.mjs"' }, "b.md")).toBe(
-        String.raw`grok --sandbox workspace --permission-mode acceptEdits --output-format streaming-json --allow "Bash(npm ci)" --allow "Bash(node \"my check.mjs\")" ${GROK_GIT} --max-turns 200 --prompt-file "b.md"`,
+        String.raw`grok --sandbox workspace --permission-mode acceptEdits --output-format streaming-json --allow "Bash(npm ci)" --allow "Bash(node \"my check.mjs\")" --max-turns 200 --prompt-file "b.md"`,
       );
     });
 
@@ -112,7 +116,8 @@ describe("runners", () => {
       for (const client of ["claude", "grok"] as const) {
         const text = briefOf({ ...job, client, check });
         expect(text).toContain(`checked with: ${check}\nYou may run these commands`);
-        expect(text).toContain("fix what fails:\n- npm ci\n- npm test\nYou may also");
+        expect(text).toContain("fix what fails:\n- npm ci\n- npm test\nRun each shell command alone.");
+        expect(text).not.toContain("git status");
         expect(retryOf({ ...job, client, check }, "failed")).toContain("- npm ci\n- npm test\n");
       }
       for (const text of [
