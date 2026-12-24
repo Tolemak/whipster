@@ -4,8 +4,14 @@ import { delimiter, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { shorten } from "../src/core/ledger.ts";
 import { verdictIn, type Job, type JobResult, type Runners } from "../src/core/runners.ts";
+import { missingBash } from "./check.ts";
 import { settleChange, startJob } from "./jobs.ts";
 import { makeHome, removeHome } from "./test-home.ts";
+
+vi.mock("./check.ts", async (importOriginal) => {
+  const check = await importOriginal<typeof import("./check.ts")>();
+  return { ...check, missingBash: vi.fn<typeof check.missingBash>(check.missingBash) };
+});
 
 vi.mock("node:fs", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs")>();
@@ -378,6 +384,18 @@ describe("background jobs", () => {
       fakeCodex(work("cart.txt"));
       const result = await perform({ check: 'node -e "setTimeout(() => {}, 60000)"' }, {}, 4000);
       expect(result).toMatchObject({ failure: "timeout", checkFailure: { timedOut: true } });
+    });
+
+    it("does not start a check that needs bash on Windows without one, and does not ask the agent again", async () => {
+      const check = await vi.importActual<typeof import("./check.ts")>("./check.ts");
+      vi.mocked(missingBash).mockImplementationOnce((plan) => check.missingBash(plan, {}, "win32", () => false));
+      fakeCodex(work("cart.txt"));
+      const mark = join(home, "ran");
+      const result = await perform({ check: `bash -c "touch '${mark}'"` });
+      expect(result).toMatchObject({ failure: "check-not-run", report: expect.stringContaining("there is no bash on this computer") });
+      expect(result.checkFailure).toMatchObject({ code: null, output: "" });
+      expect(existsSync(mark)).toBe(false);
+      expect(runs()).toBe("+");
     });
 
     it("says so when it printed nothing", async () => {

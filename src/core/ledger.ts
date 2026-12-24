@@ -62,7 +62,7 @@ function exitOf({ code, signal, timedOut }: CheckFailure): string {
   if (signal !== null) {
     return `ended by signal ${signal}`;
   }
-  return code === null ? "did not exit" : `exit code ${code}`;
+  return code === null ? "did not start" : `exit code ${code}`;
 }
 
 export function describeCheck(failure: CheckFailure): string {

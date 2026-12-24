@@ -22,10 +22,11 @@ import {
   type JobResult,
   type Runners,
 } from "../src/core/runners.ts";
-import { cannotRun, failureDetails, OUTPUT_LIMIT, planCheck, withGitBash, withoutMarks, type Ended } from "./check.ts";
+import { cannotRun, failureDetails, missingBash, OUTPUT_LIMIT, planCheck, withGitBash, withoutMarks, type Ended } from "./check.ts";
 
 const PATCH_LIMIT = 60_000;
 const TAIL = 3000;
+const NOT_STARTED = { ok: false, code: null, signal: null, problem: "", stdout: "", stderr: "", errors: "" } as const;
 const LISTED = 40;
 const ROUNDS = 2;
 const CHECKS_AT_ONCE = 2;
@@ -110,7 +111,7 @@ function execute(
   onOutput?: (part: string) => void,
 ): Promise<Outcome> {
   if (signal.aborted) {
-    return Promise.resolve({ ok: false, code: null, signal: null, problem: "", stdout: "", stderr: "", errors: "" });
+    return Promise.resolve(NOT_STARTED);
   }
   return new Promise((resolve) => {
     const options = { cwd, env: { ...environment(temp), ...extra }, windowsHide: true, detached: !IS_WINDOWS };
@@ -160,6 +161,10 @@ async function inTurn(signal: AbortSignal, check: () => Promise<Outcome>): Promi
     checks.running -= 1;
     checks.waiting.values().next().value?.();
   }
+}
+
+function notStarted(step: string) {
+  return { step: redact(step, process.env), code: null, signal: null, timedOut: false, output: "" };
 }
 
 function reportOf({ stdout, stderr }: Outcome): string {
@@ -650,9 +655,10 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
       return result;
     }
     const plan = planCheck(job.check, `whipster-${randomBytes(8).toString("hex")}`);
-    const check = await inTurn(signal, () => execute(plan.command, cwd, "", signal, temp));
+    const missing = missingBash(plan, environment(temp), process.platform);
+    const check = missing === null ? await inTurn(signal, () => execute(plan.command, cwd, "", signal, temp)) : NOT_STARTED;
     const tail = redact(withoutMarks(plan, `${check.stdout}\n${check.stderr}`), process.env).trim().slice(-TAIL) || "(no output)";
-    const found = check.ok || signal.aborted ? null : cannotRun(plan, check, await changedNames(), process.platform);
+    const found = check.ok || signal.aborted ? null : (missing?.reason ?? cannotRun(plan, check, await changedNames(), process.platform));
     const reason = found === null ? null : redact(found, process.env);
     if (!check.ok && reason === null && !signal.aborted && round < ROUNDS) {
       return attempt(round + 1, retryOf(job, tail));
@@ -666,7 +672,7 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
       failure: check.ok ? null : failure,
       stopReason: !check.ok && failure === "no-report" ? failure : null,
       report: `${result.report}\n\nCheck "${redact(job.check, process.env)}", attempt ${round}: ${check.ok ? "passed" : problem}`,
-      ...(check.ok ? {} : { checkFailure: failureDetails(plan, exit, process.env) }),
+      ...(check.ok ? {} : { checkFailure: missing === null ? failureDetails(plan, exit, process.env) : notStarted(missing.step) }),
     };
   };
 

@@ -542,7 +542,7 @@ describe("App", () => {
       show({ step: "npm test", timedOut: true });
       expect(shown()).toContain("ran out of time");
       show({ step: "npm test", output: "x" });
-      expect(shown()).toContain("no exit code");
+      expect(shown()).toContain("did not start");
       act(() => button("Polski").click());
     });
 

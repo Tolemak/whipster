@@ -105,7 +105,7 @@ describe("a check that does not pass", () => {
   it.each([
     [{ timedOut: true }, "Result: ran out of time"],
     [{ code: null, signal: "SIGKILL" }, "Result: ended by signal SIGKILL"],
-    [{ code: null }, "Result: did not exit"],
+    [{ code: null }, "Result: did not start"],
     [{ byCommand: true, step: "", code: 2 }, "did not report which step of the check failed. The command itself: exit code 2"],
   ])("words the result %j", async (extra, words) => {
     await send({ check: "npm test" });

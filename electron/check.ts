@@ -39,6 +39,8 @@ const NO_JAVA = /^(?:error:\s*)?(?:the\s+)?JAVA_HOME\b.*\b(?:not set|not defined
 const NO_WSL = /Windows Subsystem for Linux|Podsystem Windows dla systemu Linux|WSL_E_DEFAULT_DISTRO_NOT_FOUND|execvpe\(\/bin\/bash\) failed/iu;
 const UNKNOWN_COMMAND = /^'.+' is not recognized as an internal or external command|^Nazwa '.+' nie jest rozpoznawana jako polecenie/iu;
 const WSL_FOLDER = /[\\/](?:system32|sysnative|syswow64|windowsapps)[\\/]*$/iu;
+const BASH_CALL = /(?:^|[;&|(])\s*(?:\w+=\S*\s+)*bash(?:\.exe)?(?=$|[\s;&|)<>])/iu;
+const BASH_FILES = ["bash.exe", "bash.cmd", "bash.bat"];
 
 const JAVA_REASON = "JAVA_HOME does not point to a Java installation. Set it to the folder of a JDK and restart Whipster, because checks get its environment.";
 const WSL_REASON = "bash is the Windows Subsystem for Linux here, and it has no working distribution. Install Git for Windows, so that Whipster can use Git Bash.";
@@ -163,14 +165,42 @@ export function cannotRun(plan: Plan, { code, problem, stdout, stderr }: Ended, 
   return code === 127 || (isWindows && code === 9009) ? `A command was not found (exit code ${code}).` : null;
 }
 
+const pathKey = (env: NodeJS.ProcessEnv, name: string) => Object.keys(env).find((key) => key.toUpperCase() === name) ?? name;
+
+function foldersIn(env: NodeJS.ProcessEnv): readonly string[] {
+  const path = env[pathKey(env, "PATH")] ?? "";
+  return path.split(win32.delimiter).map((folder) => folder.replaceAll('"', "")).filter((folder) => folder !== "");
+}
+
+export function missingBash(
+  plan: Plan,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  exists: (file: string) => boolean = existsSync,
+): { readonly step: string; readonly reason: string } | null {
+  const step = platform === "win32" ? plan.steps.find((item) => BASH_CALL.test(item.replace(QUOTED, "_"))) : undefined;
+  if (step === undefined) {
+    return null;
+  }
+  const bash = foldersIn(env).find((folder) => BASH_FILES.some((file) => exists(win32.join(folder, file))));
+  if (bash !== undefined && !WSL_FOLDER.test(bash)) {
+    return null;
+  }
+  const found = bash === undefined ? "there is no bash on this computer" : "the only bash on this computer is the one of the Windows Subsystem for Linux";
+  return {
+    step: step.trim(),
+    reason: `The check needs bash, but ${found}, so it was not started. Install Git for Windows, so that Whipster can use Git Bash.`,
+  };
+}
+
 export function withGitBash(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, exists: (file: string) => boolean = existsSync): NodeJS.ProcessEnv {
   if (platform !== "win32") {
     return env;
   }
-  const keyOf = (name: string) => Object.keys(env).find((key) => key.toUpperCase() === name) ?? name;
+  const keyOf = (name: string) => pathKey(env, name);
   const key = keyOf("PATH");
   const path = env[key] ?? "";
-  const folders = path.split(win32.delimiter).map((folder) => folder.replaceAll('"', "")).filter((folder) => folder !== "");
+  const folders = foldersIn(env);
   const holding = (file: string) => folders.find((folder) => exists(win32.join(folder, file)));
   const bash = holding("bash.exe");
   if (bash !== undefined && !WSL_FOLDER.test(bash)) {

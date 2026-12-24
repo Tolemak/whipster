@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cannotRun, OUTPUT_LIMIT, planCheck, withGitBash, withoutMarks, type Ended } from "./check.ts";
+import { cannotRun, missingBash, OUTPUT_LIMIT, planCheck, withGitBash, withoutMarks, type Ended } from "./check.ts";
 
 const MARK = "mark";
 
@@ -148,5 +148,30 @@ describe("bash on Windows", () => {
     expect(pathWith(real, [...files, `${GIT}\\bin\\bash.exe`]).Path).toBe(real.join(";"));
     expect(pathWith([STUB, `${GIT}\\cmd`], files).Path).toBe(`${STUB};${GIT}\\cmd`);
     expect(pathWith([STUB, `${GIT}\\cmd`], [...files, `${GIT}\\bin\\bash.exe`], {}, "linux").Path).toBe(`${STUB};${GIT}\\cmd`);
+  });
+});
+
+describe("a check that needs bash on Windows", () => {
+  const STUB = "C:\\Windows\\System32";
+  const GIT = "C:\\Program Files\\Git\\bin";
+  const missing = (check: string, folders: readonly string[], platform: NodeJS.Platform = "win32") =>
+    missingBash(planCheck(check, MARK), { Path: folders.join(";") }, platform, (file) => [`${STUB}\\bash.exe`, `${GIT}\\bash.exe`].includes(file));
+
+  it.each(["bash check.sh", "npm ci && bash.exe ./check.sh", "CI=1 bash -c 'make'", "npm test || bash report.sh"])("says before %s that bash is missing", (check) => {
+    expect(missing(check, [STUB])?.reason).toContain("the only bash on this computer is the one of the Windows Subsystem for Linux");
+    expect(missing(check, ["C:\\tools"])?.reason).toMatch(/there is no bash.+not started.+Git for Windows/u);
+  });
+
+  it("names the step that needs it", () => {
+    expect(missing("npm ci && bash check.sh", [STUB])?.step).toBe("bash check.sh");
+  });
+
+  it.each(["npm test", 'node -e "bash"', "git bash-completion", "rebash x"])("lets %s run", (check) => {
+    expect(missing(check, [STUB])).toBeNull();
+  });
+
+  it("lets the check run with a real bash first on the path, or outside Windows", () => {
+    expect(missing("bash check.sh", [GIT, STUB])).toBeNull();
+    expect(missing("bash check.sh", [STUB], "linux")).toBeNull();
   });
 });
