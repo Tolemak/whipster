@@ -114,6 +114,15 @@ describe("a check that does not pass", () => {
   });
 });
 
+describe("a command refused in a background run", () => {
+  it("is told apart from a refusal by the user", async () => {
+    await send();
+    end(0, { failure: "agent", stopReason: "permission" });
+    end(1, { failure: "agent", stopReason: "permission" });
+    expect(await read()).toContain("Stop reason: permission. A command needed an approval, and a background run has no window where anyone could give it. The user was not asked.");
+  });
+});
+
 describe("the default route", () => {
   const pools = (...extra: object[]): Routing =>
     parseRouting({ active: "f", flows: [{ id: "f", main: "claude-desktop", pools: [{ name: "code", providers: ["codex"], ask: true, background: true }, ...extra] }] });

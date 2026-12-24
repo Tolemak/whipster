@@ -188,7 +188,7 @@ const pl = {
   tokensPerTask: "tokeny na zadanie",
   takenOver: "przejęte przez innego",
   notFinished: "Nieukończone",
-  stops: { "max-turns": "limit tur", permission: "brak uprawnień", "no-report": "brak raportu końcowego" },
+  stops: { "max-turns": "limit tur", permission: "potrzebna zgoda, a w tle nie ma kogo zapytać", "no-report": "brak raportu końcowego" },
   failures: FAILURES_PL,
   yourAnswers: "Twoje odpowiedzi",
   answers: ANSWERS_PL,
@@ -375,7 +375,7 @@ const en: Messages = {
   tokensPerTask: "tokens per task",
   takenOver: "taken over by another",
   notFinished: "Not finished",
-  stops: { "max-turns": "turn limit reached", permission: "permission required", "no-report": "no final report" },
+  stops: { "max-turns": "turn limit reached", permission: "approval needed, nobody to ask in the background", "no-report": "no final report" },
   failures: {
     agent: "agent error",
     check: "failed check",

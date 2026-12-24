@@ -22,7 +22,7 @@ const NOT_A_QUESTION = /\s\?\?=?(?=\s+\S)|(?<=\w)\?\?=?(?=[\w"'([{])|\?\.?[\w=&%
 const LIST_ITEM = /^(?:[-*+•]\s+|\d{1,3}[.)]\s+)/u;
 const BLOCKQUOTE = /^>\s?/u;
 const QUOTED = /^(?:["“„«「『]|').+(?:["”»」』]|')$/u;
-const NOBODY_TO_ASK = "Whipster runs without a window, so nobody can approve this here. Only calls its rules allow run.";
+const NOBODY_TO_ASK = "Whipster runs without a window, so nobody can approve this here. The user has not refused it. Only calls its rules allow run.";
 
 interface Pending {
   readonly approval: Approval;
@@ -215,7 +215,7 @@ export class Supervisor {
     }
   }
 
-  async confirm(session: Session, question: Omit<Question, "handover">, waitMs: number, signal?: AbortSignal): Promise<Answer | "nobody"> {
+  async confirm(session: Session, question: Omit<Question, "handover">, waitMs: number, signal?: AbortSignal): Promise<Answer | "nobody" | "withdrawn"> {
     if (this.options.headless === true) {
       return "nobody";
     }
@@ -224,7 +224,10 @@ export class Supervisor {
     if (current !== undefined) {
       this.save({ ...current, state: "working" });
     }
-    return reply.type === "allow" || reply.type === "deny" ? reply.type : "expired";
+    if (reply.type === "allow" || reply.type === "deny") {
+      return reply.type;
+    }
+    return signal?.aborted === true ? "withdrawn" : "expired";
   }
 
   whip(id: string): boolean {
