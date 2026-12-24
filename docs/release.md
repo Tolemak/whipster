@@ -4,7 +4,7 @@
 
 A tag that starts with `v` runs the [release workflow](../.github/workflows/release.yml). It builds the installers and makes a draft release. Nothing is public until you publish the draft.
 
-The examples use version `0.1.0`.
+The examples use version `0.2.0`.
 
 ## Before the tag
 
@@ -36,8 +36,8 @@ The examples use version `0.1.0`.
 ```sh
 git switch main
 git pull --ff-only
-git tag -a v0.1.0 -m "Whipster 0.1.0"
-git push origin v0.1.0
+git tag -a v0.2.0 -m "Whipster 0.2.0"
+git push origin v0.2.0
 ```
 
 The workflow builds on Windows, macOS and Linux and starts each app once. On macOS it starts only the Apple silicon build. If one system fails, there is no draft.
@@ -50,10 +50,10 @@ It should have five files:
 
 | File | For |
 | --- | --- |
-| `Whipster-0.1.0-win-x64.exe` | Windows x64 |
-| `Whipster-0.1.0-mac-arm64.dmg` | macOS, Apple silicon |
-| `Whipster-0.1.0-mac-x64.dmg` | macOS, Intel |
-| `Whipster-0.1.0-linux-x86_64.AppImage` | Linux x64 |
+| `Whipster-0.2.0-win-x64.exe` | Windows x64 |
+| `Whipster-0.2.0-mac-arm64.dmg` | macOS, Apple silicon |
+| `Whipster-0.2.0-mac-x64.dmg` | macOS, Intel |
+| `Whipster-0.2.0-linux-x86_64.AppImage` | Linux x64 |
 | `SHA256SUMS.txt` | checksums of the four files above |
 
 GitHub adds the source archives and writes the notes from merged pull requests. Before you publish:
@@ -69,7 +69,7 @@ The installers have no signature from a known publisher, so each system reacts i
 
 - **Windows**: SmartScreen may stop the installer. Choose **More info**, then **Run anyway**.
 - **macOS**: the first start is blocked. Open the app once, then go to **System Settings → Privacy & Security** and choose **Open Anyway**. The app has only an ad-hoc signature, without an Apple developer account.
-- **Linux**: there is usually no warning. Make the file executable: `chmod +x Whipster-0.1.0-linux-x86_64.AppImage`. If your system blocks the Chromium sandbox, as newer Ubuntu versions do, the app may not start: add [an AppArmor profile](headless.md#the-sandbox-on-ubuntu).
+- **Linux**: there is usually no warning. Make the file executable: `chmod +x Whipster-0.2.0-linux-x86_64.AppImage`. If your system blocks the Chromium sandbox, as newer Ubuntu versions do, the app runs without it: add [an AppArmor profile](headless.md#the-sandbox-on-ubuntu).
 
 ## Verify a download
 
@@ -78,14 +78,14 @@ Download the installer and `SHA256SUMS.txt` from the same release into one folde
 Windows, in PowerShell:
 
 ```powershell
-Get-FileHash .\Whipster-0.1.0-win-x64.exe -Algorithm SHA256
+Get-FileHash .\Whipster-0.2.0-win-x64.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
 macOS:
 
 ```sh
-shasum -a 256 Whipster-0.1.0-mac-arm64.dmg
+shasum -a 256 Whipster-0.2.0-mac-arm64.dmg
 cat SHA256SUMS.txt
 ```
 

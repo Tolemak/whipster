@@ -163,7 +163,7 @@ const METHODS = {
   initialize: ({ protocolVersion }) => ({
     protocolVersion: protocolVersion ?? PROTOCOL,
     capabilities: { tools: {} },
-    serverInfo: { name: "whipster", version: "0.1.0" },
+    serverInfo: { name: "whipster", version: "0.2.0" },
     instructions: INSTRUCTIONS,
   }),
   ping: () => ({}),

@@ -4,7 +4,7 @@
 
 Tag zaczynający się od `v` uruchamia [workflow wydania](../.github/workflows/release.yml). Buduje on instalatory i tworzy szkic wydania. Nic nie jest publiczne, dopóki nie opublikujesz szkicu.
 
-W przykładach jest wersja `0.1.0`.
+W przykładach jest wersja `0.2.0`.
 
 ## Przed tagiem
 
@@ -36,8 +36,8 @@ W przykładach jest wersja `0.1.0`.
 ```sh
 git switch main
 git pull --ff-only
-git tag -a v0.1.0 -m "Whipster 0.1.0"
-git push origin v0.1.0
+git tag -a v0.2.0 -m "Whipster 0.2.0"
+git push origin v0.2.0
 ```
 
 Workflow buduje aplikację w Windows, macOS i Linuksie i każdą raz uruchamia. W macOS uruchamia tylko wersję dla Apple silicon. Gdy jeden system zawiedzie, szkic nie powstaje.
@@ -50,10 +50,10 @@ Powinien mieć pięć plików:
 
 | Plik | Dla kogo |
 | --- | --- |
-| `Whipster-0.1.0-win-x64.exe` | Windows x64 |
-| `Whipster-0.1.0-mac-arm64.dmg` | macOS, Apple silicon |
-| `Whipster-0.1.0-mac-x64.dmg` | macOS, Intel |
-| `Whipster-0.1.0-linux-x86_64.AppImage` | Linux x64 |
+| `Whipster-0.2.0-win-x64.exe` | Windows x64 |
+| `Whipster-0.2.0-mac-arm64.dmg` | macOS, Apple silicon |
+| `Whipster-0.2.0-mac-x64.dmg` | macOS, Intel |
+| `Whipster-0.2.0-linux-x86_64.AppImage` | Linux x64 |
 | `SHA256SUMS.txt` | sumy kontrolne czterech plików powyżej |
 
 GitHub dodaje archiwa ze źródłami i pisze opis na podstawie scalonych pull requestów. Przed publikacją:
@@ -69,7 +69,7 @@ Instalatory nie mają podpisu znanego wydawcy, więc każdy system reaguje po sw
 
 - **Windows**: SmartScreen może zatrzymać instalator. Wybierz **Więcej informacji**, potem **Uruchom mimo to**.
 - **macOS**: pierwsze uruchomienie jest zablokowane. Otwórz aplikację raz, potem wejdź w **Ustawienia systemowe → Prywatność i ochrona** i wybierz **Otwórz mimo to**. Aplikacja ma tylko podpis ad hoc, bez konta deweloperskiego Apple.
-- **Linux**: zwykle nie ma ostrzeżenia. Nadaj plikowi prawo uruchamiania: `chmod +x Whipster-0.1.0-linux-x86_64.AppImage`. Jeśli system blokuje sandbox Chromium, jak nowsze wersje Ubuntu, aplikacja może nie wystartować: dodaj [profil AppArmor](headless.pl.md#sandbox-w-ubuntu).
+- **Linux**: zwykle nie ma ostrzeżenia. Nadaj plikowi prawo uruchamiania: `chmod +x Whipster-0.2.0-linux-x86_64.AppImage`. Jeśli system blokuje sandbox Chromium, jak nowsze wersje Ubuntu, aplikacja działa bez niego: dodaj [profil AppArmor](headless.pl.md#sandbox-w-ubuntu).
 
 ## Sprawdzenie pobranego pliku
 
@@ -78,14 +78,14 @@ Pobierz instalator i `SHA256SUMS.txt` z tego samego wydania do jednego folderu.
 Windows, w PowerShellu:
 
 ```powershell
-Get-FileHash .\Whipster-0.1.0-win-x64.exe -Algorithm SHA256
+Get-FileHash .\Whipster-0.2.0-win-x64.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
 macOS:
 
 ```sh
-shasum -a 256 Whipster-0.1.0-mac-arm64.dmg
+shasum -a 256 Whipster-0.2.0-mac-arm64.dmg
 cat SHA256SUMS.txt
 ```
 

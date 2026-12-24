@@ -56,7 +56,7 @@ journalctl --user -u whipster
 
 ## The sandbox on Ubuntu
 
-Ubuntu 24.04 and newer, 26.04 included, let a program create user namespaces only when an AppArmor profile allows it. The Chromium sandbox needs them, so without a profile Whipster may not start. Keep the sandbox on: do not add `--no-sandbox` and do not turn the restriction off for the whole system.
+Ubuntu 24.04 and newer, 26.04 included, let a program create user namespaces only when an AppArmor profile allows it. The Chromium sandbox needs them, so without a profile the AppImage adds `--no-sandbox` by itself and runs unprotected. Keep the sandbox on: do not add `--no-sandbox` and do not turn the restriction off for the whole system.
 
 Save this as `/etc/apparmor.d/whipster`. It covers only the file at this path, so change the path if yours is elsewhere:
 

@@ -118,7 +118,7 @@ function askTool(command: string, cwd: string, { hello, ready, ask }: Question):
   });
 }
 
-const ABOUT = { name: "whipster", title: "Whipster", version: "0.1.0" };
+const ABOUT = { name: "whipster", title: "Whipster", version: "0.2.0" };
 
 export async function readCodexLimit(cwd: string, command = "codex app-server"): Promise<Reading | null> {
   const result = await askTool(command, cwd, {

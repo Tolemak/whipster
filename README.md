@@ -14,7 +14,7 @@ Installers are published on the [releases page](https://github.com/Tolemak/whips
 | --- | --- | --- |
 | Windows 10/11 x64 | `Whipster-<version>-win-x64.exe` | ✅ built and started on Windows 11 |
 | macOS, Apple silicon / Intel | `Whipster-<version>-mac-arm64.dmg` / `-mac-x64.dmg` | ⚠️ experimental, not tested on a real computer |
-| Linux x64 | `Whipster-<version>-linux-x86_64.AppImage` | ⚠️ experimental, not tested on a real computer |
+| Linux x64 | `Whipster-<version>-linux-x86_64.AppImage` | ⚠️ experimental: runs [without a window](docs/headless.md) on Ubuntu 26.04, the panel is not tested |
 
 The installers are not signed: see [what to do on first start](docs/release.md#warnings-on-first-start). The hooks need Node.js 24 or newer on `PATH`. To run from source you need Node.js 26 or newer:
 
