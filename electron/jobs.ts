@@ -724,7 +724,7 @@ async function perform(run: Run): Promise<FiledResult> {
     if (isOwn && (job.share ?? []).length > 0) {
       throw new Error(`share: ${job.client} has its own command in the config file, which makes the worktree itself, so Whipster cannot link folders into it`);
     }
-    return job.check !== "" && !isOwn ? await change(run) : await read(run, briefOf(job));
+    return job.check !== "" && !isOwn ? await change(run) : await read(run, briefOf(job, false, isOwn));
   } finally {
     rmSync(brief, { force: true });
     await rm(temp, REMOVAL).catch(() => {});

@@ -4,6 +4,7 @@
 
 - In a pool that does not ask and where an agent decides, any program or script inside the project can be the check: `.venv/bin/pytest`, `cd server && uv run pytest`, `bash scripts/check.sh`. Whipster still asks about dangerous commands, such as `sudo`, publishing, paths outside the project, pipes and inline code.
 - The approval request, and the refusal without a window, name the word that needs approval and say how to change the command. The refusal asks the agent to correct the check and send the task again before it does the work itself.
+- Claude Code and Grok in the background may run the commands of the approved check themselves, and the task asks them to do it before they end. Commands after `cd` and commands with special characters, such as brackets, commas or `*`, are left to Whipster.
 
 ## 0.1.0 - 2026-12-22
 
