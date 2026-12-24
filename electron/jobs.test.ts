@@ -411,6 +411,19 @@ describe("background jobs", () => {
       expect(runs()).toBe("+");
     });
 
+    it.skipIf(process.platform === "win32")("stays failed when the agent renamed the script that the check runs", async () => {
+      writeFileSync(join(shop, "check.sh"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      git("add", "check.sh");
+      git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "check");
+      fakeCodex(`
+        import { execFileSync } from "node:child_process";
+        import { existsSync } from "node:fs";
+        if (existsSync("check.sh")) execFileSync("git", ["mv", "check.sh", "verify.sh"]);
+        console.log("done");
+      `);
+      expect(await perform({ check: "./check.sh" })).toMatchObject({ failure: "check", report: expect.stringContaining("attempt 2: failed.") });
+    });
+
     it("says so when it printed nothing", async () => {
       fakeCodex(work("cart.txt"));
       expect((await perform({ check: never })).checkFailure).toMatchObject({ step: never, code: 1, output: "" });

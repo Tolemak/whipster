@@ -645,7 +645,8 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
   };
   const changedNames = async () => {
     const { tracked, added } = await changes();
-    return `${tracked}\n${added}`.split("\n").flatMap((line) => line.split("\t").at(-1) || []);
+    const paths = (line: string) => (line.includes("\t") ? line.split("\t").slice(1) : [line]);
+    return `${tracked}\n${added}`.split("\n").flatMap(paths).filter((path) => path !== "");
   };
 
   const attempt = async (round: number, text: string): Promise<Pick<JobResult, "failure" | "stopReason" | "report" | "checkFailure">> => {
