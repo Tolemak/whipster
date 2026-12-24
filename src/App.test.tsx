@@ -309,6 +309,7 @@ describe("App", () => {
       container.querySelectorAll<HTMLElement>(".hit").forEach((card) => struck.add(card.dataset.session ?? ""));
     }
     expect([...struck]).toEqual(["codex:b"]);
+    expect(api.whip).not.toHaveBeenCalled();
     act(() => push({ ...STATE, cracks: 2, whipped: "claude-desktop:a" }));
     for (let frame = 0; frame < 200 && container.querySelector(".real") === null; frame += 1) {
       act(() => vi.advanceTimersByTime(16));
@@ -481,6 +482,23 @@ describe("App", () => {
       expect(textOf(".router .empty")).toContain("Nie masz jeszcze przebiegu");
     });
 
+    it("forgets the questions and half-typed names of a run when another one with the same pool ids opens", () => {
+      const [first] = saved().flows;
+      const routing = { ...saved(), flows: [first!, { ...first!, id: "other", name: "Drugi" }] };
+      act(() => push({ ...LINKED, routing }));
+      const calls = api.saveRouting.mock.calls.length;
+      act(() => button("Usuń przebieg").click());
+      act(() => container.querySelector<HTMLElement>('[aria-label="Usuń: testy"]')?.click());
+      write('[aria-label="Nazwa przebiegu"]', "Skl");
+      write(".pool header input", "Men");
+      expect(container.querySelectorAll(".confirm")).toHaveLength(2);
+      act(() => button("Drugi").click());
+      expect(container.querySelector(".confirm")).toBeNull();
+      expect(container.querySelector<HTMLInputElement>('[aria-label="Nazwa przebiegu"]')?.value).toBe("Drugi");
+      expect(container.querySelector<HTMLInputElement>(".pool header input")?.value).toBe("testy");
+      expect(api.saveRouting).toHaveBeenCalledTimes(calls);
+    });
+
     it("lets the user allow agents of a background pool to pass work on", () => {
       const box = () => [...container.querySelectorAll("label")].find((label) => label.textContent === "Agenci mogą przekazywać pracę dalej")?.querySelector("input");
       expect(box()?.checked).toBe(false);
@@ -626,7 +644,68 @@ describe("App", () => {
     expect(container.querySelector(".chart")).not.toBeNull();
   });
 
+  describe("slow usage reports", () => {
+    type Report = Awaited<ReturnType<WhipsterApi["getUsage"]>>;
+    const hold = () => {
+      const pending = Promise.withResolvers<Report>();
+      api.getUsage.mockReturnValueOnce(pending.promise);
+      return pending;
+    };
+    const report = (model: string): Report => ({
+      at: 1,
+      rows: [{ day: dayOf(Date.now()), client: "claude", model, cost: 1, input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cacheLong: 0, requests: 1 }],
+    });
+    const wait = () => act(() => vi.advanceTimersByTimeAsync(5 * 60_000));
+    const open = () => act(async () => button("Zużycie i wyniki").click());
+
+    beforeEach(() => act(() => push({ ...STATE, settings: { ...STATE.settings, desktop: true } })));
+
+    it("does not ask again while a request still runs", async () => {
+      const first = hold();
+      await open();
+      await wait();
+      await wait();
+      expect(api.getUsage).toHaveBeenCalledTimes(1);
+      await act(async () => first.resolve(report("model-first")));
+      expect(textOf(".spent")).toContain("model-first");
+      await wait();
+      expect(api.getUsage).toHaveBeenCalledTimes(2);
+    });
+
+    it.each(["answer", "error"])("ignores a late %s once the user has asked again", async (kind) => {
+      api.getUsage.mockRejectedValueOnce(new Error("no logs"));
+      await open();
+      const late = hold();
+      await wait();
+      const newest = hold();
+      await act(async () => button("Spróbuj ponownie").click());
+      expect(api.getUsage).toHaveBeenCalledTimes(3);
+      await act(async () => newest.resolve(report("model-new")));
+      await act(async () => (kind === "answer" ? late.resolve(report("model-late")) : late.reject(new Error("no logs"))));
+      expect(textOf(".spent")).toContain("model-new");
+      expect(textOf(".spent")).not.toContain("model-late");
+      expect(container.querySelector(".spent .problem")).toBeNull();
+    });
+  });
+
   describe("tasks on the dashboard", () => {
+    it("shows every change to decide and keeps a typed note when newer ones come or the order changes", () => {
+      const change = { fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "done", decision: "wait" };
+      const changes = (count: number) => Array.from({ length: count }, (_, index) => ({ ...change, id: String(index + 1), endedAt: index + 1 }));
+      const show = (tasks: readonly object[]) => act(() => push({ ...STATE, tasks: parseTasks(tasks) }));
+      const list = ".home > .waiting > .tasks > li";
+      const note = (item: string) => container.querySelector<HTMLInputElement>(`${list}:${item} .decide input`)?.value;
+      show(changes(10));
+      write(`${list}:last-child .decide input`, "Dodaj ceny");
+      show(changes(12));
+      expect(container.querySelectorAll(list)).toHaveLength(12);
+      expect(container.querySelector(".home > .waiting .more")).toBeNull();
+      expect(note("last-child")).toBe("Dodaj ceny");
+      show([...changes(12).slice(1), { ...change, id: "1", endedAt: 99, result: "Report" }]);
+      expect(note("first-child")).toBe("Dodaj ceny");
+      expect(note("last-child")).toBe("");
+    });
+
     it("puts approvals and changes to decide together and counts both on the tab", () => {
       const change = { fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "done", decision: "wait" };
       const tasks = parseTasks([{ ...change, id: "1" }, { ...change, id: "2", parentId: "1", rootId: "1" }, { ...change, id: "3", decision: "accept" }]);

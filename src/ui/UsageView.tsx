@@ -189,8 +189,14 @@ function useUsage() {
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
+    let isRunning = false;
     const load = async () => {
+      if (isRunning) {
+        return;
+      }
+      isRunning = true;
       const next = await window.whipster.getUsage().catch(() => null);
+      isRunning = false;
       if (live) {
         setResult(({ report }) => ({ report: next ?? report, failed: next === null }));
       }

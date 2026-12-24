@@ -52,16 +52,25 @@ function stageOf(root: RouterTask, active: readonly RouterTask[]): Stage {
   return active.some(({ state }) => state === "working") ? "working" : "queued";
 }
 
+function rootOf({ id, parentId, rootId }: RouterTask, byId: ReadonlyMap<string, RouterTask>): string {
+  if (parentId === null) {
+    return id;
+  }
+  const known = rootId === id ? byId.get(parentId)?.rootId : rootId;
+  const root = byId.get(known ?? "");
+  return root?.parentId === null ? root.id : id;
+}
+
 export function arrangeTasks(tasks: readonly RouterTask[], sessions: readonly Listed[]): Readonly<Record<Stage, readonly Family[]>> {
   const away = new Set(sessions.filter(({ inactive }) => inactive === true).map(({ id }) => id));
-  const ids = new Set(tasks.map(({ id }) => id));
-  const isPart = (task: RouterTask) => task.parentId !== null && ids.has(task.rootId);
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const isPart = (task: RouterTask) => rootOf(task, byId) !== task.id;
   const isActive = (task: RouterTask) => isOpen(task) && (task.background || !away.has(task.to));
   const families = tasks
     .toReversed()
     .filter((task) => !isPart(task))
     .map((root): Staged => {
-      const parts = tasks.filter((task) => isPart(task) && task.rootId === root.id && !isWaiting(task));
+      const parts = tasks.filter((task) => isPart(task) && rootOf(task, byId) === root.id && !isWaiting(task));
       const all = [root, ...parts];
       return {
         root,

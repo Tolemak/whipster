@@ -90,6 +90,22 @@ it("lists every waiting change once, also a part of a task that runs or has ende
   expect(lists.ended[0]?.ended).toEqual([]);
 });
 
+it("lists a part without a stored root once, under its real root only when that is known", () => {
+  const { waiting, working, queued, ended } = arrangeTasks(
+    parseTasks([
+      { ...run, id: "root" },
+      { ...run, id: "part", parentId: "root", rootId: "root" },
+      { ...run, id: "rootless", parentId: "part" },
+      { ...run, id: "lost", parentId: "gone", state: "done", endedAt: 300 },
+      { ...run, id: "part of lost", parentId: "lost", rootId: "lost", state: "queued" },
+      { ...run, id: "lost change", parentId: "gone", state: "done", decision: "wait", endedAt: 200 },
+    ]),
+    sessions,
+  );
+  expect([roots(waiting), roots(working), roots(queued), roots(ended)]).toEqual([["lost change"], ["root"], ["part of lost"], ["lost"]]);
+  expect(working[0]?.live.map(({ id }) => id)).toEqual(["part", "rootless"]);
+});
+
 it("keeps a long quiet working session among the working ones and folds the rest", () => {
   const desk = arrangeDesk(
     [

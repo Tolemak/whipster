@@ -177,5 +177,8 @@ export function TaskList({ families, text, lang, decides = false }: Props) {
       )}
     </Task>
   ));
+  if (decides) {
+    return items.length > 0 && <ul className="tasks">{items}</ul>;
+  }
   return <PagedList className="tasks" items={items} text={text} />;
 }

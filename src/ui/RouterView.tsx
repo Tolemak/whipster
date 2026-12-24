@@ -79,7 +79,7 @@ export function RouterView({ state, text, onConnect }: Props) {
               onConfirm={() => save({ ...routing, flows: routing.flows.filter((item) => item !== flow) })}
             />
           </div>
-          <Pools flow={flow} state={state} text={text} onChange={update} onConnect={onConnect} />
+          <Pools key={flow.id} flow={flow} state={state} text={text} onChange={update} onConnect={onConnect} />
         </>
       )}
       <Suggestion state={state} text={text} onUse={setPicked} />
