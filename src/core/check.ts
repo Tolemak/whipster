@@ -31,16 +31,18 @@ const NETWORK = /^(?:ssh|scp|sftp|rsync|curl|wget)$/u;
 const ASSIGNMENT = /^[a-z_]\w*=/iu;
 const GLOBAL_SETTING = /^npm_config_(?:global|location|prefix)=/iu;
 const GLOBAL_OPTION = /^(?:-g|--global(?:=(?!false$).*)?|--location(?:=global)?)$/iu;
+const JOINED_GLOBAL_OPTION = /^-(?=[A-Za-z]*g)[aBCcDdEFfgHhiLlmNnOPpqrSsvwy]{2,}$/u;
 const OUTWARD = [
   /(?:^|[:=])(?:publish|unpublish|deploy|release|push|upload|login)(?:$|:|[_-][^./]*$)/iu,
   /(?:^|:)(?:publish|unpublish|deploy|release|push|upload|login)[A-Z]/u,
   /^--push(?:$|=(?!false$))|,push=true|PublishProfile=/iu,
 ];
-const OUTWARD_PROGRAM = /(?:^|[_-])(?:publish|unpublish|deploy|release|push|upload|login)(?:$|[._-])/iu;
+const CAMEL_BORDER = /[a-z\d](?=[A-Z])|[A-Z](?=[A-Z][a-z])/gu;
+const OUTWARD_PROGRAM = /(?:^|[._-])(?:publish|unpublish|deploy|release|push|upload|login)(?:$|[._-])/iu;
 const NOT_OUTWARD = [
   /^(?:(?:-C|--prefix|--cwd|--dir|--directory|--project|--features|--tests|--skip-tags) |dotnet publish$)/u,
   /(?:^(?:-[cpt]|--?config(?:uration)?|--profile|--target) |=|\s-\S*:)release[\w-]*$/iu,
-  /\s(?:(?:test|lint|check|e2e):|build:release$|-Dtest=|(?:\S*\/)?(?:(?:__)?tests?(?:__)?\/|test[_-])|\S*(?:\.(?:test|spec)\.|_test\.py$))/u,
+  /\s(?:(?:test|lint|check|e2e):|build:release$|-Dtest=|(?:\S*\/)?(?:(?:__)?tests?(?:__)?\/|test[_-])|\S*(?:\.(?:test|spec)\.|_test\.py$)|(?:\S*\/)?[A-Z]\w*Test\.php$)/u,
 ];
 const STARTER =
   /^(?:run|exec|source|time|nice|timeout|[\d.]+[smh]?|(?:ba|z|da|k|fi)?sh|pwsh|powershell|python[\d.]*|py|node|bun|deno|tsx|perl|ruby|php|npx|bunx|uvx|dlx|pnx|pnpm|yarn)$/u;
@@ -94,7 +96,7 @@ const TAKES_GLOBAL = /^(?:npm|pnpm|yarn|bun|deno|dotnet|pip[\d.]*)$/u;
 const GLOBAL_TOOLS: readonly (readonly [RegExp, RegExp])[] = [
   [/^(?:apt|apt-get|brew|dnf|yum|apk|zypper|choco|winget|scoop|snap|port|gem|conda|mamba)$/u, /^(?:install|add|upgrade|update|remove)$/iu],
   [/^pacman$/u, /^-/u],
-  [PIP, /^(?:--user|--break-system-packages)$/u],
+  [PIP, /^--(?:user|system|break-system-packages)(?:=(?!false$).*)?$/u],
   [/^cargo$/u, /^install$/iu],
   [/^go$/u, /^install$/iu],
   [/^pipx$/u, /^(?:install\S*|inject|upgrade\S*|runpip|ensurepath)$/iu],
@@ -153,17 +155,27 @@ function withoutValues(program: string, args: readonly string[]): readonly strin
   return option === undefined ? args : args.filter((word, at) => !option.test(word) && !option.test(args[at - 1] ?? ""));
 }
 
+function namedPackage(options: readonly string[]): string | undefined {
+  return options
+    .flatMap((word, at) => {
+      const [option = "", value] = word.split("=", 2);
+      return PACKAGE_OPTION.test(option) ? [value ?? options[at + 1] ?? ""] : [];
+    })
+    .map(unknownPackage)
+    .find((name) => name !== undefined);
+}
+
+function commandOf(args: readonly string[]): string {
+  return args.find((word, at) => !isOption(word) && args[at - 1] !== "--package") ?? "";
+}
+
 function fromRunner(args: readonly string[]): string | undefined {
   const start = args.findIndex((word, at) => !isOption(word) && !PACKAGE_OPTION.test(args[at - 1] ?? ""));
   const options = start < 0 ? args : args.slice(0, start);
   if (options.some((word) => /^--no(?:-install)?$/u.test(word))) {
     return undefined;
   }
-  const named = options.flatMap((word, at) => {
-    const [option = "", value] = word.split("=", 2);
-    return PACKAGE_OPTION.test(option) ? [value ?? options[at + 1] ?? ""] : [];
-  });
-  return [...named, ...args.slice(options.length, options.length + 1)].map(unknownPackage).find((name) => name !== undefined);
+  return namedPackage(options) ?? args.slice(options.length, options.length + 1).find(isUnknown);
 }
 
 function fromUv(args: readonly string[]): string | undefined {
@@ -183,15 +195,16 @@ function fromPip(args: readonly string[]): string | undefined {
 
 function fromNode(args: readonly string[], program: string): string | undefined {
   const words = args.filter((word) => !isOption(word));
-  if (SCRIPT.test(words[0] ?? "")) {
+  if (SCRIPT.test(commandOf(args))) {
     return undefined;
   }
-  const runner = /^(?:npm|bun)$/u.test(program) ? args.findIndex((word) => /^(?:exec|x)$/iu.test(word)) : -1;
+  const runs = /^(?:npm|bun)$/u.test(program) ? /^(?:exec|x)$/iu : /^(?:dlx|pnx)$/u;
+  const runner = args.findIndex((word) => runs.test(word));
   const install = words.findIndex((word) => INSTALL.test(word));
   return (
     words.find((word) => /^(?:create|init|global)$/iu.test(word)) ??
     (install < 0 ? undefined : words.slice(install + 1).find(isUnknown)) ??
-    (runner < 0 ? undefined : fromRunner(args.slice(runner + 1)))
+    (runner < 0 ? undefined : (namedPackage(args.slice(0, runner)) ?? fromRunner(args.slice(runner + 1))))
   );
 }
 
@@ -210,8 +223,8 @@ function matching(rules: readonly (readonly [RegExp, RegExp])[], program: string
 
 function packageProblem(program: string, written: readonly string[]): Problem | null {
   const args = withoutValues(program, written);
-  const command = args.find((word) => !isOption(word)) ?? "";
-  const everywhere = TAKES_GLOBAL.test(program) && !SCRIPT.test(command) ? args.find((word) => GLOBAL_OPTION.test(word)) : undefined;
+  const isGlobal = (word: string) => GLOBAL_OPTION.test(word) || (NODE_PACKAGES.test(program) && JOINED_GLOBAL_OPTION.test(word));
+  const everywhere = TAKES_GLOBAL.test(program) && !SCRIPT.test(commandOf(args)) ? args.find(isGlobal) : undefined;
   if (everywhere !== undefined) {
     return ["global", everywhere];
   }
@@ -283,10 +296,15 @@ function wordProblem(word: string): Problem | null {
   return kind === undefined ? null : [kind, word];
 }
 
+function isOutwardProgram(word: string): boolean {
+  const name = word.replace(/^.*\//u, "");
+  return OUTWARD_PROGRAM.test(name) || OUTWARD_PROGRAM.test(name.replace(CAMEL_BORDER, "$&-"));
+}
+
 function outwardProblem(words: readonly string[], starts: readonly boolean[]): Problem | null {
   const found = words.find((word, at) => {
     const step = word.replace(/^:.*:/u, "");
-    const isOutward = OUTWARD.some((pattern) => pattern.test(step)) || (starts[at] === true && OUTWARD_PROGRAM.test(programOf(word)));
+    const isOutward = OUTWARD.some((pattern) => pattern.test(step)) || (starts[at] === true && isOutwardProgram(word));
     return isOutward && !NOT_OUTWARD.some((pattern) => pattern.test(`${words[at - 1] ?? ""} ${word}`));
   });
   return found === undefined ? null : ["outward", found];
