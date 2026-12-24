@@ -2,7 +2,13 @@
 
 ## Unreleased
 
-- A check that could not run is no longer shown as a failed check. The report says why: a command that was not found, a setup step that failed or Java that is missing. When the reason is not clear, the check stays failed and the report ends with its last output.
+- A check that could not run is no longer shown as a failed check. The report says why: a command that was not found, a setup step that failed or Java that is missing. When the reason is not clear, the check stays failed.
+- A failed check and one that could not run show the step, the exit code, signal or time limit and the end of the output in the report, the task and the Router tab, with secrets hidden. A command of your own can report the same with `failedCheck`.
+- On Windows a check that calls `bash` is not started when there is none or only the one of the Windows Subsystem for Linux, and the report says so.
+- A refusal says why: you refused, time ran out, nobody could be asked or the request was withdrawn.
+- A session that moved with `cd` into a worktree of a repository elsewhere can still name the folder it was opened in.
+- `yarn --cwd <folder> test` and the like are no longer taken for an install step, a missing Java or bash counts against a change that may have caused it, and a renamed file is judged by both its names.
+- The results record who accepted a change without a passing check.
 - A change whose check failed or could not run can be accepted with a reason, by the lead with `override` in `decide_change` or by you in the Router tab. Whipster records the reason. Without one the change is still refused, and an agent that Whipster started cannot do it.
 - An agent that ends without a final report and without a passing check gets "no final report" instead of "failed check".
 - On Windows a check uses Git Bash when `bash` would start the Windows Subsystem for Linux.
