@@ -314,7 +314,7 @@
     },
     "commands": {
       "type": "object",
-      "description": "Your own background commands. Words {folder}, {run}, {brief}, {check}, {output}, {model} and {effort} are filled in. An empty {model} or {effort} is left out with the flag before it. Print one JSON object with optional tokens (number), stopReason (null, max-turns, permission, limit or timeout), tests (pass, fail, not run or none), limit (nonempty text when out of quota), worktree (absolute path), removed (true if deleted) and report paths. Exit with a nonzero code on failure.",
+      "description": "Your own background commands. Words {folder}, {run}, {brief}, {check}, {output}, {model} and {effort} are filled in. An empty {model} or {effort} is left out with the flag before it. Print one JSON object with optional tokens (number), stopReason (null, max-turns, permission, limit or timeout), tests (pass, fail, not run when the check could not start, or none), limit (nonempty text when out of quota), worktree (absolute path), removed (true if deleted) and report paths. Exit with a nonzero code on failure.",
       "properties": {
         "claude": {
           "type": "object",

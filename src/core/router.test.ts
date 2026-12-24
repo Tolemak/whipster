@@ -18,7 +18,7 @@ const pool = (extra: object = {}) => ({ id: "t", name: "tests", providers: ["cod
 const using = (extra: object = {}, rest: object = {}) =>
   parseRouting({ flows: [{ id: "f", name: "Team", main: "claude-desktop", pools: [pool(extra)] }], active: "f", ...rest });
 const left = (remaining: number): Reading => typedReading(remaining, Date.now());
-const confirm = vi.fn<(session: Session, request: Request) => Promise<Answer | "nobody">>();
+const confirm = vi.fn<(session: Session, request: Request) => Promise<Answer | "nobody" | "withdrawn">>();
 const ended = (report: string, failure: JobResult["failure"] = null): JobResult => ({ failure, stopReason: null, report, tokens: null, place: "" });
 const stop = vi.fn<() => void>();
 const launch = vi.fn<RouterOptions["launch"]>();
@@ -538,6 +538,15 @@ describe("Router", () => {
       error: true, text: "Whipster was closed before the user answered, so the task was not sent. This is not a refusal. Send it again when Whipster runs.",
     });
     expect(router.snapshot()).toEqual([]);
+    expect(router.past().answers).toEqual([]);
+  });
+
+  it("says that a withdrawn request is neither a refusal nor a timeout, and records no answer of the user", async () => {
+    routing = using({ ask: true });
+    confirm.mockResolvedValueOnce("withdrawn");
+    const reply = await send(lead);
+    expect(reply).toEqual({ error: true, text: expect.stringContaining("was withdrawn before the user answered") });
+    expect(reply.text).not.toContain("did not");
     expect(router.past().answers).toEqual([]);
   });
 

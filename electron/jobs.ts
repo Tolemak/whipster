@@ -7,8 +7,9 @@ import { setTimeout as schedule } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
 import { amount, oneOf, STOP_REASONS, type Failure, type StopReason } from "../src/core/history.ts";
 import { asArray, asObject, asString, isObject, type JsonObject } from "../src/core/json.ts";
-import { shorten } from "../src/core/ledger.ts";
+import { endOf, parseCheckFailure, shorten } from "../src/core/ledger.ts";
 import { canonical, isInside } from "../src/core/policy.ts";
+import { redact } from "../src/core/redact.ts";
 import {
   briefOf,
   defaultCommand,
@@ -21,10 +22,11 @@ import {
   type JobResult,
   type Runners,
 } from "../src/core/runners.ts";
+import { cannotRun, failureDetails, missingBash, OUTPUT_LIMIT, planCheck, withGitBash, withoutMarks, type Ended } from "./check.ts";
 
-const OUTPUT_LIMIT = 200_000;
 const PATCH_LIMIT = 60_000;
 const TAIL = 3000;
+const NOT_STARTED = { ok: false, code: null, signal: null, problem: "", stdout: "", stderr: "", errors: "" } as const;
 const LISTED = 40;
 const ROUNDS = 2;
 const CHECKS_AT_ONCE = 2;
@@ -45,10 +47,10 @@ export interface JobOptions {
   readonly timeoutMs: number;
 }
 
-interface Outcome {
+interface Outcome extends Ended {
   readonly ok: boolean;
-  readonly stdout: string;
-  readonly stderr: string;
+  readonly signal: string | null;
+  readonly errors: string;
 }
 
 interface FiledResult extends JobResult {
@@ -92,7 +94,7 @@ export function killTree(child: ChildProcess): void {
 function environment(temp?: string): NodeJS.ProcessEnv {
   const kept = Object.entries(process.env).filter(([name]) => !DROPPED.test(name));
   const own = temp === undefined ? {} : { TEMP: temp, TMP: temp, TMPDIR: temp };
-  return { ...Object.fromEntries(kept), ...own, WHIPSTER_RUN: "1" };
+  return withGitBash({ ...Object.fromEntries(kept), ...own, WHIPSTER_RUN: "1" }, process.platform);
 }
 
 function grantOf({ token }: Job): NodeJS.ProcessEnv {
@@ -109,7 +111,7 @@ function execute(
   onOutput?: (part: string) => void,
 ): Promise<Outcome> {
   if (signal.aborted) {
-    return Promise.resolve({ ok: false, stdout: "", stderr: "" });
+    return Promise.resolve(NOT_STARTED);
   }
   return new Promise((resolve) => {
     const options = { cwd, env: { ...environment(temp), ...extra }, windowsHide: true, detached: !IS_WINDOWS };
@@ -120,9 +122,9 @@ function execute(
     let stdout = "";
     let stderr = "";
     const stop = () => killTree(child);
-    const end = (ok: boolean, problem = "") => {
+    const end = (code: number | null, ending: string | null, problem = "") => {
       signal.removeEventListener("abort", stop);
-      resolve({ ok, stdout, stderr: problem || stderr });
+      resolve({ ok: code === 0, code, signal: ending, problem, stdout, stderr: problem || stderr.slice(-TAIL), errors: stderr });
     };
     signal.addEventListener("abort", stop, { once: true });
     child.stdout.setEncoding("utf8").on("data", (part: string) => {
@@ -130,10 +132,10 @@ function execute(
       stdout = (stdout + part).slice(-OUTPUT_LIMIT);
     });
     child.stderr.setEncoding("utf8").on("data", (part: string) => {
-      stderr = (stderr + part).slice(-TAIL);
+      stderr = (stderr + part).slice(-OUTPUT_LIMIT);
     });
-    child.on("error", (error) => end(false, error.message));
-    child.on("close", (code) => end(code === 0));
+    child.on("error", (error) => end(null, null, error.message));
+    child.on("close", (code, ending) => end(code, ending));
     child.stdin.on("error", () => {});
     child.stdin.end(input);
   });
@@ -159,6 +161,10 @@ async function inTurn(signal: AbortSignal, check: () => Promise<Outcome>): Promi
     checks.running -= 1;
     checks.waiting.values().next().value?.();
   }
+}
+
+function notStarted(step: string) {
+  return { step: redact(step, process.env), code: null, signal: null, timedOut: false, output: "" };
 }
 
 function reportOf({ stdout, stderr }: Outcome): string {
@@ -270,6 +276,7 @@ async function builtIn(run: Run, cwd: string, text: string, session = ""): Promi
   });
   let { ok } = outcome;
   let report = reportOf(outcome);
+  let answer = outcome.stdout.trim();
   let tokens: number | null;
   let id = "";
   let stopReason: StopReason | null = null;
@@ -278,7 +285,7 @@ async function builtIn(run: Run, cwd: string, text: string, session = ""): Promi
     ok &&= !stream.failed;
     id = stream.session;
     tokens = stream.tokens;
-    const answer = stream.text.trim();
+    answer = stream.text.trim();
     report = answer || stream.plain.trim() || stream.problem || outcome.stderr.trim();
     if (stream.turns) {
       stopReason = "max-turns";
@@ -289,7 +296,8 @@ async function builtIn(run: Run, cwd: string, text: string, session = ""): Promi
     const result = claudeResult(parts);
     id = asString(result.session_id);
     tokens = usageOf(result.usage);
-    report = asString(result.result).trim() || outcome.stderr.trim() || (Object.keys(result).length === 0 ? outcome.stdout.trim() : "");
+    answer = asString(result.result).trim();
+    report = answer || outcome.stderr.trim() || (Object.keys(result).length === 0 ? outcome.stdout.trim() : "");
     ok &&= result.is_error !== true && typeof result.result === "string";
     if (result.subtype === "error_max_turns" || result.stop_reason === "max_turns") {
       stopReason = "max-turns";
@@ -313,7 +321,9 @@ async function builtIn(run: Run, cwd: string, text: string, session = ""): Promi
     const resumed = await builtIn(run, cwd, prompt, id);
     return { ...resumed, tokens: sum(tokens, resumed.tokens) };
   }
-  return { failure: failureOf(ok && !signal.aborted, stopReason), stopReason, report, tokens, place: "" };
+  const failure = failureOf(ok && !signal.aborted, stopReason);
+  const isSilent = failure === null && answer === "" && job.check !== "";
+  return { failure, stopReason: isSilent ? "no-report" : stopReason, report, tokens, place: "" };
 }
 
 function textIn(path: string): string {
@@ -340,8 +350,13 @@ function ownResult(outcome: Outcome, fields: readonly string[], check: string): 
   const failedCheck = stopReason === null && (outcome.ok ? unverified : summary.tests === "fail");
   const written = textIn(path);
   const isSilent = failedCheck && summary.tests !== "fail" && written === "";
-  const failure = failedCheck ? "check" : failureOf(outcome.ok, stopReason);
+  const unchecked = summary.tests === "not run" ? "check-not-run" : "check";
+  const failure = failedCheck ? unchecked : failureOf(outcome.ok, stopReason);
+  const hide = (value: string) => redact(value, process.env);
+  const byCommand = { step: "", code: outcome.code, signal: outcome.signal, timedOut: false, output: endOf(hide(outcome.errors)), byCommand: true };
+  const isUnproven = failedCheck || (check !== "" && summary.tests === "fail");
   return {
+    ...(isUnproven ? { checkFailure: parseCheckFailure(summary.failedCheck, hide) ?? byCommand } : {}),
     failure: isSilent ? "no-report" : failure,
     stopReason: isSilent ? "no-report" : stopReason,
     report: written || reportOf(outcome),
@@ -622,33 +637,59 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
   const cwd = join(copy, inside);
   let tokens: number | null = null;
 
-  const attempt = async (round: number, text: string): Promise<Pick<JobResult, "failure" | "stopReason" | "report">> => {
+  const changes = async () => {
+    const shared = await sharedIn(copy);
+    const tracked = withoutShared(shared, await git(copy, ["diff", "--name-status", base]));
+    const added = withoutShared(shared, await git(copy, ["ls-files", "--others", "--exclude-standard"]));
+    return { tracked, added };
+  };
+  const changedNames = async () => {
+    const { tracked, added } = await changes();
+    const paths = (line: string) => (line.includes("\t") ? line.split("\t").slice(1) : [line]);
+    return `${tracked}\n${added}`.split("\n").flatMap(paths).filter((path) => path !== "");
+  };
+
+  const attempt = async (round: number, text: string): Promise<Pick<JobResult, "failure" | "stopReason" | "report" | "checkFailure">> => {
     const result = await builtIn(run, cwd, text);
     tokens = sum(tokens, result.tokens);
     if (result.failure !== null) {
       return result;
     }
-    const check = await inTurn(signal, () => execute(job.check, cwd, "", signal, temp));
-    const tail = `${check.stdout}\n${check.stderr}`.trim().slice(-TAIL);
-    if (!check.ok && !signal.aborted && round < ROUNDS) {
+    const plan = planCheck(job.check, `whipster-${randomBytes(8).toString("hex")}`);
+    const missing = missingBash(plan, environment(temp), process.platform);
+    const command = missing === null ? plan.command : missing.before;
+    const done = command === "" ? NOT_STARTED : await inTurn(signal, () => execute(command, cwd, "", signal, temp));
+    const reached = missing !== null && (command === "" || done.ok) ? missing : null;
+    const check = reached === null ? done : NOT_STARTED;
+    const tail = redact(withoutMarks(plan, `${check.stdout}\n${check.stderr}`), process.env).trim().slice(-TAIL) || "(no output)";
+    const found = check.ok || signal.aborted ? null : (reached?.reason ?? cannotRun(plan, check, await changedNames(), process.platform));
+    const reason = found === null ? null : redact(found, process.env);
+    if (!check.ok && reason === null && !signal.aborted && round < ROUNDS) {
       return attempt(round + 1, retryOf(job, tail));
     }
-    const verdict = check.ok ? "passed" : `failed:\n${tail}`;
-    return { failure: check.ok ? null : "check", stopReason: null, report: `${result.report}\n\nCheck "${job.check}", attempt ${round}: ${verdict}` };
+    const unchecked = reason === null ? "check" : "check-not-run";
+    const failure = result.stopReason === "no-report" ? "no-report" : unchecked;
+    const problem = reason === null ? "failed." : `could not run. ${reason}`;
+    const timedOut = signal.aborted && (signal.reason as Error | undefined)?.name === "TimeoutError";
+    const exit = { ...check, stderr: check.errors, timedOut };
+    return {
+      failure: check.ok ? null : failure,
+      stopReason: !check.ok && failure === "no-report" ? failure : null,
+      report: `${result.report}\n\nCheck "${redact(job.check, process.env)}", attempt ${round}: ${check.ok ? "passed" : problem}`,
+      ...(check.ok ? {} : { checkFailure: reached === null ? failureDetails(plan, exit, process.env) : notStarted(reached.step) }),
+    };
   };
 
-  const { failure, stopReason, report } = await attempt(1, briefOf(job, isAgain));
+  const { failure, stopReason, report, checkFailure } = await attempt(1, briefOf(job, isAgain));
   const head = await headOf(copy);
-  const shared = await sharedIn(copy);
-  const tracked = withoutShared(shared, await git(copy, ["diff", "--name-status", base]));
-  const added = withoutShared(shared, await git(copy, ["ls-files", "--others", "--exclude-standard"]));
+  const { tracked, added } = await changes();
   if (head === base && tracked === "" && added === "") {
     const isGone = !(isAgain && failure !== null) && (await removeCopy(options.folder, root, copy));
-    return { failure, stopReason, tokens, report: `${report}\n\nNo files were changed.`, place: isGone ? "" : copy };
+    return { failure, stopReason, checkFailure, tokens, report: `${report}\n\nNo files were changed.`, place: isGone ? "" : copy };
   }
   const commits = head === base ? [] : [`The agent committed its work in the worktree, up to ${head.slice(0, 12)}.`];
   const files = listed(`${tracked}\n${added.replace(/^(?=.)/gmu, "A\t")}`);
-  return { failure, stopReason, tokens, report: [report, "", ...commits, "Changed files:", files].join("\n"), place: copy };
+  return { failure, stopReason, checkFailure, tokens, report: [report, "", ...commits, "Changed files:", files].join("\n"), place: copy };
 }
 
 async function judge({ job, options, name, brief, temp, signal }: Run): Promise<JobResult> {
@@ -754,10 +795,14 @@ export function startJob(
     },
   };
   const complete = ({ file = "", ...result }: FiledResult) => {
-    const text = late.aborted ? `It ran out of time.\n\n${result.report}` : result.report;
+    const shown = redact(result.report, process.env);
+    const text = late.aborted ? `It ran out of time.\n\n${shown}` : shown;
     const full = job.judges ? text : withFile(text, file);
-    const report = job.token === undefined ? full : full.replaceAll(job.token, "***");
-    finish(late.aborted ? { ...result, failure: "timeout", stopReason: "timeout", report } : { ...result, report });
+    const hide = (value: string) => (job.token === undefined ? value : value.replaceAll(job.token, "***"));
+    const report = hide(full);
+    const failed = result.checkFailure;
+    const safe = { ...result, report, ...(failed === undefined ? {} : { checkFailure: { ...failed, step: hide(failed.step), output: hide(failed.output) } }) };
+    finish(late.aborted ? { ...safe, failure: "timeout", stopReason: "timeout" } : safe);
   };
   perform(run).then(
     complete,

@@ -22,11 +22,16 @@ const NOT_A_QUESTION = /\s\?\?=?(?=\s+\S)|(?<=\w)\?\?=?(?=[\w"'([{])|\?\.?[\w=&%
 const LIST_ITEM = /^(?:[-*+•]\s+|\d{1,3}[.)]\s+)/u;
 const BLOCKQUOTE = /^>\s?/u;
 const QUOTED = /^(?:["“„«「『]|').+(?:["”»」』]|')$/u;
-const NOBODY_TO_ASK = "Whipster runs without a window, so nobody can approve this here. Only calls its rules allow run.";
+const NOBODY_TO_ASK = "Whipster runs without a window, so nobody can approve this here. The user has not refused it. Only calls its rules allow run.";
 
 interface Pending {
   readonly approval: Approval;
   readonly resolve: (reply: Reply) => void;
+}
+
+interface Opening {
+  readonly folder: string;
+  readonly isSettled: boolean;
 }
 
 export interface SupervisorOptions {
@@ -127,6 +132,7 @@ function whipReason(session: Session): string {
 
 export class Supervisor {
   private readonly sessions = new Map<string, Session>();
+  private readonly openings = new Map<string, Opening>();
   private readonly pending = new Map<string, Pending>();
   private readonly options: SupervisorOptions;
   private sequence = 0;
@@ -196,7 +202,17 @@ export class Supervisor {
     }
   }
 
+  openingOf(id: string, reported: string, isVerified: (first: string, reported: string) => boolean): string {
+    const opening = this.openings.get(id);
+    if (opening === undefined || opening.isSettled || !isVerified(opening.folder, reported)) {
+      return opening?.folder ?? "";
+    }
+    this.openings.set(id, { folder: reported, isSettled: true });
+    return reported;
+  }
+
   forget(id: string): void {
+    this.openings.delete(id);
     if (this.sessions.delete(id)) {
       this.options.onChange();
     }
@@ -215,7 +231,7 @@ export class Supervisor {
     }
   }
 
-  async confirm(session: Session, question: Omit<Question, "handover">, waitMs: number, signal?: AbortSignal): Promise<Answer | "nobody"> {
+  async confirm(session: Session, question: Omit<Question, "handover">, waitMs: number, signal?: AbortSignal): Promise<Answer | "nobody" | "withdrawn"> {
     if (this.options.headless === true) {
       return "nobody";
     }
@@ -224,7 +240,10 @@ export class Supervisor {
     if (current !== undefined) {
       this.save({ ...current, state: "working" });
     }
-    return reply.type === "allow" || reply.type === "deny" ? reply.type : "expired";
+    if (reply.type === "allow" || reply.type === "deny") {
+      return reply.type;
+    }
+    return signal?.aborted === true ? "withdrawn" : "expired";
   }
 
   whip(id: string): boolean {
@@ -267,6 +286,9 @@ export class Supervisor {
 
   private touch(key: string, event: AgentEvent): Session {
     const known = this.sessions.get(key);
+    if (event.cwd !== "" && !this.openings.has(key)) {
+      this.openings.set(key, { folder: event.cwd, isSettled: false });
+    }
     const base: Session = known ?? {
       id: key,
       source: event.source,
@@ -298,6 +320,7 @@ export class Supervisor {
     for (const session of this.sessions.values()) {
       if (session.lastSeen < limit) {
         this.sessions.delete(session.id);
+        this.openings.delete(session.id);
       }
     }
   }

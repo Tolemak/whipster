@@ -98,6 +98,11 @@ const TOOLS = [
         description: "accept brings the change into the project folder without a commit, redo sends it back to the agent, reject puts it aside.",
       },
       notes: { type: "string", maxLength: 2000, description: "Required with redo: what is wrong and what done looks like." },
+      override: {
+        type: "string",
+        maxLength: 2000,
+        description: "Only with accept, when the report says that the check failed or could not run: why you take the change without a passing check. Read the change and check it another way first. Whipster records the reason and shows it to the user. Without it such a change is refused.",
+      },
     },
     ["id", "verdict"],
   ),

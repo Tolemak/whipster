@@ -74,7 +74,7 @@ describe("approvals", () => {
     supervisor = new Supervisor({ settings: () => settings, onChange: vi.fn<() => void>(), onCount, now: () => now, waitMs: 60_000, headless: true });
     expect(await ask("npm test")).toEqual({ type: "allow" });
     const reply = await ask("npm install x");
-    expect(reply).toMatchObject({ type: "deny", message: expect.stringContaining("without a window") });
+    expect(reply).toMatchObject({ type: "deny", message: expect.stringMatching(/without a window.+The user has not refused it/u) });
     expect(supervisor.snapshot().approvals).toEqual([]);
     expect(session()?.state).toBe("working");
     expect(onCount).toHaveBeenCalledWith("denied", 1);
@@ -88,6 +88,16 @@ describe("approvals", () => {
     expect(supervisor.snapshot().approvals).toEqual([]);
     expect(session()?.state).toBe("working");
     expect(onCount).not.toHaveBeenCalled();
+  });
+
+  it("tells a question that ran out of time from one that was withdrawn", async () => {
+    await fire("UserPromptSubmit");
+    const question = { toolName: "send_task", detail: "x", remembers: false };
+    expect(await supervisor.confirm(session()!, question, 1)).toBe("expired");
+    const gone = new AbortController();
+    const answer = supervisor.confirm(session()!, question, 60_000, gone.signal);
+    gone.abort();
+    expect(await answer).toBe("withdrawn");
   });
 
   it("asks for a background agent without listing it as a session", async () => {

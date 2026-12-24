@@ -256,6 +256,7 @@
 
 .tasks .decide small {
   flex-basis: 100%;
+  white-space: normal;
 }
 
 .tasks .decide input {

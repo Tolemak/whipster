@@ -77,6 +77,7 @@ The router is off until you turn on a flow. Then an agent can pass a task with a
 - **A check runs project code with your rights**, in a shell and without a sandbox. That includes code the background agent has just written. A separate Git worktree keeps changes apart. It does not limit what a program can read, write or send.
 - Agents and checks get the environment variables of Whipster, except a few that belong to Claude Code and Codex. Do not start Whipster from a shell with secrets in its environment.
 - When the lead or another agent decides about changes, which is the default, plain commands of known build and test tools start without a question. `npm ci && npm test` is one of them, and it runs install scripts too. A pool can still ask about each task.
+- The lead can accept a change whose check failed or could not run, but only with a reason, which Whipster records. An agent that Whipster started cannot. To keep this decision yourself, choose **me** under **Decides about changes** in the pool.
 - When you decide about changes, you approve each check command once per folder.
 - With `output`, the agent works in the real project folder with a shell and the network. You approve this once per folder. Whipster reports changed project files afterwards. It does not prevent the change.
 - Folders passed with `share` are linked, not copied. What an agent writes there changes the real data.

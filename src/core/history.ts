@@ -1,7 +1,7 @@
 import { asArray, asObject, asString } from "./json.ts";
 import { SOURCES, type Source } from "./types.ts";
 
-export const FAILURES = ["agent", "check", "no-report", "limit", "timeout", "setup", "user", "closed", "restart", "nobody"] as const;
+export const FAILURES = ["agent", "check", "check-not-run", "no-report", "limit", "timeout", "setup", "user", "closed", "restart", "nobody"] as const;
 export type Failure = (typeof FAILURES)[number];
 
 export const STOP_REASONS = ["max-turns", "permission", "limit", "timeout", "no-report"] as const;
@@ -28,6 +28,8 @@ export interface RunRecord extends Worked {
 
 export interface DecisionRecord extends Worked {
   readonly verdict: Verdict;
+  readonly override?: string;
+  readonly acceptedBy?: string;
 }
 
 export interface AnswerRecord {
@@ -93,8 +95,11 @@ function parseRun(value: unknown): readonly RunRecord[] {
 }
 
 function parseDecision(value: unknown): readonly DecisionRecord[] {
-  const [worked, verdict] = [parseWorked(value), oneOf(VERDICTS, asObject(value).verdict)];
-  return worked === null || verdict === null ? [] : [{ ...worked, verdict }];
+  const raw = asObject(value);
+  const [worked, verdict, override, acceptedBy] = [parseWorked(value), oneOf(VERDICTS, raw.verdict), asString(raw.override), asString(raw.acceptedBy)];
+  return worked === null || verdict === null
+    ? []
+    : [{ ...worked, verdict, ...(override === "" ? {} : { override }), ...(acceptedBy === "" ? {} : { acceptedBy }) }];
 }
 
 function parseAnswer(value: unknown): readonly AnswerRecord[] {

@@ -17,6 +17,17 @@ export function belongsToFolder(cwd: string, folder: string): boolean {
   }
 }
 
+export function isOpening(first: string, reported: string): boolean {
+  if (belongsToFolder(first, reported)) {
+    return true;
+  }
+  try {
+    return isInside(reported, first) && isInside(realpathSync(reported), realpathSync(first));
+  } catch {
+    return false;
+  }
+}
+
 export function repoOfWorktree(folder: string): string | null {
   try {
     const root = rootOf(realpathSync(folder));
