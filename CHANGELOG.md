@@ -3,7 +3,7 @@
 ## Unreleased
 
 - New layout of the panel. **Dashboard** shows what waits for you, approvals and changes together, then sessions at work with the agents they called, queued tasks, closed sections for the rest and the numbers of today. **Router** holds only its setup, **Usage and results** also the results, and **Settings** also the connections.
-- The catgirl in the panel walks only along the bottom bar and no longer covers text or buttons.
+- The catgirl in the panel walks only along the bottom bar and no longer covers text or buttons. She is bigger there and drives your working agents, shown as small figures with their project names.
 - The panel asks before it deletes a setup or a pool, shows the full text of a task, offers a retry when usage cannot be read and no longer scrolls sideways when it is narrow. Theme and language are only in the bottom bar.
 - Sessions that ended without a word no longer look alive: after 2 hours without a sign of life they move to **Inactive sessions**, and their tasks no longer stay open for good. The lists of sessions and of tasks show 10 entries with **Show more**.
 - A check that could not run is no longer shown as a failed check. The report says why: a command that was not found, a setup step that failed or Java that is missing. When the reason is not clear, the check stays failed.

@@ -8,6 +8,8 @@ export interface Goal {
   readonly strike: boolean;
   readonly real: boolean;
   readonly session: string | null;
+  readonly face?: 1 | -1;
+  readonly pace?: boolean;
 }
 
 export interface Point {
@@ -40,7 +42,7 @@ const REST_S = 0.9;
 const IDLE_REST_S = 3;
 const IDLE_REST_SPREAD_S = 4;
 const PREY_CHANCE = 0.35;
-const REACH = 92;
+export const REACH = 92;
 
 export const HEAD_HEIGHT = 124;
 
@@ -55,6 +57,7 @@ export class Roamer {
   squash = 0;
   strikeTime: number | null = null;
   moving = false;
+  aim = 12;
   readonly rope: RopePoint[];
   private vx = 0;
   private vy = 0;
@@ -81,6 +84,12 @@ export class Roamer {
   send(goal: Goal): void {
     this.goal = goal;
     this.strikeTime = null;
+  }
+
+  follow(goal: Goal): void {
+    if (this.strikeTime === null && this.mode === "ground") {
+      this.goal = goal;
+    }
   }
 
   wander(busy: readonly string[]): void {
@@ -146,12 +155,22 @@ export class Roamer {
       return;
     }
     if (goal.strike) {
-      this.facing = this.x < width / 2 ? 1 : -1;
+      this.facing = goal.face ?? (this.x < width / 2 ? 1 : -1);
       this.strikeTime = 0;
+      return;
+    }
+    if (goal.pace === true) {
+      this.keepPace(dt, goal);
       return;
     }
     this.goal = null;
     this.rest = this.restAfter(goal);
+  }
+
+  private keepPace(dt: number, { face }: Goal): void {
+    this.facing = face ?? this.facing;
+    this.stride += dt * 7;
+    this.moving = true;
   }
 
   private strike(dt: number, events: RoamerEvent[]): void {
@@ -196,7 +215,7 @@ export class Roamer {
   }
 
   private impact(): Point {
-    return { x: this.x + this.facing * REACH, y: this.y + 12 };
+    return { x: this.x + this.facing * REACH, y: this.y + this.aim };
   }
 
   private swingRope(dt: number): void {

@@ -1,6 +1,6 @@
 .overseer {
   position: fixed;
-  inset: auto 0 calc(31px + env(safe-area-inset-bottom, 0px));
+  inset: auto 0 calc(30px + env(safe-area-inset-bottom, 0px));
   z-index: 5;
   width: 100%;
   height: var(--lane);

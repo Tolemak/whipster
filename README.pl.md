@@ -29,6 +29,7 @@ Instalatory są w [najnowszym wydaniu](https://github.com/Tolemak/whipster/relea
 - Zbiera w jednym panelu sesje z Claude Code, Codexa, Groka i OpenCode.
 - Zatwierdza polecenia z listy, np. `npm test` i `git status`. Reszta czeka w panelu na kliknięcie, a gdy panel jest schowany, pojawia się powiadomienie systemowe.
 - Strzela z bicza, gdy agent kończy turę, a w planie zostały otwarte kroki, i odsyła go do pracy. Ciosy z patrolu są tylko na pokaz.
+- Na dolnym pasku panelu pogania agentów: każda pracująca sesja i wywołany agent idzie tam z nazwą projektu, cichy wolniej, a czekający na Ciebie stoi ze znakiem zapytania.
 - Wypuszcza kotodziewczynkę na pulpit, jeśli włączysz to w **Ustawieniach**. Pokazuje, ile zgód czeka. Kliknij ją, żeby otworzyć panel, albo złap i rzuć (nie na Linuksie).
 - Liczy każdą zmianę (zgody, strzały, zadania skończone po strzale) i oznacza agenta, który milczy od dziesięciu minut.
 - Wysuwa na wierzch okno sesji (Windows; macOS niesprawdzony, Linux nieobsługiwany).

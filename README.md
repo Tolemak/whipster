@@ -29,6 +29,7 @@ Installers are on the [latest release](https://github.com/Tolemak/whipster/relea
 - Collects sessions from Claude Code, Codex, Grok and OpenCode in one panel.
 - Approves listed commands such as `npm test` and `git status`. Everything else waits in the panel for your click, with a system notification when the panel is hidden.
 - Cracks the whip when an agent ends its turn with planned steps still open, and sends it back to work. Patrol cracks are only for show.
+- In the bottom bar of the panel she drives your agents: each working session and called agent walks there with its project name, a quiet one more slowly, and one waiting for you stands with a question mark.
 - Lets the catgirl walk on your desktop if you turn it on in **Settings**. She shows how many approvals wait. Click her to open the panel, or throw her (not on Linux).
 - Counts each shift (approvals, cracks, tasks finished after a crack) and flags an agent silent for ten minutes.
 - Brings the window of a session to the front (Windows; macOS untested, Linux not supported).

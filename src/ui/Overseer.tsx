@@ -4,11 +4,17 @@ import type { Messages } from "../i18n.ts";
 import { playCrack } from "./crack-sound.ts";
 import { draw, drawBubble } from "./draw.ts";
 import { Effects } from "./effects.ts";
-import { HEAD_HEIGHT, Roamer, type Ground, type Point } from "./roamer.ts";
+import { HEAD_HEIGHT, Roamer, type Ground, type Point, type RoamerEvent } from "./roamer.ts";
+import { castOf, shoutSpot, Troupe } from "./troupe.ts";
 import "./Overseer.css";
 
-const IN_PANEL = { scale: 0.5, foot: 14 } as const;
-const ON_DESKTOP = { scale: 1, foot: 3 } as const;
+const IN_PANEL = { units: 144, foot: 14 } as const;
+const ON_DESKTOP = { units: null, foot: 3 } as const;
+const SMALLEST = 0.5;
+const AIM_AT_FIGURE = -20;
+const SHOUT_HEIGHT = 92;
+const SHOUT_RISE = 14;
+const SHOUT_SIZE = { real: 28, patrol: 18 } as const;
 const CLICK_SLOP_PX = 5;
 const GRAB_HALF_WIDTH = 30;
 
@@ -32,11 +38,13 @@ interface Props {
 interface Stage extends Ground {
   readonly left: number;
   readonly top: number;
+  readonly scale: number;
 }
 
-function measure(canvas: HTMLCanvasElement, { scale, foot }: typeof IN_PANEL | typeof ON_DESKTOP): Stage {
+function measure(canvas: HTMLCanvasElement, { units, foot }: typeof IN_PANEL | typeof ON_DESKTOP): Stage {
   const { left, top, width, height } = canvas.getBoundingClientRect();
-  return { left, top, width: width / scale, floor: height / scale - foot };
+  const scale = units === null ? 1 : height / units || SMALLEST;
+  return { left, top, scale, width: width / scale, floor: height / scale - foot };
 }
 
 function fitCanvas(canvas: HTMLCanvasElement, wide: number, high: number): void {
@@ -51,10 +59,22 @@ function isOver(roamer: Roamer, { x, y }: Point): boolean {
   return Math.abs(x - roamer.x) <= GRAB_HALF_WIDTH && y <= roamer.y && y >= roamer.y - HEAD_HEIGHT;
 }
 
+const busyOf = ({ sessions }: AppState): readonly string[] =>
+  sessions.filter((session) => session.state === "working" && session.inactive !== true).map(({ id }) => id);
+
+function lash(session: string, troupe: Troupe | null, roamer: Roamer | null): void {
+  if (troupe === null) {
+    roamer?.send({ ratio: 0.4, strike: true, real: true, session });
+  } else {
+    troupe.whip(session);
+  }
+}
+
 export function Overseer({ state, text, onHit, desktop }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const latest = useRef({ state, text, onHit });
   const roamerRef = useRef<Roamer | null>(null);
+  const troupeRef = useRef<Troupe | null>(null);
   const seenCracks = useRef(state.cracks);
 
   useEffect(() => {
@@ -67,7 +87,9 @@ export function Overseer({ state, text, onHit, desktop }: Props) {
       return;
     }
     const place = desktop === undefined ? IN_PANEL : ON_DESKTOP;
-    const { scale, foot } = place;
+    const { foot } = place;
+    const troupe = desktop === undefined ? new Troupe() : null;
+    let cast: readonly unknown[] = [];
     const roamer = new Roamer();
     const effects = new Effects();
     const context = canvas.getContext("2d");
@@ -78,6 +100,8 @@ export function Overseer({ state, text, onHit, desktop }: Props) {
     let pointer: Point = { x: -1, y: -1 };
     let grabbedAt = pointer;
     roamerRef.current = roamer;
+    troupeRef.current = troupe;
+    roamer.aim = troupe === null ? roamer.aim : AIM_AT_FIGURE;
 
     const watchMouse = () => {
       const wanted = roamer.mode === "held" || isOver(roamer, pointer);
@@ -87,27 +111,54 @@ export function Overseer({ state, text, onHit, desktop }: Props) {
       }
     };
 
-    const move = (dt: number, stage: Stage) => {
-      const { state: current, text: words, onHit: report } = latest.current;
-      if (current.settings.walking && !calm.matches) {
-        roamer.wander(current.sessions.filter((session) => session.state === "working" && session.inactive !== true).map(({ id }) => id));
+    const gather = ({ sessions, tasks }: AppState) => {
+      if (cast[0] !== sessions || cast[1] !== tasks) {
+        cast = [sessions, tasks];
+        troupe?.update(castOf(sessions, tasks));
       }
-      for (const event of roamer.step(dt, stage)) {
-        if (event.type === "land") {
-          effects.dust(event.x, event.y);
-          continue;
-        }
-        const shout = words.shouts[Math.floor(Math.random() * words.shouts.length)] ?? "";
-        effects.sparks(event.x, event.y, event.real);
+    };
+
+    const roam = (dt: number, stage: Stage) => {
+      const { state: current } = latest.current;
+      const moving = current.settings.walking && !calm.matches;
+      const field = { width: stage.width, scale: stage.scale, moving };
+      gather(current);
+      troupe?.step(dt, field);
+      const isDriving = troupe?.drive(roamer, dt, field) ?? false;
+      if (moving && !isDriving) {
+        roamer.wander(troupe === null ? busyOf(current) : []);
+      }
+    };
+
+    const react = (event: RoamerEvent, stage: Stage) => {
+      if (event.type === "land") {
+        effects.dust(event.x, event.y);
+        return;
+      }
+      const { text: words, onHit: report } = latest.current;
+      const shout = words.shouts[Math.floor(Math.random() * words.shouts.length)] ?? "";
+      effects.sparks(event.x, event.y, event.real);
+      if (troupe === null) {
         effects.shout(event.x, event.y - 30, shout, event.real);
-        if (event.session !== null) {
-          report({ session: event.session, real: event.real });
-        }
+      } else {
+        const spot = shoutSpot(roamer, shout.length, event.real ? SHOUT_SIZE.real : SHOUT_SIZE.patrol, stage.width);
+        effects.shout(spot.x, stage.floor - SHOUT_HEIGHT, shout, event.real, spot.size, SHOUT_RISE);
+        troupe.hit(event.session, event.real);
+      }
+      if (event.session !== null) {
+        report({ session: event.session, real: event.real });
+      }
+    };
+
+    const move = (dt: number, stage: Stage) => {
+      roam(dt, stage);
+      for (const event of roamer.step(dt, stage)) {
+        react(event, stage);
       }
       effects.step(dt);
     };
 
-    const paint = (now: number, { width, floor }: Stage) => {
+    const paint = (now: number, { width, floor, scale }: Stage) => {
       if (context === null) {
         return;
       }
@@ -116,7 +167,7 @@ export function Overseer({ state, text, onHit, desktop }: Props) {
       fitCanvas(canvas, width * scale, height * scale);
       context.setTransform(devicePixelRatio * scale, 0, 0, devicePixelRatio * scale, 0, 0);
       context.clearRect(0, 0, width, height);
-      draw(context, roamer, effects, now / 1000, width);
+      draw(context, roamer, effects, now / 1000, width, troupe === null ? undefined : { troupe, floor, scale });
       if (desktop !== undefined && current.approvals.length > 0) {
         drawBubble(context, roamer, `${words.approvals}: ${current.approvals.length}`, width);
       }
@@ -133,7 +184,7 @@ export function Overseer({ state, text, onHit, desktop }: Props) {
     frame = requestAnimationFrame(tick);
 
     const pointOf = (event: PointerEvent): Point => {
-      const { left, top } = measure(canvas, place);
+      const { left, top, scale } = measure(canvas, place);
       return { x: (event.clientX - left) / scale, y: (event.clientY - top) / scale };
     };
     const onDown = (event: PointerEvent) => {
@@ -179,7 +230,7 @@ export function Overseer({ state, text, onHit, desktop }: Props) {
       playCrack();
     }
     if (struck && state.whipped !== null) {
-      roamerRef.current?.send({ ratio: 0.4, strike: true, real: true, session: state.whipped });
+      lash(state.whipped, troupeRef.current, roamerRef.current);
     }
   }, [state.cracks, state.whipped, state.settings.sound]);
 
