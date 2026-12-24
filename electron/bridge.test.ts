@@ -56,6 +56,7 @@ const listProcesses = vi.fn<Run>(() => Promise.resolve(ONLY_CALLER));
 const launch = vi.fn<RouterOptions["launch"]>(() => () => {});
 let routing: object;
 let inScope: RouterOptions["inScope"];
+let skew = 0;
 
 function runHook(client: string, payload: object, env: Record<string, string> = {}): Promise<string> {
   return new Promise((done, fail) => {
@@ -88,6 +89,7 @@ beforeEach(async () => {
   vi.stubEnv("WHIPSTER_DELEGATE", undefined);
   vi.stubEnv("WHIPSTER_RUN_TOKEN", undefined);
   launch.mockClear();
+  skew = 0;
   routing = FLOW;
   inScope = () => true;
   listProcesses.mockImplementation(() => Promise.resolve(ONLY_CALLER));
@@ -97,10 +99,13 @@ beforeEach(async () => {
     settings: () => parseSettings({ sources: { codex: { approve: true, whip: true }, grok: { whip: true } } }),
     onChange: vi.fn<() => void>(),
     onCount: vi.fn<() => void>(),
-    now: Date.now,
+    now: () => Date.now() + skew,
     waitMs: 5000,
     screen: (session) => screenSpawn(session, { windows, router }),
     handOver: (session, lastMessage, waits) => router.onStop(session, lastMessage, waits),
+    isAlive: (id) => windows.isTracked(id),
+    hasTask: (id) => router.hasTask(id),
+    onForget: (id) => router.drop(id),
   });
   router = new Router({
     routing: () => parseRouting(routing),
@@ -309,6 +314,21 @@ describe("router over MCP", () => {
     forgetClosed({ supervisor, windows, router });
     expect(supervisor.snapshot().sessions.map(({ source }) => source)).toEqual(["claude-desktop"]);
     expect(router.snapshot()[0]?.state).toBe("failed");
+  });
+
+  it("closes the task of a session that ended without a word and whose program is not known", async () => {
+    await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
+    await runHook("grok", { hook_event_name: "UserPromptSubmit", cwd: home, session_id: "g" });
+    const sent = speak("claude", [call("send_task", { kind: "menu work", task: "Build the menu" })]);
+    await vi.waitFor(() => expect(supervisor.snapshot().approvals).toHaveLength(1), 20_000);
+    supervisor.decide(supervisor.snapshot().approvals[0]?.id ?? "", "allow");
+    await sent;
+    skew = 13 * 60 * 60_000;
+    await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
+    expect(router.snapshot()[0]?.state).toBe("queued");
+    supervisor.refresh(() => 0);
+    expect(supervisor.snapshot().sessions.map(({ source }) => source)).toEqual(["claude-desktop"]);
+    expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "closed" });
   });
 
   it("stays away from agents that Whipster started itself", async () => {

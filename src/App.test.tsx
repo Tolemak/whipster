@@ -8,7 +8,7 @@ import { currentLimits } from "./core/limits.ts";
 import { parseSettings } from "./core/settings.ts";
 import { currentShift } from "./core/shift.ts";
 import { dayOf } from "./core/usage.ts";
-import type { AppState } from "./core/types.ts";
+import type { AppState, Session } from "./core/types.ts";
 import { AUTHOR_URL, LANG_KEY, REPO_URL, THEME_KEY } from "./keys.ts";
 import type { WhipsterApi } from "./ui/api.ts";
 import { DesktopCat } from "./ui/DesktopCat.tsx";
@@ -503,23 +503,43 @@ describe("App", () => {
       const parts = Array.from({ length: 9 }, (_, index) => ({ ...base, id: String(index + 2), parentId: "1", rootId: "1", state: index < 8 ? "done" : "working" }));
       const others = Array.from({ length: 8 }, (_, index) => ({ ...base, id: String(index + 20), state: "done" }));
       act(() => push({ ...STATE, tasks: parseTasks([{ ...base, id: "1" }, ...parts, ...others]) }));
-      expect(container.querySelectorAll(".tasks > ul > li")).toHaveLength(9);
-      expect(container.querySelectorAll(".tasks .parts li")).toHaveLength(1);
+      expect(container.querySelectorAll(".tasks > ul > li")).toHaveLength(1);
+      expect(container.querySelectorAll(".tasks > ul > li > .parts > li")).toHaveLength(1);
       expect(container.querySelectorAll(".tasks li button")).toHaveLength(2);
-      act(() => button("Pokaż wszystkie zadania").click());
-      expect(container.querySelectorAll(".tasks .parts li")).toHaveLength(9);
+      expect(container.querySelector(".tasks > ul > li > details > summary")?.textContent).toBe("Zakończone i nieaktywne części: 8");
+      expect(container.querySelectorAll(".tasks > ul > li > details .parts > li")).toHaveLength(8);
+      expect(container.querySelector(".tasks > .ended > summary")?.textContent).toBe("Zakończone i nieaktywne zadania: 8");
     });
 
-    it("opens the report of a task older than the short list once all tasks are shown", () => {
+    it("opens the report of a task older than the short list once more tasks are shown", () => {
       const base = { fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "done" };
-      const tasks = parseTasks(Array.from({ length: 9 }, (_, index) => ({ ...base, id: String(index + 1), result: `Report ${index + 1}.` })));
+      const tasks = parseTasks(Array.from({ length: 11 }, (_, index) => ({ ...base, id: String(index + 1), result: `Report ${index + 1}.` })));
       act(() => push({ ...STATE, tasks }));
-      expect(container.querySelector(".tasks")?.textContent).not.toContain("Report 1.");
-      act(() => button("Pokaż wszystkie zadania").click());
-      const oldest = container.querySelector(".tasks > ul > li:last-child details");
+      expect(container.querySelector(".tasks > ul")).toBeNull();
+      expect(container.querySelector(".tasks")?.textContent).toContain("Żadne zadanie nie trwa");
+      const past = container.querySelector(".tasks > .ended");
+      expect(past?.hasAttribute("open")).toBe(false);
+      act(() => past?.querySelector("summary")?.click());
+      expect(past?.hasAttribute("open")).toBe(true);
+      expect(past?.textContent).not.toContain("Report 1.");
+      act(() => button("Pokaż więcej").click());
+      const oldest = container.querySelector(".tasks > .ended > ul > li:last-child details");
       act(() => oldest?.querySelector("summary")?.click());
       expect([oldest?.hasAttribute("open"), oldest?.querySelector("pre")?.textContent]).toEqual([true, "Report 1."]);
-      expect(container.querySelector(".tasks")?.textContent).not.toContain("Pokaż wszystkie zadania");
+      expect(past?.textContent).not.toContain("Pokaż więcej");
+    });
+
+    it.each([
+      [0, 0, null],
+      [10, 10, null],
+      [11, 10, "Pokazano 10 z 11"],
+      [200, 10, "Pokazano 10 z 200"],
+    ])("shows at most ten of %i running tasks", (count, shown, note) => {
+      const base = { fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "working" };
+      act(() => push({ ...STATE, tasks: parseTasks(Array.from({ length: count }, (_, index) => ({ ...base, id: String(index + 1) }))) }));
+      expect(container.querySelectorAll(".tasks > ul > li")).toHaveLength(shown);
+      expect(container.querySelector(".tasks > .more output")?.textContent ?? null).toBe(note);
+      expect(container.querySelector(".tasks > .ended")).toBeNull();
     });
 
     it("shows the failed step, the exit code and the end of the output in both languages", () => {
@@ -621,10 +641,9 @@ describe("App", () => {
       expect(container.querySelector(".decide")?.textContent).toContain("Sprawdzenie nie przeszło");
       const newer = Array.from({ length: 9 }, (_, index) => ({ ...task, id: String(index + 2), state: "done", endedAt: 2000 }) as const);
       act(() => push({ ...STATE, tasks: [{ ...task, state: "done", decision: "wait", endedAt: 60_000 }, ...newer] }));
-      expect(container.querySelectorAll(".tasks li")).toHaveLength(9);
-      expect(container.querySelectorAll(".decide")).toHaveLength(1);
-      act(() => button("Pokaż wszystkie zadania").click());
-      expect(container.querySelectorAll(".tasks li")).toHaveLength(10);
+      expect(container.querySelectorAll(".tasks > ul > li")).toHaveLength(1);
+      expect(container.querySelectorAll(".tasks > ul .decide")).toHaveLength(1);
+      expect(container.querySelectorAll(".tasks > .ended > ul > li")).toHaveLength(9);
       expect(container.querySelectorAll(".decide")).toHaveLength(1);
       act(() => push({ ...STATE, tasks: [{ ...task, state: "failed", failure: "limit", endedAt: 305_000 }] }));
       expect(container.querySelector(".tasks")?.textContent).toContain("5 min 4 s · koniec limitu");
@@ -694,6 +713,71 @@ describe("App", () => {
     press("ArrowRight");
     press("Enter");
     expect(container.querySelector('[aria-selected="true"]')?.id).toBe("tab-sessions");
+  });
+
+  describe("long session list", () => {
+    const many = (count: number, extra: Partial<Session> = {}): Session[] =>
+      Array.from({ length: count }, (_, index) => ({
+        id: `codex:${extra.inactive === true ? "old" : "new"}${index}`, source: "codex", cwd: `/src/p${index}`, state: "idle", tasks: [], whips: 0, armed: false,
+        lastSeen: index, transcript: "", quietMinutes: 0, ...extra,
+      }));
+    const show = (sessions: readonly Session[]) => act(() => push({ ...STATE, approvals: [], sessions }));
+    const names = (selector: string) => [...container.querySelectorAll(`${selector} > li > strong`)].map(({ textContent }) => textContent);
+    const active = ".panel > .sessions";
+    const inactive = ".panel > .ended";
+
+    it.each([
+      [0, 0, null],
+      [10, 10, null],
+      [11, 10, "Pokazano 10 z 11"],
+      [200, 10, "Pokazano 10 z 200"],
+    ])("shows at most ten of %i sessions", (count, shown, note) => {
+      show(many(count));
+      expect(names(active)).toHaveLength(shown);
+      expect(container.querySelector(".panel > .more output")?.textContent ?? null).toBe(note);
+      expect(container.querySelector(inactive)).toBeNull();
+    });
+
+    it("shows ten more at a time and moves the focus to the first new one", () => {
+      show(many(25));
+      act(() => button("Pokaż więcej").click());
+      expect(names(active)).toHaveLength(20);
+      expect(document.activeElement?.querySelector("strong")?.textContent).toBe("p14");
+      act(() => button("Pokaż więcej").click());
+      expect(names(active)).toHaveLength(25);
+      expect(container.querySelector(".panel > .more button")).toBeNull();
+      expect(container.querySelector(".panel > .more output")?.textContent).toBe("Pokazano 25 z 25");
+      act(() => button("English").click());
+      expect(container.querySelector(".panel > .more output")?.textContent).toBe("Showing 25 of 25");
+    });
+
+    it("starts with sessions at work or waiting, then the newest", () => {
+      const work = { id: "codex:work", cwd: "/src/work", lastSeen: 0 };
+      show([...many(3), ...many(1, { ...work, state: "waiting" }), ...many(1, { ...work, id: "codex:busy", cwd: "/src/busy", state: "working", lastSeen: 1 })]);
+      expect(names(active)).toEqual(["busy", "work", "p2", "p1", "p0"]);
+    });
+
+    it("keeps inactive sessions in a closed section with their number", () => {
+      show([...many(2), ...many(12, { state: "working", inactive: true })]);
+      expect(names(active)).toEqual(["p1", "p0"]);
+      const section = container.querySelector(inactive);
+      expect(section?.hasAttribute("open")).toBe(false);
+      expect(section?.querySelector("summary")?.textContent).toBe("Nieaktywne sesje: 12");
+      expect(section?.querySelector("em")?.textContent).toBe("nieaktywna");
+      expect(section?.querySelectorAll(".working, [data-platform]")).toHaveLength(0);
+      act(() => section?.querySelector("summary")?.click());
+      expect(section?.hasAttribute("open")).toBe(true);
+      expect(names(`${inactive} > .sessions`)).toHaveLength(10);
+      act(() => button("Pokaż więcej").click());
+      expect(names(`${inactive} > .sessions`)).toHaveLength(12);
+      expect(container.querySelector('.agent-counts output[aria-label="Wszyscy agenci"]')?.textContent).toBe("Wszyscy agenci: 2");
+    });
+
+    it("says that no session is active when all are inactive", () => {
+      show(many(1, { inactive: true }));
+      expect(container.querySelector(".panel > .empty")?.textContent).toBe("Brak aktywnych sesji.");
+      expect(container.querySelector(inactive)).not.toBeNull();
+    });
   });
 
   it("explains an empty list", () => {

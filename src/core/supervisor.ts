@@ -10,8 +10,10 @@ const OWN_TOOLS = /^mcp__whipster__[a-z_]+$/u;
 const NONE: Reply = { type: "none" };
 const NATIVE_ONLY: ReadonlySet<string> = new Set(["AskUserQuestion", "ExitPlanMode"]);
 const FORGET_AFTER_MS = 12 * 60 * 60 * 1000;
+const INACTIVE_AFTER_MS = 2 * 60 * 60 * 1000;
 const DETAIL_LIMIT = 2000;
 const MINUTE_MS = 60_000;
+const SLEEP_GAP_MS = 5 * MINUTE_MS;
 const QUIET_AFTER_MINUTES = 10;
 const TOO_FAST_FOR_WORK_MS = 60_000;
 const LOCAL_LINE = /whipster:local:[ \t]*(\S[^\r\n]*)/iu;
@@ -43,6 +45,9 @@ export interface SupervisorOptions {
   readonly screen?: (session: Session) => Promise<string | null>;
   readonly keepLocal?: (session: Session, reason: string) => void;
   readonly handOver?: (session: Session, lastMessage: string, waitsForUser: boolean) => string | null;
+  readonly isAlive?: (id: string) => boolean;
+  readonly hasTask?: (id: string) => boolean;
+  readonly onForget?: (id: string) => void;
   /** No panel to answer in: whatever the rules do not allow is denied at once. */
   readonly headless?: boolean;
 }
@@ -138,6 +143,8 @@ export class Supervisor {
   private sequence = 0;
   private cracks = 0;
   private whipped: string | null = null;
+  private checkedAt: number | null = null;
+  private readonly wokeAt = new Map<string, number>();
 
   constructor(options: SupervisorOptions) {
     this.options = options;
@@ -158,7 +165,6 @@ export class Supervisor {
   }
 
   async handle(event: AgentEvent, signal?: AbortSignal): Promise<Reply> {
-    this.forgetOld();
     const key = keyOf(event);
     if (event.kind === "end") {
       this.forget(key);
@@ -213,6 +219,7 @@ export class Supervisor {
 
   forget(id: string): void {
     this.openings.delete(id);
+    this.wokeAt.delete(id);
     if (this.sessions.delete(id)) {
       this.options.onChange();
     }
@@ -258,21 +265,64 @@ export class Supervisor {
     return true;
   }
 
+  notice(session: Session): Session {
+    const known = this.sessions.get(session.id);
+    const seen = { ...(known ?? session), lastSeen: this.options.now(), quietMinutes: 0, inactive: false };
+    if (known !== undefined) {
+      this.save(seen);
+    }
+    return seen;
+  }
+
   refresh(activityAt: (path: string) => number): void {
+    const now = this.options.now();
+    this.noticeSleep(now);
+    const stale: string[] = [];
     let changed = false;
     for (const session of this.sessions.values()) {
       const watched = session.state === "working" && session.transcript !== "";
-      const last = watched ? Math.max(session.lastSeen, activityAt(session.transcript)) : this.options.now();
-      const minutes = Math.floor((this.options.now() - last) / MINUTE_MS);
-      const quietMinutes = minutes >= QUIET_AFTER_MINUTES ? minutes : 0;
-      if (quietMinutes !== session.quietMinutes) {
-        this.sessions.set(session.id, { ...session, quietMinutes });
+      const written = watched ? Math.min(activityAt(session.transcript), now) : 0;
+      const wokeAt = Math.min(this.wokeAt.get(session.id) ?? 0, now);
+      const lastSeen = Math.min(session.lastSeen, now);
+      const quiet = now - Math.max(lastSeen, written, wokeAt);
+      const alive = this.options.isAlive?.(session.id) ?? false;
+      if (quiet >= FORGET_AFTER_MS && !alive) {
+        stale.push(session.id);
+        continue;
+      }
+      const minutes = Math.floor(quiet / MINUTE_MS);
+      const quietMinutes = watched && minutes >= QUIET_AFTER_MINUTES ? minutes : 0;
+      const inactive = quiet >= INACTIVE_AFTER_MS && !this.isBusy(session, alive);
+      if (quietMinutes !== session.quietMinutes || inactive !== (session.inactive ?? false) || lastSeen !== session.lastSeen) {
+        this.sessions.set(session.id, { ...session, lastSeen, quietMinutes, inactive });
         changed = true;
       }
+    }
+    for (const id of stale) {
+      this.forget(id);
+      this.options.onForget?.(id);
     }
     if (changed) {
       this.options.onChange();
     }
+  }
+
+  private noticeSleep(now: number): void {
+    const elapsed = now - (this.checkedAt ?? now);
+    this.checkedAt = now;
+    if (elapsed >= 0 && elapsed <= SLEEP_GAP_MS) {
+      return;
+    }
+    for (const { id, state, inactive } of this.sessions.values()) {
+      if (state !== "idle" && inactive !== true) {
+        this.wokeAt.set(id, now);
+      }
+    }
+  }
+
+  private isBusy(session: Session, alive: boolean): boolean {
+    const isAsked = [...this.pending.values()].some(({ approval }) => approval.sessionId === session.id);
+    return isAsked || (alive && session.state !== "idle") || this.options.hasTask?.(session.id) === true;
   }
 
   private crack(id: string): void {
@@ -307,22 +357,13 @@ export class Supervisor {
       transcript: event.transcript || base.transcript,
       lastSeen: this.options.now(),
       quietMinutes: 0,
+      inactive: false,
     };
   }
 
   private save(session: Session): void {
     this.sessions.set(session.id, session);
     this.options.onChange();
-  }
-
-  private forgetOld(): void {
-    const limit = this.options.now() - FORGET_AFTER_MS;
-    for (const session of this.sessions.values()) {
-      if (session.lastSeen < limit) {
-        this.sessions.delete(session.id);
-        this.openings.delete(session.id);
-      }
-    }
   }
 
   private async permission(session: Session, event: AgentEvent, signal?: AbortSignal): Promise<Reply> {

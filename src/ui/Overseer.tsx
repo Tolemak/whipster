@@ -89,7 +89,7 @@ export function Overseer({ state, text, onHit, desktop }: Props) {
       last = now;
       const platforms = measure(floorOffset);
       if (current.settings.walking && !calm.matches) {
-        const busy = current.sessions.filter((session) => session.state === "working").map((session) => session.id);
+        const busy = current.sessions.filter((session) => session.state === "working" && session.inactive !== true).map((session) => session.id);
         roamer.wander(platforms, new Set(busy));
       }
       for (const event of roamer.step(dt, platforms, innerWidth)) {

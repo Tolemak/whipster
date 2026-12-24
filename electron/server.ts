@@ -104,13 +104,14 @@ async function route(client: Client, payload: unknown, bridge: Bridge, signal: A
   }
   forgetClosed(bridge);
   const found = await sessionsOf(client, Number(raw.pid), asString(raw.cwd), bridge);
-  const [session] = found;
-  if (session === undefined || found.length > 1) {
+  const [match] = found;
+  if (match === undefined || found.length > 1) {
     if (raw.tool === "send_task") {
       found.forEach(({ id }) => bridge.router.release(id));
     }
     return { text: "Whipster cannot tell which session this is. Connect the tool in Whipster and start a new session.", error: true };
   }
+  const session = bridge.supervisor.notice(match);
   const opened = bridge.supervisor.openingOf(session.id, asString(raw.cwd), isOpening);
   const away = repoOfWorktree(session.cwd) === null ? session : { ...session, home: opened };
   const caller = belongsToFolder(session.cwd, opened) ? { ...session, root: opened } : away;

@@ -92,6 +92,9 @@ const supervisor = new Supervisor({
   screen: (session) => screenSpawn(session, { windows, router }),
   keepLocal: (session, reason) => router.keepLocal(session, reason),
   handOver: (session, lastMessage, waitsForUser) => router.onStop(session, lastMessage, waitsForUser),
+  isAlive: (id) => windows.isTracked(id),
+  hasTask: (id) => router.hasTask(id),
+  onForget: (id) => router.drop(id),
   headless,
 });
 const saveTasks = keeper(tasksFile, () => router.saved());

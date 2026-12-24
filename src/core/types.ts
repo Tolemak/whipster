@@ -52,6 +52,7 @@ export interface Session {
   readonly lastSeen: number;
   readonly transcript: string;
   readonly quietMinutes: number;
+  readonly inactive?: boolean;
 }
 
 export interface RoleText {

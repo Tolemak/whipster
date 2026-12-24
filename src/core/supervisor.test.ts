@@ -373,6 +373,139 @@ describe("sessions", () => {
     await fire("SessionStart");
     now += 13 * 60 * 60 * 1000;
     await fire("SessionStart", { session_id: "s2" });
+    supervisor.refresh(() => 0);
     expect(supervisor.snapshot().sessions.map(({ id }) => id)).toEqual(["claude-desktop:s2"]);
+  });
+});
+
+describe("inactivity", () => {
+  const MINUTE = 60_000;
+  const HOUR = 60 * MINUTE;
+  const STEP = 4 * MINUTE;
+  const alive = new Set<string>();
+  const tasked = new Set<string>();
+  const onForget = vi.fn<(id: string) => void>();
+  const other = () => supervisor.snapshot().sessions.find(({ id }) => id === "claude-desktop:s2");
+
+  function pass(time: number, activityAt: () => number = () => 0): void {
+    for (let passed = 0; passed < time; passed += STEP) {
+      now += STEP;
+      supervisor.refresh(activityAt);
+    }
+  }
+
+  beforeEach(() => {
+    alive.clear();
+    tasked.clear();
+    onForget.mockClear();
+    supervisor = new Supervisor({
+      settings: () => settings,
+      onChange: vi.fn<() => void>(),
+      onCount,
+      now: () => now,
+      waitMs: WAIT_MS,
+      isAlive: (id) => alive.has(id),
+      hasTask: (id) => tasked.has(id),
+      onForget,
+    });
+  });
+
+  it.each(["UserPromptSubmit", "Notification", "Stop"])("marks a session inactive after two hours and forgets it after twelve, with no end event after %s", async (last) => {
+    await fire(last);
+    pass(2 * HOUR - STEP);
+    expect(session()?.inactive).toBe(false);
+    pass(STEP);
+    expect(session()?.inactive).toBe(true);
+    pass(10 * HOUR - STEP);
+    expect(session()?.inactive).toBe(true);
+    expect(onForget).not.toHaveBeenCalled();
+    pass(STEP);
+    expect(session()).toBeUndefined();
+    expect(onForget.mock.calls).toEqual([[ID]]);
+  });
+
+  it("keeps an agent that works long and quietly while its process runs", async () => {
+    alive.add(ID);
+    await fire("UserPromptSubmit");
+    pass(20 * HOUR);
+    expect(session()).toMatchObject({ state: "working", inactive: false });
+    alive.delete(ID);
+    pass(STEP);
+    expect(session()).toBeUndefined();
+  });
+
+  it("keeps a session whose task runs, until the task ends", async () => {
+    tasked.add(ID);
+    await fire("Stop");
+    pass(3 * HOUR);
+    expect(session()?.inactive).toBe(false);
+    tasked.clear();
+    pass(STEP);
+    expect(session()?.inactive).toBe(true);
+  });
+
+  it("keeps a session whose transcript still grows", async () => {
+    await fire("UserPromptSubmit", { transcript_path: "/log" });
+    pass(20 * HOUR, () => now - MINUTE);
+    expect(session()).toMatchObject({ inactive: false, quietMinutes: 0 });
+  });
+
+  it("keeps a session that waits for an answer in the panel", async () => {
+    await fire("UserPromptSubmit");
+    const answer = supervisor.confirm(session()!, { toolName: "send_task", detail: "x", remembers: false }, 60_000);
+    pass(3 * HOUR);
+    expect(session()).toMatchObject({ state: "waiting", inactive: false });
+    supervisor.decide(supervisor.snapshot().approvals[0]?.id ?? "", "allow");
+    expect(await answer).toBe("allow");
+  });
+
+  it("hides a finished session of an open program, but does not forget it", async () => {
+    alive.add(ID);
+    await fire("Stop");
+    pass(20 * HOUR);
+    expect(session()?.inactive).toBe(true);
+    await fire("UserPromptSubmit");
+    expect(session()?.inactive).toBe(false);
+  });
+
+  it("does not count the time the computer slept against an agent at work, only against a finished one", async () => {
+    await fire("UserPromptSubmit", { transcript_path: "/log" });
+    await fire("Stop", { session_id: "s2" });
+    pass(HOUR);
+    now += 8 * HOUR;
+    supervisor.refresh(() => 0);
+    expect(session()).toMatchObject({ inactive: false, quietMinutes: 0 });
+    expect(other()?.inactive).toBe(true);
+    now += 14 * HOUR;
+    supervisor.refresh(() => 0);
+    expect(session()?.inactive).toBe(false);
+    expect(other()).toBeUndefined();
+    pass(2 * HOUR);
+    expect(session()?.inactive).toBe(true);
+    now += 8 * HOUR;
+    supervisor.refresh(() => 0);
+    expect(session()?.inactive).toBe(true);
+  });
+
+  it("still hides a finished session after the clock was set back", async () => {
+    now = 10 * HOUR;
+    await fire("Stop");
+    supervisor.refresh(() => 0);
+    now -= 5 * HOUR;
+    supervisor.refresh(() => 0);
+    expect(session()).toMatchObject({ lastSeen: now, inactive: false });
+    pass(2 * HOUR);
+    expect(session()?.inactive).toBe(true);
+  });
+
+  it("counts a call to the router as activity", async () => {
+    await fire("Stop");
+    pass(3 * HOUR);
+    const seen = supervisor.notice(session()!);
+    expect(seen).toMatchObject({ lastSeen: now, inactive: false });
+    expect(session()).toEqual(seen);
+    supervisor.forget(ID);
+    supervisor.notice(seen);
+    expect(session()).toBeUndefined();
   });
 });

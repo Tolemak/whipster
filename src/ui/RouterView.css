@@ -236,6 +236,16 @@
   font-size: 0.85rem;
 }
 
+.tasks > .ended {
+  font-size: inherit;
+}
+
+.tasks .ended > ul,
+.tasks .ended > .more,
+.tasks details > .parts {
+  margin-top: 0.5rem;
+}
+
 .tasks pre {
   max-height: 20rem;
   margin: 0.5rem 0 0;

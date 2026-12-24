@@ -317,6 +317,26 @@ describe("subagents of the lead", () => {
   });
 });
 
+describe("running tasks as a sign of life", () => {
+  const holders = () => [lead, codex, grok].filter(({ id }) => router.hasTask(id)).map(({ source }) => source);
+
+  it("counts a background task for its sender until it ends", async () => {
+    routing = using({ background: true });
+    expect(holders()).toEqual([]);
+    await send(lead);
+    expect(holders()).toEqual(["claude-desktop"]);
+    launch.mock.calls[0]?.[1](ended("Done"));
+    expect(holders()).toEqual([]);
+  });
+
+  it("counts a task in an open session for its worker only once it started", async () => {
+    await send(lead);
+    expect(holders()).toEqual([]);
+    await router.call(codex, "wait_for_task", {});
+    expect(holders()).toEqual(["codex"]);
+  });
+});
+
 describe("parseRouting", () => {
   it("survives junk and removes broken parts", () => {
     expect(parseRouting("x")).toEqual({ flows: [], active: null, paused: [], reserve: 10, typed: {} });
