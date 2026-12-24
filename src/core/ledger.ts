@@ -53,6 +53,7 @@ export interface RouterTask {
   readonly failed: readonly Source[];
   readonly place: string;
   readonly decision: Verdict | "wait" | null;
+  readonly override?: string;
   readonly rounds: number;
   readonly tokens: number | null;
   readonly returned: boolean;
@@ -78,6 +79,9 @@ const MAX_KEPT = 30;
 const UNREAD_FOR_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const isOpen = ({ state }: Pick<RouterTask, "state">): boolean => state === "queued" || state === "working";
+
+export const canOverride = ({ failure, stopReason }: Pick<RouterTask, "failure" | "stopReason">): boolean =>
+  stopReason !== "no-report" && (failure === "check" || failure === "check-not-run");
 
 export function shorten(text: string, limit = RESULT_LIMIT): string {
   const clean = text.trim();
@@ -132,6 +136,7 @@ function parseTask(value: unknown): RouterTask | null {
     failed: SOURCES.filter((source) => asArray(raw.failed).includes(source)),
     place: asString(raw.place),
     decision: oneOf([...VERDICTS, "wait"], raw.decision),
+    ...(asString(raw.override) === "" ? {} : { override: asString(raw.override) }),
     rounds: amount(raw.rounds) ?? 0,
     tokens: amount(raw.tokens),
     returned: raw.returned === true,

@@ -132,7 +132,7 @@ describe("smart choice", () => {
     await send();
     expect(clients()).toEqual(["codex"]);
     const trust = (extra: Partial<RunRecord>) => trustIn({ runs: [{ ...run, ...extra }], decisions: [], answers: [], kept: [] }, "code", "grok");
-    expect([trust({ failure: null }), trust({ failure: "limit" }), trust({ pool: "docs" })]).toEqual([1, 1, 1]);
+    expect([trust({ failure: null }), trust({ failure: "limit" }), trust({ failure: "check-not-run" }), trust({ pool: "docs" })]).toEqual([1, 1, 1, 1]);
     expect(trust({ failure: "agent" })).toBeCloseTo(2 / 3);
   });
 });
@@ -382,9 +382,89 @@ describe("a decision about a change", () => {
     end(0, { ...changed, failure: "check" });
     expect(await decide("accept")).toEqual({
       error: true,
-      text: "The check has not passed, so the change cannot be accepted. Send it back with verdict redo and notes, or put it aside with verdict reject. It stays in C:/runs/a",
+      text: "The check has not passed, so the change cannot be accepted. Send it back with verdict redo and notes, or put it aside with verdict reject. To accept it anyway, use verdict accept with override and your reason. It stays in C:/runs/a",
     });
     expect(settle).not.toHaveBeenCalled();
+  });
+
+  it("tells the lead that the check could not run, apart from a failed one", async () => {
+    await send({ check: "npm test" });
+    end(0, { ...changed, failure: "check-not-run", report: "Check could not run" });
+    router = open(JSON.parse(JSON.stringify(router.saved())));
+    expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "check-not-run", decision: "wait", ...changed });
+    const text = await read();
+    expect(text).toContain("The check could not run, so it says nothing about the change.");
+    expect(text).toContain("accept needs override with your reason");
+    expect(text).not.toContain("check has not passed");
+    expect(clients()).toEqual(["codex"]);
+  });
+
+  describe("without a passing check", () => {
+    const force = (override: unknown, from: Session = lead, id = "1") => router.call(from, "decide_change", { id, verdict: "accept", override });
+    const fail = async (failure: "check" | "check-not-run") => {
+      await send({ check: "npm test" });
+      end(0, { ...changed, failure });
+    };
+
+    it.each(["check", "check-not-run"] as const)("after %s brings the change in only with a reason, and keeps that reason", async (failure) => {
+      await fail(failure);
+      const refused = await Promise.all([decide("accept"), decide("accept", "I looked at it"), force("  "), force(true)]);
+      expect(refused.map(({ error }) => error)).toEqual([true, true, true, true]);
+      expect(settle).not.toHaveBeenCalled();
+      const note = `Accepted by claude-desktop without a passing check (${failure}). Reason: Java is missing here, CI is green`;
+      expect(await force(" Java is missing here, CI is green ")).toEqual({ error: false, text: `The change is now in the project.\n${note}` });
+      router = open(JSON.parse(JSON.stringify(router.saved())));
+      expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure, decision: "accept", place: "", override: "Java is missing here, CI is green" });
+      expect(await read()).toContain(note);
+      expect(router.past().decisions).toMatchObject([{ verdict: "accept", override: "Java is missing here, CI is green" }]);
+    });
+
+    it("records no reason when the check passed or the change did not fit", async () => {
+      await work();
+      await force("not needed");
+      expect(router.past().decisions).toEqual([{ at: now, source: "codex", pool: "code", verdict: "accept" }]);
+      settle.mockRejectedValueOnce(new Error("patch does not apply"));
+      await send({ check: "npm test" });
+      end(1, { ...changed, failure: "check" });
+      expect(await force("the test is wrong", lead, "2")).toMatchObject({ error: true, text: expect.stringContaining("patch does not apply") });
+      expect(router.snapshot()[1]).toMatchObject({ decision: "wait", ...changed });
+      expect(router.snapshot()[1]).not.toHaveProperty("override");
+      expect(router.past().decisions).toHaveLength(1);
+    });
+
+    it.each(["no-report", "restart"])("does not take a reason after %s", async (failure) => {
+      await send({ check: "npm test" });
+      launch.mock.calls[0]?.[2](changed.place);
+      if (failure === "restart") {
+        router = open(router.saved());
+      } else {
+        end(0, { ...changed, failure: "no-report", stopReason: "no-report" });
+      }
+      expect((await force("looks fine")).error).toBe(true);
+      expect(router.snapshot()[0]).toMatchObject({ failure, decision: "wait" });
+      expect(settle).not.toHaveBeenCalled();
+    });
+
+    it("is not open to other sessions, nor to the lead when the user decides", async () => {
+      await fail("check");
+      expect((await force("mine", worker)).error).toBe(true);
+      expect((await force("mine", { ...lead, id: "background:1", source: "codex" })).error).toBe(true);
+      routing = flow({ decider: "user" });
+      expect((await force("please")).text).toContain("The user decides");
+      expect(settle).not.toHaveBeenCalled();
+      await router.decideByUser("1", "accept", "The test is flaky");
+      expect(settle).toHaveBeenCalledTimes(1);
+      expect(router.snapshot()[0]).toMatchObject({ decision: "accept", earlier: expect.stringContaining("Accepted by the user without a passing check (check). Reason: The test is flaky") });
+    });
+
+    it("is named as a way out when the change was sent back too often", async () => {
+      await work();
+      await decide("redo", "Add prices");
+      end(1, changed);
+      await decide("redo", "Again");
+      end(2, { ...changed, failure: "check" });
+      expect((await decide("redo", "Once more")).text).toContain("Accept it with override and your reason");
+    });
   });
 
   it("tells the lead that the final report is missing, keeps the change readable and lets them send it back", async () => {
@@ -393,7 +473,7 @@ describe("a decision about a change", () => {
     router = open(JSON.parse(JSON.stringify(router.saved())));
     expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "no-report", decision: "wait", ...changed });
     const text = await read();
-    expect(text).toContain("The agent ended without a final report, so it is not known whether the check passed.");
+    expect(text).toContain("The agent ended without a final report and without a passing check.");
     expect(text).toContain("separate worktree: C:/runs/a");
     expect(text).not.toContain("check has not passed");
     expect(await decide("accept")).toMatchObject({ error: true, text: expect.stringMatching(/without a final report.+verdict redo and notes.+verdict reject.+C:\/runs\/a$/u) });
@@ -1207,6 +1287,21 @@ describe("a manager's say about its parts", () => {
     expect((await router.call(manager(), "finish_task", { report: "x" })).error).toBe(true);
     expect((await router.call(manager(), "rate_task", { id: "2" })).error).toBe(true);
     expect((await router.call(manager(), "wait_for_task", {})).error).toBe(true);
+  });
+
+  it.each(["check", "check-not-run"] as const)("cannot override %s of its own part, while the lead can", async (failure) => {
+    await hire();
+    await pass({ check: "npm test" });
+    end(1, { place: "C:/runs/a", failure });
+    const force = (from: Session) => router.call(from, "decide_change", { id: "2", verdict: "accept", override: "It works for me" });
+    expect(await force(manager())).toEqual({ text: expect.stringContaining("The lead decides"), error: true });
+    expect(await force(manager("2"))).toMatchObject({ error: true });
+    expect(await hear()).not.toContain("override");
+    expect(settle).not.toHaveBeenCalled();
+    expect(router.snapshot()[1]).toMatchObject({ decision: "wait", failure });
+    end(0);
+    expect((await force(lead)).error).toBe(false);
+    expect(await read()).toContain(`- task 2 · grok · failed (${failure}) · change accepted without a passing check`);
   });
 
   it("speaks only of its own parts, only while it runs, and never for the user", async () => {

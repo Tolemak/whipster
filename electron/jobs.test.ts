@@ -27,7 +27,7 @@ function fakeCodex(code: string): void {
   fakeAgent("codex", code);
 }
 
-function fakeAgent(client: Job["client"], code: string): void {
+function fakeAgent(client: string, code: string): void {
   const bin = join(home, "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, `${client}.mjs`), code);
@@ -309,6 +309,83 @@ describe("background jobs", () => {
     expect(readdirSync(join(home, "runs"))).toEqual([]);
   });
 
+  describe("a check that does not pass", GIT_TIMEOUT, () => {
+    const runs = () => readFileSync(join(home, "agent.log"), "utf8");
+    const work = (file: string, answer = "done") => `
+      import { appendFileSync, writeFileSync } from "node:fs";
+      appendFileSync(${JSON.stringify(join(home, "agent.log"))}, "+");
+      writeFileSync(${JSON.stringify(file)}, "new");
+      process.stdout.write(${JSON.stringify(answer)});
+    `;
+    const never = 'node -e "process.exit(1)"';
+
+    it("is told apart when its command does not exist, without asking the agent again", async () => {
+      fakeCodex(work("cart.txt"));
+      const result = await perform({ check: "whipster-no-such-tool --run" });
+      expect(result).toMatchObject({ failure: "check-not-run", stopReason: null, report: expect.stringMatching(/attempt 1: could not run\. A command was not found.+whipster-no-such-tool/su) });
+      expect(result.report).not.toContain("failed:");
+      expect(readFileSync(join(result.place, "cart.txt"), "utf8")).toBe("new");
+      expect(runs()).toBe("+");
+    });
+
+    it.each([
+      { file: "cart.txt", failure: "check-not-run", tries: "+" },
+      { file: "pyproject.toml", failure: "check", tries: "++" },
+    ])("gives $failure when a setup step fails after a change of $file", async ({ file, failure, tries }) => {
+      fakeCodex(work(file));
+      fakeAgent("uv", 'console.error("no network");process.exit(1);');
+      const result = await perform({ check: `uv sync && ${never}` });
+      expect(result.failure).toBe(failure);
+      expect(result.report).toContain("no network");
+      expect(result.report.includes('The setup step "uv sync" failed')).toBe(failure === "check-not-run");
+      expect(runs()).toBe(tries);
+    });
+
+    it("stays failed after a finished setup, with the last output and without the marks of its steps", async () => {
+      fakeCodex(work("cart.txt"));
+      fakeAgent("uv", 'console.log("synced");');
+      const { failure, report } = await perform({ check: `uv sync && node -e "console.log('127 failing');process.exit(127)"` });
+      expect(failure).toBe("check");
+      expect(report).toMatch(/attempt 2: failed:\nsynced\n127 failing\n\nChanged files:/u);
+    });
+
+    it("says so when it printed nothing", async () => {
+      fakeCodex(work("cart.txt"));
+      expect((await perform({ check: never })).report).toContain("attempt 2: failed:\n(no output)");
+    });
+
+    it("can use the environment that uv made for the first try", async () => {
+      fakeCodex(`
+        import { existsSync, writeFileSync } from "node:fs";
+        writeFileSync("cart.txt", existsSync("tried") ? "good" : "bad");
+        writeFileSync("tried", "");
+        console.log("done");
+      `);
+      fakeAgent("uv", `
+        import { existsSync, mkdirSync } from "node:fs";
+        if (existsSync(".venv") && !process.argv.includes("--allow-existing")) {
+          console.error("A virtual environment already exists at .venv. Use --clear to replace it");
+          process.exit(2);
+        }
+        mkdirSync(".venv", { recursive: true });
+      `);
+      const check = "uv venv && node -e \"process.exit(require('fs').readFileSync('cart.txt','utf8')==='good'?0:1)\"";
+      expect(await perform({ check })).toMatchObject({ failure: null, report: expect.stringContaining("attempt 2: passed") });
+    });
+
+    it("is a missing report when the agent ended without one, unless the check passes", async () => {
+      fakeCodex(work("cart.txt", ""));
+      expect(await perform({ check: never })).toMatchObject({ failure: "no-report", stopReason: "no-report", report: expect.stringContaining("attempt 2: failed:") });
+      expect(await perform({ check: "node --version" })).toMatchObject({ failure: null, stopReason: null });
+    });
+
+    it.each(["claude", "grok"] as const)("is a missing report when %s sends an empty answer", async (client) => {
+      const answer = { claude: { result: "" }, grok: { type: "end", stopReason: "end_turn" } }[client];
+      fakeAgent(client, work("cart.txt", `${JSON.stringify(answer)}\n`));
+      expect(await perform({ client, check: never })).toMatchObject({ failure: "no-report", stopReason: "no-report" });
+    });
+  });
+
   it("links ignored folders into the worktree and never takes or removes them", GIT_TIMEOUT, async () => {
     writeFileSync(join(shop, ".gitignore"), "var/\n.venv/\n");
     git("add", "-A");
@@ -427,14 +504,16 @@ describe("background jobs", () => {
     const edit = { check: "npm test" };
 
     it.each([
-      { content: "Fixed the cart", failure: "check", stopReason: null },
-      { content: " \n", failure: "no-report", stopReason: "no-report" },
-      { content: null, failure: "no-report", stopReason: "no-report" },
-    ])("gives an unchecked edit failure $failure and stop reason $stopReason when the file holds $content", async ({ content, failure, stopReason }) => {
+      { content: "Fixed the cart", tests: "not run", failure: "check-not-run", stopReason: null },
+      { content: "Fixed the cart", tests: "none", failure: "check", stopReason: null },
+      { content: "Fixed the cart", tests: "fail", failure: "check", stopReason: null },
+      { content: " \n", tests: "not run", failure: "no-report", stopReason: "no-report" },
+      { content: null, tests: "not run", failure: "no-report", stopReason: "no-report" },
+    ])("gives an edit with tests=$tests failure $failure and stop reason $stopReason when the file holds $content", async ({ content, tests, failure, stopReason }) => {
       if (content !== null) {
         writeFileSync(file(), content);
       }
-      expect(await runWith({ worktree: "C:/copy", tests: "not run" }, edit)).toMatchObject({ failure, stopReason, place: "C:/copy" });
+      expect(await runWith({ worktree: "C:/copy", tests }, edit)).toMatchObject({ failure, stopReason, place: "C:/copy" });
     });
 
     it("keeps the stop reason the command gave when the report is missing too", async () => {

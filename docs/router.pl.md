@@ -16,7 +16,7 @@ W zakładce **Router** tworzysz zbiorniki na zadania, np. testy, przegląd albo 
 - **W tle**: Whipster sam uruchamia agenta. Bez komendy sprawdzającej agent może tylko czytać. Z komendą pracuje w osobnym worktree Gita, Whipster uruchamia sprawdzenie, a po błędzie daje agentowi jeszcze jedną próbę. Niczego nie commituje za Ciebie.
 - **Wspólne foldery**: worktree powstaje z ostatniego commita, więc nie ma w nim ignorowanych folderów, takich jak `var`, `.venv` czy `node_modules`. Przez `share` prowadzący podpina je do worktree: jako junction w Windows, a gdzie indziej jako dowiązanie symboliczne. Nie są kopiowane: agent czyta prawdziwe dane, a to, co w nich zapisze, zmienia je, więc nie udostępniaj folderu, który przebudowuje komenda sprawdzająca. Udostępnić można tylko foldery ignorowane przez Gita i nie agentowi, który ma własną komendę w `commands`. Nigdy nie trafiają do zmiany, a Whipster usuwa tylko dowiązania, nigdy danych.
 - **Wyniki do folderu**: z `output` zamiast komendy sprawdzającej agent pracuje w prawdziwym folderze projektu, może uruchamiać komendy i skrypty oraz korzystać z sieci, a wyniki zapisuje w tym folderze, który Git musi ignorować, np. `var/research`. Zgadzasz się na to raz na folder. Narzędzia CLI nie umieją ograniczyć zapisów komend powłoki, więc Whipster porównuje pliki projektu przed i po, a raport wymienia każdy zmieniony plik, przez agenta albo kogoś innego.
-- **Decyzje**: gotowa zmiana, która przeszła sprawdzenie, czeka na decyzję: przyjęcie, odesłanie z uwagami (najwyżej dwa razy) albo odrzucenie. Domyślnie decyduje agent, który przekazał zadanie, zwykle prowadzący. Dla każdego zbiornika możesz wybrać innego agenta albo siebie. Przyjęta zmiana trafia do folderu projektu bez commita i tylko wtedy, gdy pasuje. Odrzucona zostaje jako plik patch. Jeśli sprawdzenie się nie uda, agent skończy bez raportu końcowego lub Whipster uruchomi się ponownie w trakcie zadania, zmianę nadal można odesłać albo odrzucić, dopóki istnieje jej worktree. Przyjęcie wymaga udanego sprawdzenia. Gdy zastosowanie zmiany lub odesłanie jej do poprawy się nie uda, nadawca dostaje błąd i może ponowić decyzję.
+- **Decyzje**: gotowa zmiana, która przeszła sprawdzenie, czeka na decyzję: przyjęcie, odesłanie z uwagami (najwyżej dwa razy) albo odrzucenie. Domyślnie decyduje agent, który przekazał zadanie, zwykle prowadzący. Dla każdego zbiornika możesz wybrać innego agenta albo siebie. Przyjęta zmiana trafia do folderu projektu bez commita i tylko wtedy, gdy pasuje. Odrzucona zostaje jako plik patch. Jeśli sprawdzenie się nie uda albo nie ruszy, agent skończy bez raportu końcowego lub Whipster uruchomi się ponownie w trakcie zadania, zmianę nadal można odesłać albo odrzucić, dopóki istnieje jej worktree. Przyjęcie wymaga udanego sprawdzenia, z [jednym wyjątkiem](#gdy-sprawdzenie-nie-przejdzie). Gdy zastosowanie zmiany lub odesłanie jej do poprawy się nie uda, nadawca dostaje błąd i może ponowić decyzję.
 - **Modele**: w zbiorniku w tle ustawiasz model i wysiłek dla każdego agenta oraz dla zadań lekkich, standardowych i trudnych. Prowadzący podaje trudność w `send_task`; trudne wymaga uzasadnienia, które widzisz przy zatwierdzaniu. Bez trudności agent dostaje ustawienie standardowe albo swoje domyślne. Wysiłek dla trudności bez Twojego ustawienia: low, medium, high.
 - **W otwartej sesji**: zadanie trafia do sesji otwartej w tym samym folderze i rusza, gdy agent skończy turę.
 - Dla każdego zbiornika wybierasz, czy Whipster ma pytać o zgodę przed przekazaniem. Gdy o zmianach decydujesz Ty, zatwierdzasz też każdą komendę sprawdzającą, raz na folder; zapamiętane są w **Ustawieniach**. Gdy decyduje agent, proste komendy znanych narzędzi do budowania i testów, np. `npm ci && npm test`, ruszają bez pytania. Whipster pyta o inne programy, słowa takie jak `deploy` czy `publish`, komendy pobierające pakiet po nazwie, np. `npm install left-pad`, instalacje globalne, inną składnię powłoki, ścieżki spoza projektu i nazwy plików z sekretami. Komenda sprawdzająca uruchamia kod projektu z Twoimi uprawnieniami. Żeby wszystkie komendy i zadania z `output` ruszały bez pytania, wyłącz w Ustawieniach **Pytaj o nowe komendy sprawdzające i zadania z wynikami do folderu** (`"askCommands": false`); zbiornik, który ma pytać, dalej pyta. Gdy zadanie nie zostanie wysłane, nadawca dowie się dlaczego: odmowa, brak odpowiedzi na czas albo zamknięcie Whipstera.
@@ -31,6 +31,36 @@ Agenci łączą się z routerem przez MCP i mają narzędzia `list_agents`, `sen
 Kontrola podagentów korzysta z hooka `PreToolUse` w Claude Code, Codeksie i Groku. Dla OpenCode Whipster jeszcze jej nie ma. Whipster przy starcie sam aktualizuje hooki podłączonych narzędzi. W Codeksie sprawdzani są też podagenci podagentów, bo jego hook nie mówi, kto pyta.
 
 Sprawdzone z prawdziwymi narzędziami: Claude Code przekazał zadanie Codexowi w tle, ze zgodą, osobnym worktree, sprawdzeniem i raportem. Przekazanie do otwartej sesji sprawdzono z prawdziwym Claude Code i symulowanym Codexem. Grok, OpenCode i Claude Code jako wykonawcy w tle nie były jeszcze próbowane.
+
+## Gdy sprawdzenie nie przejdzie
+
+Sprawdzenie, które ruszyło i się nie udało, mówi coś o zmianie. Sprawdzenie, które nie mogło ruszyć, nie mówi nic. Whipster rozróżnia je w zadaniu, w raporcie, w zakładce Router i w wynikach.
+
+| Wynik | Kiedy | Kolejna próba agenta |
+| --- | --- | --- |
+| **sprawdzenie nie ruszyło** | są na to dowody z listy poniżej | nie |
+| **nieudane sprawdzenie** | każdy inny koniec z błędem | jedna |
+| **brak raportu końcowego** | agent skończył bez odpowiedzi i nie ma udanego sprawdzenia | jedna, przy wbudowanej komendzie |
+
+Whipster uznaje, że sprawdzenie nie ruszyło, tylko wtedy, gdy:
+
+- nie uruchomiła się jego powłoka,
+- nie udał się krok przygotowania przed sprawdzeniem, np. `npm ci` w `npm ci && npm test`, więc samo sprawdzenie się nie zaczęło,
+- skończyło się kodem 126 lub 127, a w Windows także kodem 9009 albo komunikatem o nieznanym poleceniu,
+- jego ostatnie linie mówią, że brakuje `JAVA_HOME` lub jest błędne,
+- w Windows `bash` uruchomił Podsystem Windows dla systemu Linux, w którym nie ma dystrybucji.
+
+Sprawdzenie pozostaje nieudane, gdy w tym, co wypisało, widać wyniki testów; wyjątkiem jest nieudany krok przygotowania. Pozostaje nieudane także wtedy, gdy przyczyną może być sama zmiana: agent zmienił plik zależności lub budowania, np. `package.json`, albo plik wymieniony w komendzie lub w jej ostatnich liniach, albo zepsuł się własny skrypt instalacyjny projektu. Gdy dowody nie są jasne, sprawdzenie pozostaje nieudane. Oba raporty kończą się ostatnimi liniami sprawdzenia. Kroki Whipster rozróżnia tylko w komendzie, która łączy je przez `&&` i nie ma innych operatorów. Wynik, który nie jest winą agenta, nie obniża jego miejsca w zbiorniku **inteligentnie**.
+
+**Przyjęcie mimo to**: po nieudanym sprawdzeniu albo takim, które nie ruszyło, prowadzący może wywołać `decide_change` z `verdict` `accept` i powodem w `override`. W zakładce Router wpisz powód i wybierz **Przyjmij mimo to**. Whipster zapisuje, kto przyjął zmianę i dlaczego: w raporcie, w zadaniu i w wynikach w `tasks.json`. Bez powodu zmiana nie zostanie przyjęta. Po braku raportu końcowego albo po restarcie nie pomoże nawet powód. Gdy w zbiorniku o zmianach decydujesz Ty, prowadzący nie może tego zrobić. Agent uruchomiony przez Whipstera nie może nigdy, ani dla swojej zmiany, ani dla swoich części, a agent wybrany do decyzji widzi tylko zmiany, które przeszły sprawdzenie.
+
+Niektóre przyczyny Whipster usuwa sam:
+
+- Gdy w Windows pierwszy `bash` na ścieżce należy do Podsystemu Windows dla systemu Linux albo nie ma żadnego, agenci i sprawdzenia dostają `bash` z Git for Windows, o ile jest zainstalowany.
+- `uv venv` w komendzie sprawdzającej działa z `--allow-existing`, więc używa środowiska z poprzedniej próby. Żeby zacząć od pustego, napisz `uv venv --clear`.
+- Sprawdzenia dostają środowisko Whipstera. Po ustawieniu `JAVA_HOME` uruchom Whipstera ponownie.
+
+Przy [własnej komendzie](runners.pl.md) to Twój program uruchamia sprawdzenie i podaje wynik, więc powyższe reguły nie działają.
 
 ## Przekazywanie pracy dalej
 

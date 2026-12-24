@@ -16,7 +16,7 @@ In the **Router** tab you make pools of work, such as tests, reviews or your own
 - **In background**: Whipster starts the agent itself. Without a check command the agent may only read. With one, it works in a separate Git worktree, Whipster runs the check and gives the agent one more try if it fails. Nothing is committed for you.
 - **Shared folders**: the worktree is made from the last commit, so it lacks ignored folders such as `var`, `.venv` or `node_modules`. With `share` the lead links such folders into it: a junction on Windows, a symbolic link elsewhere. They are not copied: the agent reads the real data, and what it writes there changes it, so do not share a folder the check rebuilds. Only folders Git ignores can be shared, and not with an agent that has its own command in `commands`. They never become part of the change, and Whipster removes only the links, never the data.
 - **Output**: with `output` instead of a check, the agent works in the real project folder, may run commands and scripts and use the network, and writes its results to that folder, which Git must ignore, such as `var/research`. You approve this once per folder. The CLI tools cannot limit what a shell command writes, so Whipster compares the project's files before and after and the report names any file that changed, by the agent or someone else.
-- **Decisions**: a finished change that passed its check waits for a decision: accept, send back with notes (at most twice) or reject. By default the agent that passed the task on decides, usually the lead. For each pool you can choose another agent or yourself. An accepted change lands in your project folder without a commit, and only if it fits. A rejected one is kept as a patch file. If the check fails, the agent ends without a final report or Whipster restarts during the task, you can still send the change back or reject it while its worktree exists. Acceptance requires a passing check. If applying the change or sending it back fails, the sender gets an error and can decide again.
+- **Decisions**: a finished change that passed its check waits for a decision: accept, send back with notes (at most twice) or reject. By default the agent that passed the task on decides, usually the lead. For each pool you can choose another agent or yourself. An accepted change lands in your project folder without a commit, and only if it fits. A rejected one is kept as a patch file. If the check fails or could not run, the agent ends without a final report or Whipster restarts during the task, you can still send the change back or reject it while its worktree exists. Accepting needs a passing check, with [one exception](#when-a-check-does-not-pass). If applying the change or sending it back fails, the sender gets an error and can decide again.
 - **Models**: in a background pool you set a model and effort for each agent and for light, standard and hard tasks. The lead names the difficulty in `send_task`; hard needs a reason, which you see when you approve. Without a difficulty the agent gets the standard setting, or its own defaults. Effort for a difficulty without your setting: low, medium, high.
 - **In open session**: the task goes to a session open in the same folder and starts when that agent ends its turn.
 - Each pool asks you before a task is passed on, or not, as you choose. When you decide about changes, you also approve each check command, once per folder; **Settings** lists the remembered ones. When an agent decides, plain commands of known build and test tools, such as `npm ci && npm test`, start without asking. You are asked about other programs, words such as `deploy` or `publish`, commands that fetch a package by name, such as `npm install left-pad`, global installs, other shell syntax, paths outside the project and names of secret files. A check command runs the project's own code with your permissions. To let every command and every `output` task start without asking, turn off **Ask about new check commands and tasks with an output folder** in Settings (`"askCommands": false`); a pool set to ask still asks. When a task is not sent, the sender learns why: you refused, you did not answer in time, or Whipster was closed.
@@ -31,6 +31,36 @@ Agents reach the router over MCP with `list_agents`, `send_task`, `wait_for_resu
 The subagent check uses the `PreToolUse` hook of Claude Code, Codex and Grok. OpenCode does not have it in Whipster yet. Whipster brings the hooks of connected tools up to date when it starts. In Codex a subagent's own subagents are checked too, because its hook does not say who asks.
 
 Checked with real tools: Claude Code passing a task to Codex in the background, with approval, a separate worktree, the check and the report. Handing a task to an open session was checked with a real Claude Code and a simulated Codex. Grok, OpenCode and Claude Code as background workers have not been tried yet.
+
+## When a check does not pass
+
+A check that ran and failed says something about the change. A check that could not run does not. Whipster keeps the two apart in the task, the report, the Router tab and the results.
+
+| Outcome | When | Another try by the agent |
+| --- | --- | --- |
+| **check could not run** | the evidence below | no |
+| **failed check** | everything else that ends with an error | one |
+| **no final report** | the agent ended without an answer and there is no passing check | one, with a built-in command |
+
+A check counts as one that could not run only when:
+
+- its shell did not start,
+- a setup step before the check failed, such as `npm ci` in `npm ci && npm test`, so the check itself did not start,
+- it ended with code 126 or 127, or on Windows with 9009 or the message that a command is not recognized,
+- its last lines say that `JAVA_HOME` is missing or wrong,
+- on Windows, `bash` started the Windows Subsystem for Linux and that has no distribution.
+
+It stays a failed check when the output shows test results, except in a failed setup step. It also stays failed when the change itself may be the cause: the agent changed a dependency or build file, such as `package.json`, or a file named in the check or its last lines, or the project's own install script broke. When the evidence is not clear, the check stays failed. Both reports end with the last output of the check. Steps are told apart only in a check that joins them with `&&` and has no other operators. An outcome that is not the agent's fault does not lower its place in a **smart** pool.
+
+**Accepting anyway**: after a failed check or one that could not run, the lead can call `decide_change` with `verdict` `accept` and `override` set to the reason. In the Router tab, type the reason and press **Accept anyway**. Whipster records who accepted and why, in the report, in the task and in the results in `tasks.json`. Without a reason the change is refused. After a missing final report or a restart it is refused also with one. When you decide about changes in a pool, the lead cannot override. An agent that Whipster started never can, neither for its own change nor for its parts, and an agent chosen to decide only sees changes that passed.
+
+Whipster also removes some causes itself:
+
+- On Windows, when the first `bash` on the path is the one of the Windows Subsystem for Linux or there is none, agents and checks get the `bash` of Git for Windows, if it is installed.
+- `uv venv` in a check runs with `--allow-existing`, so it reuses the environment from an earlier try. Write `uv venv --clear` to start with an empty one.
+- Checks get the environment of Whipster. After you set `JAVA_HOME`, restart Whipster.
+
+With [your own command](runners.md) your program runs the check and reports the outcome, so the evidence above is not used.
 
 ## Passing work on
 

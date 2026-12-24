@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- A check that could not run is no longer shown as a failed check. The report says why: a command that was not found, a setup step that failed or Java that is missing. When the reason is not clear, the check stays failed and the report ends with its last output.
+- A change whose check failed or could not run can be accepted with a reason, by the lead with `override` in `decide_change` or by you in the Router tab. Whipster records the reason. Without one the change is still refused, and an agent that Whipster started cannot do it.
+- An agent that ends without a final report and without a passing check gets "no final report" instead of "failed check".
+- On Windows a check uses Git Bash when `bash` would start the Windows Subsystem for Linux.
+- `uv venv` in a check reuses an environment that is already in the worktree.
+- With your own command, `tests` set to `not run` next to a written report now means that the check could not run.
+
 ## 0.1.0 - 2026-12-22
 
 The first release.

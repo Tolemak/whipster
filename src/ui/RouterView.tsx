@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { PRESETS, type Flow, type Routing } from "../core/flow.ts";
-import { isOpen, type RouterTask } from "../core/ledger.ts";
+import { canOverride, isOpen, type RouterTask } from "../core/ledger.ts";
 import { clientOf } from "../core/limits.ts";
 import { SOURCES, type AppState } from "../core/types.ts";
 import { SOURCE_NAMES, type Lang, type Messages } from "../i18n.ts";
@@ -42,28 +42,48 @@ function detailsOf(task: RouterTask, text: Messages, lang: Lang): string {
   const tokens = task.tokens === null ? [] : [`${new Intl.NumberFormat(lang, { notation: "compact" }).format(task.tokens)} ${text.tokens}`];
   const reason = task.stopReason ?? task.failure;
   const failure = reason === null ? [] : [reason === "permission" || reason === "max-turns" || reason === "no-report" ? text.stops[reason] : text.failures[reason]];
-  const decision = task.decision === null ? [] : [text.decisions[task.decision]];
+  const decision = task.decision === null ? [] : [task.override === undefined ? text.decisions[task.decision] : text.overridden];
   return ["", ...spent, ...tokens, ...failure, ...decision].join(" · ");
 }
 
 const isWaiting = (task: RouterTask) => task.decision === "wait" && !isOpen(task);
 
-function Decision({ task: { id, failure, stopReason }, text }: { readonly task: RouterTask; readonly text: Messages }) {
-  const isChecked = failure === null;
+function blockedBy(task: RouterTask, text: Messages): string {
+  if (task.stopReason === "no-report") {
+    return text.acceptUnknown;
+  }
+  if (task.failure === "check-not-run") {
+    return text.acceptNotRun;
+  }
+  return canOverride(task) ? text.acceptFailed : text.acceptBlocked;
+}
+
+function Decision({ task, text }: { readonly task: RouterTask; readonly text: Messages }) {
+  const { id } = task;
+  const isChecked = task.failure === null;
+  const mayOverride = canOverride(task);
   const [notes, setNotes] = useState("");
+  const isEmpty = notes.trim() === "";
+  const hint = mayOverride ? text.notesOrReason : text.notes;
   return (
     <span className="decide">
-      <button type="button" disabled={!isChecked} onClick={() => void window.whipster.decideChange(id, "accept")}>
-        {text.accept}
-      </button>
+      {mayOverride ? (
+        <button type="button" disabled={isEmpty} onClick={() => void window.whipster.decideChange(id, "accept", notes)}>
+          {text.acceptAnyway}
+        </button>
+      ) : (
+        <button type="button" disabled={!isChecked} onClick={() => void window.whipster.decideChange(id, "accept")}>
+          {text.accept}
+        </button>
+      )}
       <button type="button" onClick={() => void window.whipster.decideChange(id, "reject")}>
         {text.reject}
       </button>
-      <input aria-label={text.notes} placeholder={text.notes} maxLength={2000} value={notes} onChange={(event) => setNotes(event.target.value)} />
-      <button type="button" disabled={notes.trim() === ""} onClick={() => void window.whipster.decideChange(id, "redo", notes)}>
+      <input aria-label={hint} placeholder={hint} maxLength={2000} value={notes} onChange={(event) => setNotes(event.target.value)} />
+      <button type="button" disabled={isEmpty} onClick={() => void window.whipster.decideChange(id, "redo", notes)}>
         {text.sendBack}
       </button>
-      {!isChecked && <small>{stopReason === "no-report" ? text.acceptUnknown : text.acceptBlocked}</small>}
+      {!isChecked && <small>{blockedBy(task, text)}</small>}
     </span>
   );
 }

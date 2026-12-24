@@ -236,6 +236,9 @@ describe("router over MCP", () => {
     expect(replies.find(({ id }) => id === 1)).toMatchObject({ result: { protocolVersion: "2025-03-26" } });
     expect(JSON.stringify(replies.find(({ id }) => id === 1))).toContain("call list_agents before you start");
     expect(JSON.stringify(replies)).toContain("send_task");
+    expect(replies.find(({ id }) => id === 2)).toMatchObject({
+      result: { tools: expect.arrayContaining([expect.objectContaining({ name: "decide_change", inputSchema: expect.objectContaining({ required: ["id", "verdict"], properties: expect.objectContaining({ override: expect.objectContaining({ type: "string" }) }) }) })]) },
+    });
     expect(replies.find(({ id }) => id === 3)).toMatchObject({ error: { code: -32601 } });
     expect(replies.find(({ id }) => id === null)).toMatchObject({ error: { code: -32700 } });
   });
