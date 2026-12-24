@@ -304,7 +304,7 @@ describe("background jobs", () => {
     fakeCodex('console.log("nothing to do");');
     const { failure, report } = await perform({ check: "node -e \"console.log('1 failed');process.exit(1)\"" });
     expect(failure).toBe("check");
-    expect(report).toContain("1 failed");
+    expect(report).toContain("attempt 2: failed.");
     expect(report).toContain("No files were changed");
     expect(readdirSync(join(home, "runs"))).toEqual([]);
   });
@@ -322,7 +322,7 @@ describe("background jobs", () => {
     it("is told apart when its command does not exist, without asking the agent again", async () => {
       fakeCodex(work("cart.txt"));
       const result = await perform({ check: "whipster-no-such-tool --run" });
-      expect(result).toMatchObject({ failure: "check-not-run", stopReason: null, report: expect.stringMatching(/attempt 1: could not run\. A command was not found.+whipster-no-such-tool/su) });
+      expect(result).toMatchObject({ failure: "check-not-run", stopReason: null, report: expect.stringMatching(/attempt 1: could not run\. A command was not found/u), checkFailure: { code: 127, output: expect.stringContaining("whipster-no-such-tool") } });
       expect(result.report).not.toContain("failed:");
       expect(readFileSync(join(result.place, "cart.txt"), "utf8")).toBe("new");
       expect(runs()).toBe("+");
@@ -336,7 +336,7 @@ describe("background jobs", () => {
       fakeAgent("uv", 'console.error("no network");process.exit(1);');
       const result = await perform({ check: `uv sync && ${never}` });
       expect(result.failure).toBe(failure);
-      expect(result.report).toContain("no network");
+      expect(result.checkFailure).toMatchObject({ step: "uv sync", code: 1, signal: null, timedOut: false, output: "no network" });
       expect(result.report.includes('The setup step "uv sync" failed')).toBe(failure === "check-not-run");
       expect(runs()).toBe(tries);
     });
@@ -344,14 +344,45 @@ describe("background jobs", () => {
     it("stays failed after a finished setup, with the last output and without the marks of its steps", async () => {
       fakeCodex(work("cart.txt"));
       fakeAgent("uv", 'console.log("synced");');
-      const { failure, report } = await perform({ check: `uv sync && node -e "console.log('127 failing');process.exit(127)"` });
+      const { failure, report, checkFailure } = await perform({ check: `uv sync && node -e "console.log('127 failing');process.exit(127)"` });
       expect(failure).toBe("check");
-      expect(report).toMatch(/attempt 2: failed:\nsynced\n127 failing\n\nChanged files:/u);
+      expect(report).toMatch(/attempt 2: failed\.\n\nChanged files:/u);
+      expect(checkFailure).toEqual({ step: `node -e "console.log('127 failing');process.exit(127)"`, code: 127, signal: null, timedOut: false, output: "127 failing" });
+    });
+
+    it("keeps the step, the exit code and the end of both outputs, limited and without secrets", async () => {
+      vi.stubEnv("SHOP_API_KEY", "synthetic-value-123");
+      fakeCodex(work("cart.txt"));
+      writeFileSync(join(shop, "noisy.cjs"), `
+        console.log("x".repeat(9000) + " stdout-end " + process.env.SHOP_API_KEY);
+        console.error("y".repeat(9000) + " stderr-end ghp_" + "a1B2".repeat(9));
+        process.exit(3);
+      `);
+      git("add", "noisy.cjs");
+      git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "noisy");
+      const { checkFailure } = await perform({ check: "node --version && node noisy.cjs" });
+      expect(checkFailure).toMatchObject({ step: "node noisy.cjs", code: 3 });
+      expect(checkFailure?.output).toContain("stdout-end ***");
+      expect(checkFailure?.output).toContain("stderr-end ***");
+      expect(checkFailure?.output).not.toContain("synthetic-value");
+      expect(checkFailure?.output.length).toBeLessThan(3100);
+    });
+
+    it.skipIf(process.platform === "win32")("names the signal that ended the check", async () => {
+      fakeCodex(work("cart.txt"));
+      const { checkFailure } = await perform({ check: "kill -KILL $$" });
+      expect(checkFailure).toMatchObject({ code: null, signal: "SIGKILL" });
+    });
+
+    it("says that the check ran out of time", async () => {
+      fakeCodex(work("cart.txt"));
+      const result = await perform({ check: 'node -e "setTimeout(() => {}, 60000)"' }, {}, 4000);
+      expect(result).toMatchObject({ failure: "timeout", checkFailure: { timedOut: true } });
     });
 
     it("says so when it printed nothing", async () => {
       fakeCodex(work("cart.txt"));
-      expect((await perform({ check: never })).report).toContain("attempt 2: failed:\n(no output)");
+      expect((await perform({ check: never })).checkFailure).toMatchObject({ step: never, code: 1, output: "" });
     });
 
     it("can use the environment that uv made for the first try", async () => {
@@ -375,7 +406,7 @@ describe("background jobs", () => {
 
     it("is a missing report when the agent ended without one, unless the check passes", async () => {
       fakeCodex(work("cart.txt", ""));
-      expect(await perform({ check: never })).toMatchObject({ failure: "no-report", stopReason: "no-report", report: expect.stringContaining("attempt 2: failed:") });
+      expect(await perform({ check: never })).toMatchObject({ failure: "no-report", stopReason: "no-report", report: expect.stringContaining("attempt 2: failed.") });
       expect(await perform({ check: "node --version" })).toMatchObject({ failure: null, stopReason: null });
     });
 
@@ -449,6 +480,19 @@ describe("background jobs", () => {
     expect(await perform({})).toMatchObject({ failure: "limit", stopReason: "limit", tokens: 26_386 });
     expect((await perform({ check: "npm test" })).report).toContain("hit your limit");
     expect(await perform({ check: "npm test", cwd: home })).toMatchObject({ failure: "setup", report: expect.stringContaining("not a git repository") });
+  });
+
+  it("shows what a command of your own says about the failed check, or else how the command ended", GIT_TIMEOUT, async () => {
+    vi.stubEnv("SHOP_API_KEY", "synthetic-value-123");
+    const tool = join(home, "own.mjs");
+    const runWith = (summary: object) => {
+      writeFileSync(tool, `console.error("log says synthetic-value-123");console.log(${JSON.stringify(JSON.stringify(summary))});process.exit(2);`);
+      const command = ["node", tool];
+      return perform({ check: "npm test" }, { codex: { read: command, run: command, edit: command, report: [] } });
+    };
+    const failedCheck = { step: "npm test", code: 1, output: "1 failed with synthetic-value-123" };
+    expect((await runWith({ tests: "fail", failedCheck })).checkFailure).toEqual({ ...failedCheck, signal: null, timedOut: false, output: "1 failed with ***" });
+    expect((await runWith({ tests: "fail" })).checkFailure).toEqual({ step: "", code: 2, signal: null, timedOut: false, output: "log says ***", byCommand: true });
   });
 
   it("uses the user's own command and reads the report it names", async () => {
@@ -976,8 +1020,8 @@ describe("the token of a run", () => {
     const result = await perform({ token: TOKEN, check: show });
     expect(result.failure).toBe("check");
     expect(result.report).toContain("saw 1 1 ***");
-    expect(result.report).toContain("1 undefined undefined");
-    expect(result.report).not.toContain(TOKEN);
+    expect(result.checkFailure?.output).toContain("1 undefined undefined");
+    expect(JSON.stringify([result.report, result.checkFailure])).not.toContain(TOKEN);
     expect(readFileSync(join(result.place, "cart.txt"), "utf8")).toBe(`1 1 ${TOKEN}`);
   });
 

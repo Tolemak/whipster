@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { PRESETS, type Flow, type Routing } from "../core/flow.ts";
-import { canOverride, isOpen, type RouterTask } from "../core/ledger.ts";
+import { canOverride, isOpen, type CheckFailure, type RouterTask } from "../core/ledger.ts";
 import { clientOf } from "../core/limits.ts";
 import { SOURCES, type AppState } from "../core/types.ts";
 import { SOURCE_NAMES, type Lang, type Messages } from "../i18n.ts";
@@ -88,6 +88,28 @@ function Decision({ task, text }: { readonly task: RouterTask; readonly text: Me
   );
 }
 
+function exitText({ code, signal, timedOut }: CheckFailure, text: Messages): string {
+  if (timedOut) {
+    return text.checkTimedOut;
+  }
+  if (signal !== null) {
+    return text.checkSignal(signal);
+  }
+  return code === null ? text.checkNoExit : text.checkCode(code);
+}
+
+function FailedCheck({ failure, text }: { readonly failure: CheckFailure; readonly text: Messages }) {
+  const where = failure.byCommand === true ? text.checkByCommand : `${text.checkStep}: ${failure.step || text.checkUnknownStep}`;
+  return (
+    <details className="check-failure">
+      <summary>
+        {where} · {exitText(failure, text)}
+      </summary>
+      <pre aria-label={text.checkOutput}>{failure.output || text.checkNoOutput}</pre>
+    </details>
+  );
+}
+
 function Task({ task, text, lang, children }: { readonly task: RouterTask; readonly text: Messages; readonly lang: Lang; readonly children?: ReactNode }) {
   const preset = PRESETS.find((name) => name === task.kind);
   return (
@@ -107,6 +129,7 @@ function Task({ task, text, lang, children }: { readonly task: RouterTask; reado
         </button>
       )}
       <small>{task.text}</small>
+      {task.checkFailure !== undefined && <FailedCheck failure={task.checkFailure} text={text} />}
       {task.result !== "" && (
         <details>
           <summary>{text.report}</summary>

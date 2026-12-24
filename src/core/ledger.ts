@@ -25,6 +25,55 @@ export function parseRating(value: unknown): Rating | null {
   return { outcome, cause, ...(raw.note === undefined ? {} : { note: raw.note }) };
 }
 
+export interface CheckFailure {
+  readonly step: string;
+  readonly code: number | null;
+  readonly signal: string | null;
+  readonly timedOut: boolean;
+  readonly output: string;
+  readonly byCommand?: boolean;
+}
+
+export const CHECK_OUTPUT_LIMIT = 3000;
+const STEP_LIMIT = 300;
+
+export const endOf = (text: string, limit = CHECK_OUTPUT_LIMIT): string => {
+  const clean = text.trim();
+  return clean.length <= limit ? clean : `[…]\n${clean.slice(-limit)}`;
+};
+
+export function parseCheckFailure(value: unknown, hide: (text: string) => string = (text) => text): CheckFailure | undefined {
+  const raw = asObject(value);
+  const step = hide(asString(raw.step)).trim().slice(0, STEP_LIMIT);
+  const code = typeof raw.code === "number" && Number.isSafeInteger(raw.code) ? raw.code : null;
+  const signal = asString(raw.signal).slice(0, 20) || null;
+  const output = endOf(hide(asString(raw.output)));
+  const timedOut = raw.timedOut === true;
+  if (step === "" && code === null && signal === null && output === "" && !timedOut) {
+    return undefined;
+  }
+  return { step, code, signal, timedOut, output, ...(raw.byCommand === true ? { byCommand: true } : {}) };
+}
+
+function exitOf({ code, signal, timedOut }: CheckFailure): string {
+  if (timedOut) {
+    return "ran out of time";
+  }
+  if (signal !== null) {
+    return `ended by signal ${signal}`;
+  }
+  return code === null ? "did not exit" : `exit code ${code}`;
+}
+
+export function describeCheck(failure: CheckFailure): string {
+  const { step, output, byCommand } = failure;
+  const where = byCommand === true
+    ? `Your command did not report which step of the check failed. The command itself: ${exitOf(failure)}`
+    : `Failed step: ${step || "(unknown)"}\nResult: ${exitOf(failure)}`;
+  const title = byCommand === true ? "End of its error output:" : "End of the output:";
+  return `${where}\n${title}\n${output || "(no output)"}`;
+}
+
 export interface RouterTask {
   readonly judge?: { readonly client: Client; readonly startedAt: number };
   readonly id: string;
@@ -54,6 +103,7 @@ export interface RouterTask {
   readonly place: string;
   readonly decision: Verdict | "wait" | null;
   readonly override?: string;
+  readonly checkFailure?: CheckFailure | undefined;
   readonly rounds: number;
   readonly tokens: number | null;
   readonly returned: boolean;
@@ -106,6 +156,7 @@ function parseTask(value: unknown): RouterTask | null {
   const raw = asObject(value);
   const [fromSource, toSource, state] = [oneOf(SOURCES, raw.fromSource), oneOf(SOURCES, raw.toSource), oneOf(TASK_STATES, raw.state)];
   const id = asString(raw.id);
+  const checkFailure = parseCheckFailure(raw.checkFailure);
   if (id === "" || fromSource === null || toSource === null || state === null) {
     return null;
   }
@@ -137,6 +188,7 @@ function parseTask(value: unknown): RouterTask | null {
     place: asString(raw.place),
     decision: oneOf([...VERDICTS, "wait"], raw.decision),
     ...(asString(raw.override) === "" ? {} : { override: asString(raw.override) }),
+    ...(checkFailure === undefined ? {} : { checkFailure }),
     rounds: amount(raw.rounds) ?? 0,
     tokens: amount(raw.tokens),
     returned: raw.returned === true,

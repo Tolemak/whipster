@@ -18,7 +18,7 @@ import {
 } from "./flow.ts";
 import { oneOf, parseHistory, recent, trustIn, VERDICTS, type Answer, type Failure, type History, type Verdict } from "./history.ts";
 import { asArray, asObject, asString, type JsonObject } from "./json.ts";
-import { canOverride, isOpen, parseRating, parseTasks, shorten, trimmed, type RouterTask } from "./ledger.ts";
+import { canOverride, describeCheck, isOpen, parseRating, parseTasks, shorten, trimmed, type RouterTask } from "./ledger.ts";
 import { clientOf, remainingOf, type Limits } from "./limits.ts";
 import { isInside, isPlainCheck } from "./policy.ts";
 import { canDelegate, modeOf, verdictIn, type Job, type JobResult, type Runners } from "./runners.ts";
@@ -889,7 +889,7 @@ export class Router {
     this.running.set(task.id, this.options.launch(job, (result) => this.finished(task.id, result), onPlace));
   }
 
-  private finished(id: string, { failure, stopReason, report: text, tokens, place: left }: JobResult): void {
+  private finished(id: string, { failure, stopReason, report: text, tokens, place: left, checkFailure }: JobResult): void {
     const found = this.find(id);
     if (found === undefined) {
       return;
@@ -898,7 +898,7 @@ export class Router {
     const isRedo = found.notes !== "";
     const place = left === "" && isRedo && failure !== null ? found.place : left;
     const spent = tokens === null ? found.tokens : (found.tokens ?? 0) + tokens;
-    const task = { ...found, place, tokens: spent };
+    const task = { ...found, place, tokens: spent, checkFailure };
     if (!isOpen(found)) {
       this.replace({ ...task, result: shorten(`${found.result}\n\n${text}`) });
       return;
@@ -911,7 +911,7 @@ export class Router {
       this.record(task, failure, tokens, true);
       const note = `${task.toSource} did not finish (${stopReason ?? failure}): ${shorten(text, EARLIER_LIMIT)}`;
       const earlier = joined(task.earlier, note, place === "" ? "" : `Its changes are in ${place}`);
-      const moved: RouterTask = { ...task, state: "queued", failed, startedAt: null, place: isRedo ? place : "", earlier };
+      const moved: RouterTask = { ...task, checkFailure: undefined, state: "queued", failed, startedAt: null, place: isRedo ? place : "", earlier };
       if (!isNested(task)) {
         this.replace(moved);
         this.dispatch();
@@ -1074,7 +1074,7 @@ export class Router {
     }
     this.decided(task, "redo");
     this.judges.delete(task.id);
-    const again: RouterTask = { ...task, state: "queued", failure: null, stopReason: null, decision: null, rounds: task.rounds + 1, notes, returned: false, startedAt: null, endedAt: null };
+    const again: RouterTask = { ...task, checkFailure: undefined, state: "queued", failure: null, stopReason: null, decision: null, rounds: task.rounds + 1, notes, returned: false, startedAt: null, endedAt: null };
     if (free === undefined) {
       this.replace(again);
       this.dispatch();
@@ -1280,6 +1280,7 @@ export class Router {
       task.stopReason === null ? "" : `Stop reason: ${task.stopReason}.`,
       task.failure === "no-report" || task.failure === "check-not-run" ? `${unproven(task)}.` : "",
       task.result || "(no report)",
+      task.checkFailure === undefined ? "" : `\n${describeCheck(task.checkFailure)}`,
       place,
       task.decision === "wait" ? next : "",
       parts,

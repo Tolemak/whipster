@@ -90,6 +90,30 @@ beforeEach(() => {
   router = open();
 });
 
+describe("a check that does not pass", () => {
+  const checkFailure = { step: "python -m unittest", code: 1, signal: null, timedOut: false, output: "FAILED (errors=1)" };
+
+  it("tells the lead the step, the exit code and the end of the output, keeps them with the task and drops them for the next round", async () => {
+    await send({ check: "npm test" });
+    end(0, { failure: "check", report: "done", place: "C:/runs/a", checkFailure });
+    expect(await read()).toContain("Failed step: python -m unittest\nResult: exit code 1\nEnd of the output:\nFAILED (errors=1)");
+    expect(parseTasks(asObject(JSON.parse(JSON.stringify(router.saved()))).tasks)[0]?.checkFailure).toEqual(checkFailure);
+    await decide("redo", "Fix the test");
+    expect(router.snapshot()[0]?.checkFailure).toBeUndefined();
+  });
+
+  it.each([
+    [{ timedOut: true }, "Result: ran out of time"],
+    [{ code: null, signal: "SIGKILL" }, "Result: ended by signal SIGKILL"],
+    [{ code: null }, "Result: did not exit"],
+    [{ byCommand: true, step: "", code: 2 }, "did not report which step of the check failed. The command itself: exit code 2"],
+  ])("words the result %j", async (extra, words) => {
+    await send({ check: "npm test" });
+    end(0, { failure: "check", place: "C:/runs/a", checkFailure: { ...checkFailure, ...extra } });
+    expect(await read()).toContain(words);
+  });
+});
+
 describe("the default route", () => {
   const pools = (...extra: object[]): Routing =>
     parseRouting({ active: "f", flows: [{ id: "f", main: "claude-desktop", pools: [{ name: "code", providers: ["codex"], ask: true, background: true }, ...extra] }] });

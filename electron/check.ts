@@ -1,5 +1,7 @@
 import { existsSync } from "node:fs";
 import { posix, win32 } from "node:path";
+import { CHECK_OUTPUT_LIMIT, endOf, parseCheckFailure, type CheckFailure } from "../src/core/ledger.ts";
+import { redact } from "../src/core/redact.ts";
 
 export const OUTPUT_LIMIT = 200_000;
 const ENDING = 8;
@@ -89,6 +91,28 @@ function sinceMark(plan: Plan, output: string): string {
   return last === undefined ? output : output.slice(last.index + last[0].length);
 }
 
+function stepAt(plan: Plan, at: number | null): string {
+  return (at === null ? plan.steps.join("&&") : (plan.steps[at] ?? "")).trim().replace(/\s+/gu, " ");
+}
+
+export interface Exit extends Ended {
+  readonly signal: string | null;
+  readonly timedOut: boolean;
+}
+
+export function failureDetails(plan: Plan, { code, signal, timedOut, problem, stdout, stderr }: Exit, env: NodeJS.ProcessEnv): CheckFailure | undefined {
+  const own = (text: string) => redact(sinceMark(plan, text).replaceAll("\0", ""), env).trim();
+  const [out, errors] = [own(stdout), own(stderr)];
+  const half = CHECK_OUTPUT_LIMIT / 2;
+  const late = errors === "" ? "" : endOf(errors, Math.max(half, CHECK_OUTPUT_LIMIT - out.length));
+  const room = CHECK_OUTPUT_LIMIT - late.length;
+  const early = out === "" || room <= 0 ? "" : endOf(out, room);
+  const output = problem === "" ? [early, late].filter(Boolean).join("\n") : redact(problem, env);
+  const step = redact(stepAt(plan, lastStep(plan, stdout)), env);
+  const parsed = parseCheckFailure({ step, code, signal, timedOut });
+  return parsed === undefined ? undefined : { ...parsed, output };
+}
+
 function endingOf(output: string): readonly string[] {
   return output
     .split("\n")
@@ -105,7 +129,7 @@ export function cannotRun(plan: Plan, { code, problem, stdout, stderr }: Ended, 
     return null;
   }
   const at = lastStep(plan, stdout);
-  const step = (at === null ? plan.steps.join("&&") : (plan.steps[at] ?? "")).trim().replace(/\s+/gu, " ");
+  const step = stepAt(plan, at);
   const output = `${sinceMark(plan, stdout)}\n${sinceMark(plan, stderr)}`.replaceAll("\0", "");
   const ending = endingOf(output);
   const names = changed.map((path) => posix.basename(path)).filter((name) => name !== "");

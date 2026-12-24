@@ -1,5 +1,6 @@
 import { oneOf, VERDICTS, type Failure, type StopReason, type Verdict } from "./history.ts";
 import { asArray, asObject, asString } from "./json.ts";
+import type { CheckFailure } from "./ledger.ts";
 import { CLIENTS, type Client } from "./types.ts";
 
 export interface Job {
@@ -27,6 +28,7 @@ export interface JobResult {
   readonly tokens: number | null;
   readonly place: string;
   readonly seal?: string;
+  readonly checkFailure?: CheckFailure | undefined;
 }
 
 export interface Runner {

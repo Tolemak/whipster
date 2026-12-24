@@ -522,6 +522,30 @@ describe("App", () => {
       expect(container.querySelector(".tasks")?.textContent).not.toContain("Pokaż wszystkie zadania");
     });
 
+    it("shows the failed step, the exit code and the end of the output in both languages", () => {
+      const base = { id: "1", fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "failed", failure: "check" };
+      const show = (checkFailure: object) => act(() => push({ ...STATE, tasks: parseTasks([{ ...base, checkFailure }]) }));
+      const shown = () => container.querySelector(".check-failure")?.textContent ?? "";
+      show({ step: "npm ci", code: 1, output: "ENOTFOUND registry" });
+      expect(shown()).toBe("Nieudany krok: npm ci · kod wyjścia 1ENOTFOUND registry");
+      show({ step: "npm test", signal: "SIGKILL" });
+      expect(shown()).toContain("przerwany sygnałem SIGKILL(brak wyjścia)");
+      show({ timedOut: true });
+      expect(shown()).toContain("nieznany · przekroczony czas");
+      show({ byCommand: true, code: 2, output: "log" });
+      expect(shown()).toContain("Twoje polecenie nie podało kroku; jego własny wynik · kod wyjścia 2");
+      act(() => button("English").click());
+      show({ step: "npm test", code: 1 });
+      expect(shown()).toBe("Failed step: npm test · exit code 1(no output)");
+      show({ step: "npm test", signal: "SIGTERM" });
+      expect(shown()).toContain("ended by signal SIGTERM");
+      show({ step: "npm test", timedOut: true });
+      expect(shown()).toContain("ran out of time");
+      show({ step: "npm test", output: "x" });
+      expect(shown()).toContain("no exit code");
+      act(() => button("Polski").click());
+    });
+
     it("tells a check that could not run from a failed one and accepts either only with a reason", () => {
       const base = { id: "1", fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "failed", decision: "wait", place: "C:/copy" };
       const show = (extra: object) => act(() => push({ ...STATE, tasks: parseTasks([{ ...base, ...extra }]) }));
