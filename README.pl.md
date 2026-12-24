@@ -14,7 +14,7 @@ Instalatory są publikowane na [stronie wydań](https://github.com/Tolemak/whips
 | --- | --- | --- |
 | Windows 10/11 x64 | `Whipster-<wersja>-win-x64.exe` | ✅ zbudowany i uruchomiony na Windows 11 |
 | macOS, Apple silicon / Intel | `Whipster-<wersja>-mac-arm64.dmg` / `-mac-x64.dmg` | ⚠️ eksperymentalny, niesprawdzony na prawdziwym komputerze |
-| Linux x64 | `Whipster-<wersja>-linux-x86_64.AppImage` | ⚠️ eksperymentalny, niesprawdzony na prawdziwym komputerze |
+| Linux x64 | `Whipster-<wersja>-linux-x86_64.AppImage` | ⚠️ eksperymentalny: działa [bez okna](docs/headless.pl.md) na Ubuntu 26.04, panel niesprawdzony |
 
 Instalatory nie są podpisane: zobacz, [co zrobić przy pierwszym uruchomieniu](docs/release.pl.md#ostrzeżenia-przy-pierwszym-uruchomieniu). Hooki potrzebują Node.js 24 lub nowszego w `PATH`. Do uruchomienia ze źródeł potrzebujesz Node.js 26 lub nowszego:
 

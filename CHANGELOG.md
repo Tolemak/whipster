@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 - 2026-12-24
 
+The first public version. 0.1.0 stayed a draft.
+
+- The Linux version runs without a window on a real computer with Ubuntu 26.04, with Claude Code and Codex. The panel on Linux and the macOS version are still not tested on one.
+- The guide says that on newer Ubuntu versions the AppImage turns its sandbox off by itself when there is no AppArmor profile.
 - New layout of the panel. **Dashboard** shows what waits for you, approvals and changes together, then sessions at work with the agents they called, queued tasks, closed sections for the rest and the numbers of today. **Router** holds only its setup, **Usage and results** also the results, and **Settings** also the connections.
 - The catgirl in the panel walks only along the bottom bar and no longer covers text or buttons. She is bigger there and drives your working agents, shown as small figures with their project names.
 - The panel asks before it deletes a setup or a pool, shows the full text of a task, offers a retry when usage cannot be read and no longer scrolls sideways when it is narrow. Theme and language are only in the bottom bar.

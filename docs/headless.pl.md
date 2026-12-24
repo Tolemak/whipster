@@ -56,7 +56,7 @@ Dzięki `enable-linger` usługa działa także wtedy, gdy nikt nie jest zalogowa
 
 ## Sandbox w Ubuntu
 
-Ubuntu 24.04 i nowsze, także 26.04, pozwala programowi tworzyć przestrzenie nazw użytkownika tylko wtedy, gdy zezwala na to profil AppArmor. Sandbox Chromium ich potrzebuje, więc bez profilu Whipster może nie wystartować. Zostaw sandbox włączony: nie dodawaj `--no-sandbox` i nie wyłączaj ograniczenia w całym systemie.
+Ubuntu 24.04 i nowsze, także 26.04, pozwala programowi tworzyć przestrzenie nazw użytkownika tylko wtedy, gdy zezwala na to profil AppArmor. Sandbox Chromium ich potrzebuje, więc bez profilu AppImage sam dodaje `--no-sandbox` i działa bez tej ochrony. Zostaw sandbox włączony: nie dodawaj `--no-sandbox` i nie wyłączaj ograniczenia w całym systemie.
 
 Zapisz to jako `/etc/apparmor.d/whipster`. Profil obejmuje tylko plik pod tą ścieżką, więc zmień ją, jeśli twój leży gdzie indziej:
 
