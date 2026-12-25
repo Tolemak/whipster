@@ -1,6 +1,6 @@
 import { asArray, asObject, asString } from "./json.ts";
 import { oneOf } from "./history.ts";
-import { clientOf, percent, remainingOf, typedReading, type Limits, type Readings } from "./limits.ts";
+import { clientOf, percent, remainingOf, SHARED_WINDOWS, typedReading, type Limits, type LimitWindow, type Readings } from "./limits.ts";
 import { CLIENTS, SOURCES, type Client, type Source } from "./types.ts";
 
 export const DEFAULT_POOL = "any";
@@ -50,12 +50,17 @@ export interface Routing {
   readonly active: string | null;
   readonly paused: readonly Client[];
   readonly reserve: number;
+  readonly weekReserve: Readonly<Partial<Record<Client, number>>>;
+  readonly expiringHours: number;
   readonly typed: Readings;
 }
 
 const NAME_LIMIT = 40;
 const RESERVE = 10;
 const UNKNOWN_LEFT = 50;
+const EXPIRING_LEFT = 30;
+const EXPIRING_BONUS = 100;
+const HOUR_MS = 60 * 60 * 1000;
 const MODEL = /^[\w.:/[\]-]{1,80}$/u;
 const DEFAULT_EFFORT: Readonly<Record<Difficulty, Effort>> = { light: "low", standard: "medium", hard: "high" };
 
@@ -165,11 +170,20 @@ export function parseRouting(value: unknown): Routing {
     .filter((flow) => flow !== null)
     .filter((flow, index, all) => all.findIndex(({ id }) => id === flow.id) === index);
   const typed = asObject(raw.typed);
+  const weekReserve = asObject(raw.weekReserve);
+  const hours = raw.expiringHours;
   return {
     flows,
     active: flows.find(({ id, name }) => id === raw.active || name === raw.active)?.id ?? null,
     paused: pickKnown(CLIENTS, raw.paused),
     reserve: percent(raw.reserve) ?? RESERVE,
+    weekReserve: Object.fromEntries(
+      CLIENTS.flatMap((client) => {
+        const kept = percent(weekReserve[client]);
+        return kept === null ? [] : [[client, kept]];
+      }),
+    ),
+    expiringHours: typeof hours === "number" && Number.isFinite(hours) && hours > 0 ? hours : 0,
     typed: Object.fromEntries(
       CLIENTS.flatMap((client) => {
         const { remaining, at } = asObject(typed[client]);
@@ -226,22 +240,61 @@ export function activeFlow(routing: Routing): Flow | null {
   return routing.flows.find(({ id }) => id === routing.active) ?? null;
 }
 
+function isLong(client: Client, { label }: LimitWindow): boolean {
+  return label === "week" || (client === "grok" && label === "month");
+}
+
+function longWindow(client: Client, limits: Limits): LimitWindow | undefined {
+  const long = limits[client]?.windows.filter((window) => isLong(client, window)) ?? [];
+  return long.toSorted((a, b) => a.remaining - b.remaining)[0];
+}
+
 export function isUsable(source: Source, routing: Routing, limits: Limits): boolean {
   const client = clientOf(source);
   const left = remainingOf(limits, client);
-  return !routing.paused.includes(client) && (left === null || left > routing.reserve);
+  const long = routing.weekReserve[client] === undefined ? undefined : longWindow(client, limits);
+  const windows = limits[client]?.windows.filter(({ label }) => SHARED_WINDOWS.includes(label)) ?? [];
+  const isEnough =
+    long === undefined
+      ? left === null || left > routing.reserve
+      : windows.every((window) => window.remaining > (isLong(client, window) ? 0 : routing.reserve));
+  return !routing.paused.includes(client) && isEnough;
 }
 
-export function ranked(pool: Pool, limits: Limits, trust: Trust): readonly Source[] {
+export function isReserved(source: Source, routing: Routing, limits: Limits): boolean {
+  const client = clientOf(source);
+  const long = longWindow(client, limits);
+  return long !== undefined && long.remaining <= (routing.weekReserve[client] ?? -1);
+}
+
+export function reservedLast(order: readonly Source[], routing: Routing, limits: Limits): readonly Source[] {
+  return order.toSorted((a, b) => Number(isReserved(a, routing, limits)) - Number(isReserved(b, routing, limits)));
+}
+
+export function isExpiring(pool: Pool, source: Source, routing: Routing, limits: Limits, now: number): boolean {
+  const long = longWindow(clientOf(source), limits);
+  if (pool.pick !== "smart" || long === undefined || long.resetsAt === null) {
+    return false;
+  }
+  const isSoon = long.resetsAt > now && long.resetsAt - now <= routing.expiringHours * HOUR_MS;
+  return isSoon && long.remaining >= EXPIRING_LEFT && !isReserved(source, routing, limits);
+}
+
+export function ranked(pool: Pool, limits: Limits, trust: Trust, expiring: (source: Source) => boolean = () => false): readonly Source[] {
   if (pool.pick === "order") {
     return pool.providers;
   }
   const left = (source: Source) => remainingOf(limits, clientOf(source));
   const score = (source: Source) =>
-    pool.pick === "limit" ? (left(source) ?? -1) : (left(source) ?? UNKNOWN_LEFT) * trust(source);
+    pool.pick === "limit" ? (left(source) ?? -1) : ((left(source) ?? UNKNOWN_LEFT) + (expiring(source) ? EXPIRING_BONUS : 0)) * trust(source);
   return pool.providers.toSorted((a, b) => score(b) - score(a));
 }
 
-export function recipients(pool: Pool, from: Source, routing: Routing, limits: Limits, trust: Trust): readonly Source[] {
-  return ranked(pool, limits, trust).filter((source) => source !== from && isUsable(source, routing, limits));
+export function preferred(pool: Pool, routing: Routing, limits: Limits, trust: Trust, now: number): readonly Source[] {
+  const order = ranked(pool, limits, trust, (source) => isExpiring(pool, source, routing, limits, now));
+  return reservedLast(order, routing, limits);
+}
+
+export function recipients(pool: Pool, from: Source, routing: Routing, limits: Limits, trust: Trust, now: number): readonly Source[] {
+  return preferred(pool, routing, limits, trust, now).filter((source) => source !== from && isUsable(source, routing, limits));
 }

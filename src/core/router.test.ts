@@ -339,7 +339,7 @@ describe("running tasks as a sign of life", () => {
 
 describe("parseRouting", () => {
   it("survives junk and removes broken parts", () => {
-    expect(parseRouting("x")).toEqual({ flows: [], active: null, paused: [], reserve: 10, typed: {} });
+    expect(parseRouting("x")).toEqual({ flows: [], active: null, paused: [], reserve: 10, weekReserve: {}, expiringHours: 0, typed: {} });
     const parsed = parseRouting({
       active: "gone",
       paused: ["codex", "nope"],
@@ -369,6 +369,18 @@ describe("parseRouting", () => {
         pools: [{ id: "1", name: "big refactor", providers: ["grok", "codex"], pick: "limit", decider: "lead", ask: true, background: false, shared: false, delegate: false, models: {} }],
       },
     ]);
+  });
+
+  it("keeps the weekly reserve of known clients and the expiring hours, and drops bad percents", () => {
+    const parsed = parseRouting({ weekReserve: { claude: 10, codex: 0, grok: 101, opencode: "5", other: 5 }, expiringHours: 1.5 });
+    expect(parsed.weekReserve).toEqual({ claude: 10, codex: 0 });
+    expect(parsed.expiringHours).toBe(1.5);
+    expect(parseRouting(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed);
+  });
+
+  it.each([-1, "12", null, Number.NaN, Number.POSITIVE_INFINITY, [10]])("leaves both routing settings off when their value is %j", (value) => {
+    expect(parseRouting({ weekReserve: value, expiringHours: value })).toMatchObject({ weekReserve: {}, expiringHours: 0 });
+    expect(parseRouting({ weekReserve: value }).weekReserve).toEqual({});
   });
 
   it("keeps a model and effort per agent and difficulty, and drops what it cannot use", () => {

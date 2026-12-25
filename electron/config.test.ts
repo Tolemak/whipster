@@ -102,6 +102,19 @@ describe("config.json", () => {
     expect(changed).toHaveBeenCalledTimes(2);
   }, 40_000);
 
+  it("keeps the weekly reserve and the expiring hours after settings and routing are saved, and describes both", () => {
+    const rules = { weekReserve: { claude: 10, grok: 0 }, expiringHours: 12 };
+    write({ routing: rules });
+    const config = open();
+    config.saveSettings({ ...config.settings, sound: false });
+    config.saveRouting({ ...config.routing, reserve: 20 });
+    expect(readJson(config.path)).toMatchObject({ routing: { ...rules, reserve: 20 } });
+    expect(open().routing).toMatchObject({ ...rules, reserve: 20 });
+    expect(readJson("bridge/config.schema.json")).toMatchObject({
+      properties: { routing: { properties: { weekReserve: { type: "object", default: {} }, expiringHours: { type: "number", default: 0 } } } },
+    });
+  });
+
   it("describes every kind of agent", () => {
     const schema = readFileSync("bridge/config.schema.json", "utf8");
     expect(SOURCES.filter((source) => !schema.includes(`"${source}"`))).toEqual([]);
