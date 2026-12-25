@@ -76,6 +76,7 @@ export function describeCheck(failure: CheckFailure): string {
 
 export interface RouterTask {
   readonly judge?: { readonly client: Client; readonly startedAt: number };
+  readonly project?: string;
   readonly id: string;
   readonly from: string;
   readonly fromSource: Source;
@@ -87,6 +88,7 @@ export interface RouterTask {
   readonly kind: string;
   readonly role: string;
   readonly rating: Rating | null;
+  readonly title?: string;
   readonly text: string;
   readonly brief: string;
   readonly check: string;
@@ -122,6 +124,7 @@ export interface RouterTask {
   readonly endedAt: number | null;
 }
 
+export const TITLE_LIMIT = 80;
 const RESULT_LIMIT = 8000;
 const HEAD = 3500;
 const MARK_ROOM = 60;
@@ -172,6 +175,7 @@ function parseTask(value: unknown): RouterTask | null {
     kind: asString(raw.kind),
     role: asString(raw.role),
     rating: parseRating(raw.rating),
+    ...(asString(raw.title) === "" ? {} : { title: asString(raw.title) }),
     text: asString(raw.text),
     brief: asString(raw.brief),
     check: asString(raw.check),

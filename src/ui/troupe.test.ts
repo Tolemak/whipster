@@ -64,6 +64,12 @@ describe("castOf", () => {
     expect(cast.map(({ tint }) => tint)).toEqual(["#d9734a", "#3fae78", "#5b7cfa", "#8b96a8"]);
   });
 
+  it("names figures in a worktree after their repository", () => {
+    const run = { id: "7", from: "w", fromSource: "codex", toSource: "grok", cwd: "/tmp/worktree", background: true, state: "working", startedAt: 1 };
+    const tasks = parseTasks([run]).map((task) => Object.assign({}, task, { project: "menu" }));
+    expect(castOf([session("w", { cwd: "/tmp/worktree", project: "shop" })], tasks).map(({ name }) => name)).toEqual(["shop", "menu"]);
+  });
+
   it("cuts long names", () => {
     expect(shortName("shop")).toBe("shop");
     expect(shortName("panel-klienta")).toBe("panel-kli…");

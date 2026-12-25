@@ -35,6 +35,7 @@ const TOOLS = [
     "Passes a self-contained task to another AI agent: one with an open session in this folder, or one started in the background. The user may have to approve it. Whipster picks the first suitable agent in the user's order unless you name one.",
     {
       kind: { type: "string", description: "The name of the pool from list_agents that fits the work. Leave it out, or give one no pool has, to use the default route any, which takes any work." },
+      title: { type: "string", maxLength: 80, description: "Always give it: what the task is about, in one line of at most 80 characters. The user sees it in the list of tasks." },
       task: { type: "string", maxLength: 2000, description: "Goal, files and what done looks like." },
       role: { type: "string", description: "Optional role from list_agents. Whipster puts its instructions before the task." },
       check: {

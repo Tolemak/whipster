@@ -1,8 +1,9 @@
-import type { ReactNode } from "react";
-import { arrangeDesk } from "../core/live.ts";
+import { useState, type ReactNode } from "react";
+import { arrangeDesk, type Family } from "../core/live.ts";
 import type { AppState } from "../core/types.ts";
 import type { Lang, Messages } from "../i18n.ts";
 import { ApprovalCard } from "./ApprovalCard.tsx";
+import { ConfirmButton } from "./ConfirmButton.tsx";
 import type { Hit } from "./Overseer.tsx";
 import { SessionList } from "./SessionList.tsx";
 import { ShiftReport } from "./ShiftReport.tsx";
@@ -59,9 +60,17 @@ function Counts({ state, text, called, all }: Pick<Props, "state" | "text"> & { 
   );
 }
 
+function rejectAll(families: readonly Family[]): void {
+  void families.reduce(
+    (before, { root }) => before.then(() => window.whipster.decideChange(root.id, "reject", "", { round: root.rounds, forUser: false })).catch(() => {}),
+    Promise.resolve(),
+  );
+}
+
 export function HomeView({ state, text, lang, hit }: Props) {
-  const { approvals, sessions, tasks, shift } = state;
-  const { called, all, waiting, working, strays, queued, finished, inactive, ended } = arrangeDesk(sessions, tasks);
+  const { approvals, sessions, tasks, shift, routing } = state;
+  const { called, all, waiting, undecided, working, strays, queued, finished, inactive, ended } = arrangeDesk(sessions, tasks, routing);
+  const [asked, setAsked] = useState<readonly Family[]>([]);
   const shared = { state, text, lang, hit };
   return (
     <div className="home">
@@ -93,6 +102,17 @@ export function HomeView({ state, text, lang, hit }: Props) {
         )}
       </section>
       <div className="folded">
+        <Folded title={text.undecided} count={undecided.length}>
+          <div className="reject-all">
+            <ConfirmButton
+              text={text}
+              words={{ button: text.rejectAll, question: text.askRejectAll(asked.length), confirm: text.reject }}
+              onAsk={() => setAsked(undecided)}
+              onConfirm={() => rejectAll(asked)}
+            />
+          </div>
+          <TaskList families={undecided} text={text} lang={lang} decides />
+        </Folded>
         <Folded title={text.finishedSessions} count={finished.length}>
           <SessionList rows={finished} {...shared} />
         </Folded>

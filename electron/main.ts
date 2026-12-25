@@ -30,6 +30,7 @@ import { loginStart, runsHeadless, startsHidden, toolsToConnect, writeEntry } fr
 import { CatWindow } from "./cat-window.ts";
 import { ConfigFile } from "./config.ts";
 import { settleChange, startJob } from "./jobs.ts";
+import { ProjectNames } from "./projects.ts";
 import { createBridgeServer, dropSession, forgetClosed, listen, screenSpawn } from "./server.ts";
 import { keeper, readJson, writeJson } from "./store.ts";
 import { foreignRows, parseLedger, parsePrices, recordUsage, reportOf, type Prices, type UsageReport } from "../src/core/usage.ts";
@@ -82,6 +83,7 @@ let tray: Tray | null = null;
 let cat: CatWindow | null = null;
 
 const windows = new SessionWindows(process.platform);
+const projects = new ProjectNames(broadcast);
 const usageLogs = new UsageLogs(places.home);
 const supervisor = new Supervisor({
   settings: () => config.settings,
@@ -229,15 +231,17 @@ function tasksWithJudges(): AppState["tasks"] {
 }
 
 function state(): AppState {
+  const { sessions, ...watched } = supervisor.snapshot();
   return {
-    ...supervisor.snapshot(),
+    ...watched,
+    sessions: projects.label(sessions),
     settings: config.settings,
     configProblem: config.problem,
     connected,
     routerConnected,
     routing: config.routing,
     limits: limits(),
-    tasks: tasksWithJudges(),
+    tasks: projects.label(tasksWithJudges()),
     history: router.past(),
     shift: currentShift(shift, Date.now()),
   };
@@ -425,7 +429,7 @@ function registerIpc(): void {
   });
   ipcMain.handle("open-config", () => shell.openPath(config.path));
   ipcMain.handle("cancel-task", (_event, id: string) => router.cancel(id));
-  ipcMain.handle("decide-change", (_event, id: string, verdict: unknown, notes: unknown) => router.decideByUser(id, verdict, notes));
+  ipcMain.handle("decide-change", (_event, id: string, verdict: unknown, notes: unknown, seen: unknown) => router.decideByUser(id, verdict, notes, seen));
   ipcMain.handle("refresh-limits", refreshLimits);
   ipcMain.handle("get-usage", usage);
   ipcMain.handle("open-panel", openPanel);

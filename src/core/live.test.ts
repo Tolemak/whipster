@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
+import { parseRouting } from "./flow.ts";
 import { parseTasks } from "./ledger.ts";
-import { arrangeDesk, arrangeTasks, liveAgents, type Family } from "./live.ts";
+import { arrangeDesk, arrangeTasks, liveAgents, waitsForUser, type Family } from "./live.ts";
 
+const off = parseRouting({});
 const sessions = [{ id: "a" }, { id: "b" }];
 const run = { id: "1", from: "a", fromSource: "codex", toSource: "grok", background: true, state: "working", startedAt: 100 };
 const roots = (families: readonly Family[]) => families.map(({ root }) => root.id);
@@ -23,7 +25,7 @@ it("groups live agents by caller and counts a closed caller's run once in both t
   const list = liveAgents(sessions, tasks);
   expect(list).toMatchObject({ called: 4, all: 6 });
   expect(list.groups).toMatchObject([{ called: 2 }, { called: 1 }]);
-  expect(roots(arrangeDesk(sessions, tasks).strays)).toEqual(["4"]);
+  expect(roots(arrangeDesk(sessions, tasks, off).strays)).toEqual(["4"]);
 });
 
 it("puts sessions at work or waiting first, then the newest, and keeps inactive ones apart", () => {
@@ -117,6 +119,7 @@ it("keeps a long quiet working session among the working ones and folds the rest
       { id: "lead", state: "idle", lastSeen: 5 },
     ],
     parseTasks([run, { ...run, id: "2", from: "lead", to: "quiet", background: false }]),
+    off,
   );
   const names = (rows: typeof desk.working) => rows.map(({ session }) => session.id);
   expect(names(desk.working)).toEqual(["asks", "quiet", "lead", "a"]);
@@ -132,7 +135,29 @@ it("counts a manager and each of its parts once", () => {
     { ...part, id: "3", to: "background:3" },
   ]);
   expect(liveAgents(sessions, tasks)).toMatchObject({ called: 3, all: 5, groups: [{ called: 1 }, { called: 0 }] });
-  const desk = arrangeDesk(sessions, tasks);
+  const desk = arrangeDesk(sessions, tasks, off);
   expect(desk.strays).toEqual([]);
   expect(desk.working[0]?.families[0]?.live.map(({ id }) => id)).toEqual(["2", "3"]);
+});
+
+it("gives the user only the changes nobody else can decide about", () => {
+  const pools = [
+    { id: "mine", name: "mine", providers: ["grok"], decider: "user", background: true },
+    { id: "led", name: "led", providers: ["grok"], decider: "lead", background: true },
+    { id: "judged", name: "judged", providers: ["grok"], decider: "codex", background: true },
+  ];
+  const routing = parseRouting({ active: "f", flows: [{ id: "f", name: "Team", main: "claude-cli", pools }] });
+  const change = { ...run, state: "done", decision: "wait", flow: "f" };
+  const tasks = parseTasks([
+    { ...change, id: "mine", pool: "mine", endedAt: 205 },
+    { ...change, id: "led", pool: "led", endedAt: 204 },
+    { ...change, id: "judged", pool: "judged", endedAt: 203 },
+    { ...change, id: "pool gone", pool: "removed", endedAt: 202 },
+    { ...change, id: "accepted", pool: "mine", decision: "accept", endedAt: 201 },
+  ]);
+  const desk = arrangeDesk(sessions, tasks, routing);
+  expect([roots(desk.waiting), roots(desk.undecided)]).toEqual([["mine", "pool gone"], ["led", "judged"]]);
+  expect(tasks.filter((task) => waitsForUser(task, routing)).map(({ id }) => id)).toEqual(["mine", "pool gone"]);
+  const stopped = arrangeDesk(sessions, tasks, { ...routing, active: null });
+  expect([roots(stopped.waiting), roots(stopped.undecided)]).toEqual([["mine", "led", "judged", "pool gone"], []]);
 });

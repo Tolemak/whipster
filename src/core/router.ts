@@ -4,9 +4,11 @@ import {
   DEFAULT_POOL,
   describeTiers,
   DIFFICULTIES,
+  isForUser,
   isNamed,
   isUsable,
   pickChoice,
+  poolOf,
   ranked,
   recipients,
   routeFor,
@@ -19,7 +21,7 @@ import {
 } from "./flow.ts";
 import { oneOf, parseHistory, recent, trustIn, VERDICTS, type Answer, type DecisionRecord, type Failure, type History, type Verdict } from "./history.ts";
 import { asArray, asObject, asString, type JsonObject } from "./json.ts";
-import { canOverride, describeCheck, isOpen, parseRating, parseTasks, shorten, trimmed, type RouterTask } from "./ledger.ts";
+import { canOverride, describeCheck, isOpen, parseRating, parseTasks, shorten, TITLE_LIMIT, trimmed, type RouterTask } from "./ledger.ts";
 import { clientOf, remainingOf, type Limits } from "./limits.ts";
 import { isInside } from "./policy.ts";
 import { canDelegate, modeOf, verdictIn, type Job, type JobResult, type Runners } from "./runners.ts";
@@ -366,12 +368,14 @@ export class Router {
     }
   }
 
-  async decideByUser(id: string, verdict: unknown, notes: unknown = ""): Promise<void> {
+  async decideByUser(id: string, verdict: unknown, notes: unknown = "", seen?: unknown): Promise<void> {
     const known = oneOf(VERDICTS, verdict);
     const said = asString(notes).trim().slice(0, TEXT_LIMIT);
     const task = this.find(id);
     const isReady = task?.decision === "wait" && !isOpen(task) && !this.settling.has(id);
-    if (known !== null && isReady && (known !== "redo" || said !== "")) {
+    const { round, forUser } = asObject(seen);
+    const isSame = seen === undefined || (task?.rounds === round && task !== undefined && this.isForUser(task) === forUser);
+    if (known !== null && isReady && isSame && (known !== "redo" || said !== "")) {
       await this.decide(id, known, said, { by: "the user", override: said });
     }
   }
@@ -574,6 +578,10 @@ export class Router {
     if (text === "" || text.length > TEXT_LIMIT) {
       throw new BadCall(`Give a task of at most ${TEXT_LIMIT} characters.`);
     }
+    const title = asString(args.title).trim();
+    if (title.length > TITLE_LIMIT || /[\r\n]/u.test(title)) {
+      throw new BadCall(`Give a title in one line of at most ${TITLE_LIMIT} characters.`);
+    }
     const role = asString(args.role);
     const prefix = args.role === undefined ? "" : this.prefix(role);
     const check = asString(args.check).trim();
@@ -690,6 +698,7 @@ export class Router {
       kind: pool.name,
       role,
       rating: null,
+      ...(title === "" ? {} : { title }),
       text: detail,
       brief: text,
       check,
@@ -1107,13 +1116,11 @@ export class Router {
   }
 
   private poolOf(task: RouterTask): Pool | undefined {
-    const routing = this.options.routing();
-    const flow = activeFlow(routing) === null ? undefined : routing.flows.find(({ id }) => id === task.flow);
-    return flow === undefined ? undefined : routesOf(flow).find(({ id }) => id === task.pool);
+    return poolOf(this.options.routing(), task);
   }
 
   private isForUser(task: RouterTask): boolean {
-    return (this.poolOf(task)?.decider ?? "user") === "user";
+    return isForUser(this.options.routing(), task);
   }
 
   private heirs(task: RouterTask): readonly Source[] {

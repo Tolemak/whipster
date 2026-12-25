@@ -232,6 +232,13 @@ describe("App", () => {
     expect(api.whip).toHaveBeenCalledWith("claude-desktop:a");
   });
 
+  it("names a session after its repository and shows the whole name and path in the tooltip", () => {
+    const [session] = STATE.sessions;
+    act(() => push({ ...STATE, sessions: [{ ...session!, cwd: "C:/runs/whipster-d17db358/worktree", project: "shop-panel" }] }));
+    const name = container.querySelector(".sessions .who > strong");
+    expect([name?.textContent, name?.getAttribute("title")]).toEqual(["shop-panel", "shop-panel\nC:/runs/whipster-d17db358/worktree"]);
+  });
+
   it("connects and disconnects tools", () => {
     openTab("Ustawienia");
     act(() => button("Odłącz").click());
@@ -728,7 +735,74 @@ describe("App", () => {
       expect(order?.open).toBe(false);
       act(() => order?.querySelector("summary")?.click());
       expect(order?.open).toBe(true);
-      expect(order?.textContent).toBe(text);
+      expect(order?.querySelector("pre")?.textContent).toBe(text);
+    });
+
+    it("lists a task under its title and keeps the full text out of the closed row", () => {
+      const task = { id: "1", fromSource: "codex", toSource: "grok", background: true, state: "working", cwd: "/tmp/worktree", brief: "Goal: a cart. Secret plan.", text: "Goal: a cart. Secret plan." };
+      const show = (extra: object) => act(() => push({ ...STATE, tasks: parseTasks([{ ...task, ...extra }]).map((item) => Object.assign({}, item, { project: "shop" })) }));
+      const row = ".at-work > .tasks > li";
+      show({ title: "Cart prices" });
+      expect(textOf(`${row} > strong`)).toBe("Cart prices");
+      show({});
+      expect(textOf(`${row} > strong`)).toBe("a cart.");
+      expect(textOf(`${row} > span`)).toContain("· shop");
+      expect(container.querySelector(`${row} > span`)?.getAttribute("title")).toBe("/tmp/worktree");
+      expect(textOf(`${row} summary`)).toBe("Pełna treść zadania");
+      expect([...container.querySelectorAll(`${row} > :not(details)`)].map(({ textContent }) => textContent).join()).not.toContain("Secret plan");
+      speak("en");
+      expect(textOf(`${row} summary`)).toBe("Full task text");
+    });
+
+    describe("changes the lead decides about", () => {
+      const pools = [{ id: "led", name: "led", providers: ["codex"], decider: "lead", background: true }, { id: "mine", name: "mine", providers: ["codex"], decider: "user", background: true }];
+      const routing = parseRouting({ active: "f", flows: [{ id: "f", name: "Team", main: "claude-desktop", pools }] });
+      const change = { fromSource: "claude-desktop", toSource: "codex", background: true, state: "done", decision: "wait", flow: "f", pool: "led" };
+      const list = () => folded("Nierozstrzygnięte zmiany agentów");
+      const press = (label: string) => act(async () => [...(list()?.querySelectorAll("button") ?? [])].find(({ textContent }) => textContent === label)?.click());
+
+      beforeEach(() => act(() => push({ ...STATE, approvals: [], routing, tasks: parseTasks([{ ...change, id: "1", endedAt: 1 }, { ...change, id: "2", endedAt: 2 }, { ...change, id: "3", pool: "mine" }]) })));
+
+      it("stay in a closed list and count neither on the tab nor in the bar", () => {
+        expect(list()?.hasAttribute("open")).toBe(false);
+        expect(list()?.querySelector("summary")?.textContent).toBe("Nierozstrzygnięte zmiany agentów: 2");
+        expect(container.querySelectorAll(".home > .waiting .decide")).toHaveLength(1);
+        expect(textOf("#tab-home b")).toBe("1");
+        expect(textOf('tolemak-field[label="Czeka na Ciebie"]')).toBe("1");
+        speak("en");
+        expect(folded("Undecided changes of agents")?.querySelectorAll(".decide")).toHaveLength(2);
+      });
+
+      it("can be accepted, rejected or sent back one by one", async () => {
+        await press("Przyjmij");
+        write(".folded .decide input", "Dodaj ceny");
+        await press("Odeślij");
+        await press("Odrzuć");
+        expect(api.decideChange.mock.calls).toEqual([["2", "accept"], ["2", "redo", "Dodaj ceny"], ["2", "reject"]]);
+      });
+
+      it("are all rejected only after a confirmation, also when one of them fails", async () => {
+        const confirm = () => list()?.querySelectorAll<HTMLButtonElement>(".confirm button") ?? [];
+        await press("Odrzuć wszystkie");
+        expect(list()?.querySelector(".confirm strong")?.textContent).toContain("(2)");
+        await act(async () => confirm()[1]?.click());
+        expect(list()?.querySelector(".confirm")).toBeNull();
+        expect(api.decideChange).not.toHaveBeenCalled();
+        api.decideChange.mockRejectedValueOnce(new Error("busy"));
+        await press("Odrzuć wszystkie");
+        await act(async () => confirm()[0]?.click());
+        expect(api.decideChange.mock.calls).toEqual([["2", "reject", "", { round: 0, forUser: false }], ["1", "reject", "", { round: 0, forUser: false }]]);
+      });
+
+      it("are rejected as they were when the question opened", async () => {
+        await press("Odrzuć wszystkie");
+        const later = [{ ...change, id: "1", endedAt: 1 }, { ...change, id: "2", endedAt: 5, rounds: 1 }, { ...change, id: "4", endedAt: 4 }];
+        act(() => push({ ...STATE, approvals: [], routing, tasks: parseTasks(later) }));
+        expect(list()?.querySelector("summary")?.textContent).toBe("Nierozstrzygnięte zmiany agentów: 3");
+        expect(list()?.querySelector(".confirm strong")?.textContent).toContain("(2)");
+        await act(async () => list()?.querySelector<HTMLButtonElement>(".confirm button")?.click());
+        expect(api.decideChange.mock.calls).toEqual([["2", "reject", "", { round: 0, forUser: false }], ["1", "reject", "", { round: 0, forUser: false }]]);
+      });
     });
 
     it("keeps a running root in the short list and hides its finished parts", () => {
@@ -836,7 +910,7 @@ describe("App", () => {
       act(() => push({ ...STATE, tasks: [task] }));
       expect(container.querySelector(".tasks")?.textContent).toContain("Claude Desktop → Codex · testy");
       expect(container.querySelector(".tasks")?.textContent).toContain("example-role");
-      expect(textOf(".at-work .order")).toBe("Test the cart");
+      expect(textOf(".at-work .order > pre")).toBe("Test the cart");
       expect(textOf(".at-work .report")).toContain("Half done");
       click(".at-work > .tasks button");
       expect(api.cancelTask).toHaveBeenCalledWith("1");

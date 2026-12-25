@@ -244,6 +244,9 @@ describe("router over MCP", () => {
     expect(replies.find(({ id }) => id === 2)).toMatchObject({
       result: { tools: expect.arrayContaining([expect.objectContaining({ name: "decide_change", inputSchema: expect.objectContaining({ required: ["id", "verdict"], properties: expect.objectContaining({ override: expect.objectContaining({ type: "string" }) }) }) })]) },
     });
+    expect(replies.find(({ id }) => id === 2)).toMatchObject({
+      result: { tools: expect.arrayContaining([expect.objectContaining({ name: "send_task", inputSchema: expect.objectContaining({ required: ["task"], properties: expect.objectContaining({ title: { type: "string", maxLength: 80, description: expect.stringContaining("Always give it") } }) }) })]) },
+    });
     expect(replies.find(({ id }) => id === 3)).toMatchObject({ error: { code: -32601 } });
     expect(replies.find(({ id }) => id === null)).toMatchObject({ error: { code: -32700 } });
   });
@@ -251,7 +254,7 @@ describe("router over MCP", () => {
   it("passes an approved task from Claude to Grok and saves the lead's rating when Grok disconnects", async () => {
     await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
     await runHook("grok", { hook_event_name: "UserPromptSubmit", cwd: home, session_id: "g" });
-    const sent = speak("claude", [call("send_task", { kind: "menu work", task: "Build the menu" })]);
+    const sent = speak("claude", [call("send_task", { kind: "menu work", title: "Menu", task: "Build the menu" })]);
     await vi.waitFor(() => expect(supervisor.snapshot().approvals).toHaveLength(1), 20_000);
     const [approval] = supervisor.snapshot().approvals;
     expect(approval).toMatchObject({ detail: "Build the menu", handover: true });
