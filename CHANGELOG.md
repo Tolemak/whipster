@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Two new settings in the **Usage and results** tab, both off by default: a weekly reserve per subscription, below which an agent goes last, and hours before a reset in which smart pools use up a limit first.
+- The **Router** tab shows agents in the order these settings give, and the arrow in a pool with your own order moves the right agent.
+
 ## 0.2.0 - 2026-12-24
 
 The first public version. 0.1.0 stayed a draft.

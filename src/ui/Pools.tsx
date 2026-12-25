@@ -1,5 +1,5 @@
-import { useState, type DragEvent } from "react";
-import { choiceOf, DECIDERS, DIFFICULTIES, EFFORTS, PICKS, PRESETS, isUsable, ranked, type Decider, type Difficulty, type Flow, type Pick, type Pool } from "../core/flow.ts";
+import { useEffect, useState, type DragEvent } from "react";
+import { choiceOf, DECIDERS, DIFFICULTIES, EFFORTS, PICKS, PRESETS, isUsable, preferred, type Decider, type Difficulty, type Flow, type Pick, type Pool } from "../core/flow.ts";
 import { trustIn } from "../core/history.ts";
 import { clientOf, remainingOf } from "../core/limits.ts";
 import { CLIENTS, SOURCES, type AppState, type Source } from "../core/types.ts";
@@ -61,9 +61,16 @@ function freeName(pools: readonly Pool[], base: string): string {
   return names.find((name) => !taken.has(name.toLowerCase())) ?? base;
 }
 
+const MINUTE_MS = 60_000;
+
 export function Pools({ flow, state, text, onChange, onConnect }: Props) {
   const [held, setHeld] = useState<Held | null>(null);
   const [over, setOver] = useState<string | null>(null);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), MINUTE_MS);
+    return () => clearInterval(timer);
+  }, []);
   const { limits, routing, connected } = state;
   const available = SOURCES.filter((source) => connected[clientOf(source)]);
   const picks: Readonly<Record<Pick, string>> = { smart: text.bySmart, limit: text.byLimit, order: text.byOrder };
@@ -103,6 +110,7 @@ export function Pools({ flow, state, text, onChange, onConnect }: Props) {
     const left = remainingOf(limits, clientOf(source));
     const isConnected = available.includes(source);
     const off = !isConnected || !isUsable(source, routing, limits);
+    const position = pool.providers.indexOf(source);
     const limit = left === null ? text.unknown : `${left}%`;
     return (
       <li
@@ -120,11 +128,11 @@ export function Pools({ flow, state, text, onChange, onConnect }: Props) {
           <small>{isConnected ? limit : text.notConnected}</small>
           <meter min={0} max={100} value={left ?? 0} aria-label={text.limits} />
         </span>
-        {pool.pick === "order" && index > 0 && (
+        {pool.pick === "order" && position > 0 && (
           <button
             type="button"
             aria-label={`${text.earlier}: ${SOURCE_NAMES[source]}`}
-            onClick={() => put(pool, source, pool.providers[index - 1] ?? null)}
+            onClick={() => put(pool, source, pool.providers[position - 1] ?? null)}
           >
             ‹
           </button>
@@ -218,7 +226,7 @@ export function Pools({ flow, state, text, onChange, onConnect }: Props) {
               />
             </header>
             <ol>
-              {ranked(pool, limits, (source) => trustIn(state.history, pool.name, source)).map((source, index) => provider(source, pool, index))}
+              {preferred(pool, routing, limits, (source) => trustIn(state.history, pool.name, source), now).map((source, index) => provider(source, pool, index))}
               {pool.providers.length === 0 && <li className="drop">{text.dropHere}</li>}
               {free.length > 0 && (
                 <li>

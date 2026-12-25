@@ -81,6 +81,19 @@ function Accounts({ state, text }: Omit<Props, "lang">) {
     const { [client]: _old, ...others } = routing.typed;
     save({ ...routing, typed: remaining === null ? others : { ...others, [client]: readingNow(remaining) } });
   };
+  const keep = (client: Client, value: string) => {
+    const kept = numberFrom(value);
+    const { [client]: _old, ...others } = routing.weekReserve;
+    if (kept !== null || value.trim() === "") {
+      save({ ...routing, weekReserve: kept === null ? others : { ...others, [client]: kept } });
+    }
+  };
+  const expire = (value: string) => {
+    const hours = Number(value);
+    if (hours >= 0) {
+      save({ ...routing, expiringHours: hours });
+    }
+  };
   const pause = (client: Client) => {
     const paused = routing.paused.includes(client)
       ? routing.paused.filter((item) => item !== client)
@@ -126,6 +139,20 @@ function Accounts({ state, text }: Omit<Props, "lang">) {
                     />
                   </label>
                 )}
+                {client !== "opencode" && (
+                  <label className="inline">
+                    {text.weekReserve}
+                    <input
+                      key={routing.weekReserve[client]}
+                      type="number"
+                      min={0}
+                      max={100}
+                      aria-label={`${text.weekReserve}: ${CLIENT_NAMES[client]}`}
+                      defaultValue={routing.weekReserve[client]}
+                      onBlur={(event) => event.target.value !== event.target.defaultValue && keep(client, event.target.value)}
+                    />
+                  </label>
+                )}
               </div>
               <button type="button" aria-pressed={off} title={text.pauseHint} onClick={() => pause(client)}>
                 {off ? text.paused : text.pause}
@@ -143,6 +170,18 @@ function Accounts({ state, text }: Omit<Props, "lang">) {
           max={100}
           defaultValue={routing.reserve}
           onBlur={(event) => save({ ...routing, reserve: numberFrom(event.target.value) ?? routing.reserve })}
+        />
+      </label>
+      <label className="inline">
+        {text.expiringHours}
+        <input
+          key={routing.expiringHours}
+          type="number"
+          min={0}
+          step="any"
+          aria-label={text.expiringHours}
+          defaultValue={routing.expiringHours}
+          onBlur={(event) => event.target.value !== event.target.defaultValue && expire(event.target.value)}
         />
       </label>
       <p className="hint">{text.limitsHint}</p>
