@@ -50,6 +50,10 @@
   border-top: 1px solid var(--line);
 }
 
+.limits li .inline {
+  margin-top: 0.35rem;
+}
+
 .limits .off .account {
   text-decoration: line-through;
   opacity: 0.6;

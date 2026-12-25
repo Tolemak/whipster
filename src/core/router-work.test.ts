@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { parseRouting, type Routing } from "./flow.ts";
+import { isExpiring, isUsable, parseRouting, type Routing } from "./flow.ts";
 import { median, parseHistory, scores, trustIn, type Answer, type RunRecord } from "./history.ts";
 import { asObject } from "./json.ts";
 import { parseTasks, shorten, trimmed, type RouterTask } from "./ledger.ts";
-import { currentLimits, typedReading } from "./limits.ts";
+import { currentLimits, typedReading, type Reading } from "./limits.ts";
 import { Router, type Request, type RouterOptions } from "./router.ts";
 import { briefOf, judgeBrief, verdictIn, type JobResult, type Runners } from "./runners.ts";
 import { checkLine, isAllowedCommand, isKnownCheck, parseSettings } from "./settings.ts";
@@ -27,7 +27,7 @@ const settle = vi.fn<RouterOptions["settle"]>();
 const realPath = vi.fn<RouterOptions["realPath"]>();
 const rememberCheck = vi.fn<RouterOptions["rememberCheck"]>();
 let routing: Routing;
-let limits: Record<string, number>;
+let limits: Record<string, number | Reading>;
 let sessions: Session[];
 let now: number;
 let router: Router;
@@ -40,7 +40,7 @@ const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}) =
   new Router({
     routing: () => routing,
     turbo: () => turbo,
-    limits: () => currentLimits(Object.fromEntries(Object.entries(limits).map(([client, left]) => [client, typedReading(left, now)])), {}, now),
+    limits: () => currentLimits(Object.fromEntries(Object.entries(limits).map(([client, left]) => [client, typeof left === "number" ? typedReading(left, now) : left])), {}, now),
     sessions: () => sessions,
     repoOf: () => null,
     inScope: () => true,
@@ -167,6 +167,288 @@ describe("smart choice", () => {
     const trust = (extra: Partial<RunRecord>) => trustIn({ runs: [{ ...run, ...extra }], decisions: [], answers: [], kept: [] }, "code", "grok");
     expect([trust({ failure: null }), trust({ failure: "limit" }), trust({ failure: "check-not-run" }), trust({ pool: "docs" })]).toEqual([1, 1, 1, 1]);
     expect(trust({ failure: "agent" })).toBeCloseTo(2 / 3);
+  });
+});
+
+describe("the long limit window", () => {
+  const HOUR = 3_600_000;
+  const long = (remaining: number, resetsIn: number | null = null, session = 100, label = "week"): Reading => ({
+    remaining: Math.min(remaining, session),
+    at: now,
+    windows: [
+      { label: "session", remaining: session, resetsAt: null },
+      { label, remaining, resetsAt: resetsIn === null ? null : now + resetsIn * HOUR },
+    ],
+  });
+  const listed = async () => (await router.call(lead, "list_agents", {})).text.split("\n").find((line) => line.startsWith("- code")) ?? "";
+  const order = async () => Array.from((await listed()).matchAll(/(codex|grok|claude-cli) \(/gu), ([, source]) => source);
+  const sendMany = (count: number) => Promise.all(Array.from({ length: count }, () => send()));
+  const states = () => router.snapshot().map(({ state }) => state);
+
+  it("changes nothing without the two settings", async () => {
+    routing = flow({ providers: ["claude-cli", "grok", "codex"] });
+    limits = { claude: long(5), grok: long(30, 1), codex: 100 };
+    expect(await listed()).toBe(
+      "- code: codex (100% of the limit left, starts in the background); grok (30% of the limit left, starts in the background); claude-cli (5% of the limit left, starts in the background, skipped now)",
+    );
+    await sendMany(3);
+    expect(clients()).toEqual(["codex", "grok"]);
+    expect(states()).toEqual(["working", "working", "queued"]);
+  });
+
+  describe("with a weekly reserve", () => {
+    const saving = (weekReserve: Routing["weekReserve"], extra: object = {}): Routing => ({
+      ...flow({ providers: ["claude-cli", "codex", "grok"], pick: "order", ...extra }),
+      weekReserve,
+    });
+    const pair = { providers: ["claude-cli", "codex"] };
+
+    beforeEach(() => {
+      routing = saving({ claude: 10 }, pair);
+      limits = { claude: long(5) };
+    });
+
+    it.each([
+      ["uses the week down to 1%", { claude: 10 }, () => long(1), true],
+      ["uses the week below the common reserve when its own is 0", { claude: 0 }, () => long(1), true],
+      ["stops at 0% of the week", { claude: 10 }, () => long(0), false],
+      ["stops at the common reserve of the session", { claude: 10 }, () => long(50, null, 10), false],
+      ["goes on just above the common reserve of the session", { claude: 10 }, () => long(5, null, 11), true],
+      ["stops at the common reserve without a long window", { claude: 10 }, () => long(10, null, 100, "month"), false],
+      ["stops at the common reserve of a typed limit", { claude: 10 }, () => typedReading(10, now), false],
+      ["stops at the common reserve of the week when only another client has the setting", { codex: 10 }, () => long(10), false],
+    ] as const)("%s", (_name, weekReserve, reading, expected) => {
+      expect(isUsable("claude-cli", saving(weekReserve), currentLimits({ claude: reading() }, {}, now))).toBe(expected);
+    });
+
+    it("uses an agent with an unknown limit, and the month of Grok down to 1%", () => {
+      const rules = saving({ claude: 10, grok: 10 });
+      const month = (remaining: number) => isUsable("grok", rules, currentLimits({ grok: long(remaining, null, 100, "month") }, {}, now));
+      expect(isUsable("claude-cli", rules, currentLimits({}, {}, now))).toBe(true);
+      expect([month(1), month(0)]).toEqual([true, false]);
+    });
+
+    it.each(["order", "limit", "smart"])("puts a reserved agent last and keeps the order of the others with pick %s", async (pick) => {
+      routing = saving({ claude: 50 }, { pick });
+      limits = { claude: long(51), codex: 30, grok: 20 };
+      expect(await order()).toEqual(["claude-cli", "codex", "grok"]);
+      limits = { ...limits, claude: long(50) };
+      expect(await order()).toEqual(["codex", "grok", "claude-cli"]);
+      await send();
+      expect(clients()).toEqual(["codex"]);
+    });
+
+    it.each([
+      ["an unknown limit", (): typeof limits => ({})],
+      ["a typed limit", (): typeof limits => ({ claude: 20 })],
+      ["a month of another client than Grok", (): typeof limits => ({ claude: long(20, null, 100, "month") })],
+      ["a low session", (): typeof limits => ({ claude: long(60, null, 20) })],
+    ])("does not hold an agent back for %s", async (_name, given) => {
+      routing = saving({ claude: 50 });
+      limits = given();
+      expect((await order())[0]).toBe("claude-cli");
+      expect(await listed()).not.toContain("below weekly reserve");
+    });
+
+    it("counts the month of Grok", async () => {
+      routing = saving({ grok: 50 }, { providers: ["grok", "codex"] });
+      limits = { grok: long(50, null, 100, "month") };
+      expect(await order()).toEqual(["codex", "grok"]);
+    });
+
+    it("names the agent below its reserve in the list, and no other", async () => {
+      expect(await listed()).toBe(
+        "- code: codex (limit unknown, starts in the background); claude-cli (5% of the limit left, starts in the background, below weekly reserve)",
+      );
+    });
+
+    it("lets a queued task wait for a busy agent above its reserve", async () => {
+      await send();
+      expect((await send()).text).toContain("these agents are busy in this folder: codex. It starts");
+      expect(clients()).toEqual(["codex"]);
+      end(0);
+      expect(clients()).toEqual(["codex", "codex"]);
+    });
+
+    it.each([
+      ["paused", () => { routing = { ...routing, paused: ["codex"] }; }],
+      ["out of limit", () => { limits = { ...limits, codex: 0 }; }],
+      ["not connected", () => { routing = saving({ claude: 10 }, { providers: ["claude-cli", "opencode"] }); }],
+    ])("starts a reserved agent when the only other one is %s", async (_name, change) => {
+      change();
+      await send();
+      expect(clients()).toEqual(["claude"]);
+    });
+
+    it("starts a reserved agent for a waiting task once the busy one runs out of its limit", async () => {
+      await sendMany(2);
+      limits = { ...limits, codex: 0 };
+      router.dispatch();
+      expect(clients()).toEqual(["codex", "claude"]);
+    });
+
+    it("passes a task on to a reserved agent when the last other one failed", async () => {
+      await send();
+      end(0, { failure: "agent" });
+      expect(clients()).toEqual(["codex", "claude"]);
+    });
+
+    it("starts agents in their order when all are below their reserve", async () => {
+      routing = saving({ claude: 50, codex: 50 }, pair);
+      limits = { claude: long(30), codex: long(40) };
+      await sendMany(3);
+      expect(clients()).toEqual(["claude", "codex"]);
+      expect(states()).toEqual(["working", "working", "queued"]);
+    });
+
+    it("starts a reserved agent that the sender named", async () => {
+      await send({ to: "claude-cli" });
+      expect(clients()).toEqual(["claude"]);
+    });
+
+    it("sends a change back to its author that fell below its reserve", async () => {
+      limits = {};
+      await send({ check: "npm test" });
+      end(0, { place: "C:/runs/a" });
+      limits = { claude: long(5) };
+      expect((await decide("redo", "again")).error).toBe(false);
+      expect(launch.mock.calls[1]?.[0]).toMatchObject({ client: "claude", notes: "again" });
+    });
+
+    it("takes the open session of a reserved agent only without another one", async () => {
+      routing = saving({ claude: 10 }, { ...pair, background: false });
+      const own: Session = { ...lead, id: "claude-cli:1", source: "claude-cli" };
+      sessions = [lead, own, worker];
+      await send();
+      sessions = [lead, own];
+      await send();
+      expect(router.snapshot().map(({ toSource }) => toSource)).toEqual(["codex", "claude-cli"]);
+    });
+
+    it("keeps a reserved agent last in Turbo, also when it is the least busy", async () => {
+      turbo = true;
+      routing = saving({ claude: 50 }, { pick: "smart" });
+      limits = { claude: long(50) };
+      await sendMany(4);
+      expect(clients()).toEqual(["codex", "grok", "codex", "grok"]);
+      expect((await order()).at(-1)).toBe("claude-cli");
+    });
+
+    it("gives a part of a manager to a free agent above its reserve, else to a reserved one rather than refuse", async () => {
+      routing = {
+        ...parseRouting({
+          active: "f",
+          flows: [{
+            id: "f",
+            main: "claude-desktop",
+            pools: [
+              { name: "team", providers: ["codex"], ask: false, background: true, delegate: true },
+              { name: "code", providers: ["claude-cli", "grok"], pick: "order", ask: false, background: true },
+            ],
+          }],
+        }),
+        weekReserve: { claude: 10 },
+      };
+      const pass = () => router.call({ ...lead, id: "background:1", source: "codex" }, "send_task", { kind: "code", task: "Part" });
+      await send({ kind: "team", delegate: true });
+      await pass();
+      await pass();
+      expect(clients()).toEqual(["codex", "grok", "claude"]);
+      expect((await pass()).error).toBe(true);
+    });
+  });
+
+  describe("with expiring hours", () => {
+    const failed: RunRecord = { at: 1_000_000, source: "grok", pool: "code", failure: "check", moved: false, ms: 1, tokens: null };
+
+    beforeEach(() => {
+      routing = { ...flow(), expiringHours: 12 };
+      limits = { codex: 100, grok: long(30, 12) };
+    });
+
+    it.each(["week", "month"])("starts with Grok when its %s resets within the hours and 30%% is left", async (label) => {
+      limits = { codex: 100, grok: long(30, 12, 100, label) };
+      expect(await listed()).toBe(
+        "- code: grok (30% of the limit left, starts in the background, limit resets soon); codex (100% of the limit left, starts in the background)",
+      );
+      await send();
+      expect(clients()).toEqual(["grok"]);
+    });
+
+    it.each([
+      ["29% is left", () => long(29, 1)],
+      ["the reset is just outside the hours", () => long(90, 12 + 1 / 3600)],
+      ["the time of the reset is unknown", () => long(90)],
+      ["the reset has passed", () => long(90, -0.1)],
+      ["the limit is typed", () => 90],
+    ])("keeps today's order when %s", async (_name, reading) => {
+      limits = { codex: 100, grok: reading() };
+      expect(await order()).toEqual(["codex", "grok"]);
+      expect(await listed()).not.toContain("resets soon");
+    });
+
+    it("keeps today's order when the limit is unknown or the hours are 0", async () => {
+      limits = { codex: 100 };
+      expect(await order()).toEqual(["codex", "grok"]);
+      routing = flow();
+      limits = { codex: 100, grok: long(90, 1) };
+      expect(await order()).toEqual(["codex", "grok"]);
+    });
+
+    it("counts only a reset ahead of the given time and at most the hours away", () => {
+      const [pool] = routing.flows[0]?.pools ?? [];
+      if (pool === undefined) {
+        throw new Error("no pool");
+      }
+      const at = (resetsAt: number | null) => {
+        const grok = { remaining: 80, at: now, typed: false, windows: [{ label: "week", remaining: 80, resetsAt }] };
+        return isExpiring(pool, "grok", routing, { ...currentLimits({}, {}, now), grok }, now);
+      };
+      expect([now - 1, now, now + 1, now + 12 * HOUR, now + 12 * HOUR + 1, null].map(at)).toEqual([false, false, true, true, false, false]);
+    });
+
+    it.each(["order", "limit"])("changes nothing with pick %s", async (pick) => {
+      routing = { ...flow({ pick }), expiringHours: 12 };
+      expect(await order()).toEqual(["codex", "grok"]);
+      expect(await listed()).not.toContain("resets soon");
+    });
+
+    it("still weighs the past results of the agent", async () => {
+      router = open({ history: { runs: [failed, failed] } });
+      expect(await order()).toEqual(["codex", "grok"]);
+    });
+
+    it("does not bring an agent below its weekly reserve to the front", async () => {
+      routing = { ...routing, weekReserve: { grok: 40 } };
+      limits = { codex: 20, grok: long(35, 1) };
+      expect(await order()).toEqual(["codex", "grok"]);
+      expect(await listed()).toContain("below weekly reserve");
+      expect(await listed()).not.toContain("resets soon");
+    });
+
+    it("stays with the leading agent in Turbo, however busy it is", async () => {
+      turbo = true;
+      await sendMany(3);
+      expect(clients()).toEqual(["grok", "grok", "grok"]);
+      expect(await order()).toEqual(["grok", "codex"]);
+    });
+
+    it("lists a busy leading agent first in Turbo when only a paused one ranks above it", async () => {
+      turbo = true;
+      routing = { ...flow({ providers: ["claude-cli", "grok", "codex"] }), expiringHours: 12, paused: ["claude"] };
+      limits = { claude: 100, grok: long(30, 12), codex: 35 };
+      router = open({ history: { runs: [failed, failed] } });
+      await sendMany(2);
+      expect(clients()).toEqual(["grok", "grok"]);
+      expect(await order()).toEqual(["grok", "claude-cli", "codex"]);
+    });
+
+    it("shares the work by load in Turbo when another agent leads the ranking", async () => {
+      turbo = true;
+      router = open({ history: { runs: [failed, failed] } });
+      await sendMany(3);
+      expect(clients()).toEqual(["codex", "grok", "codex"]);
+    });
   });
 });
 
