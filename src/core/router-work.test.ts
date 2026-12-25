@@ -433,6 +433,16 @@ describe("the long limit window", () => {
       expect(await order()).toEqual(["grok", "codex"]);
     });
 
+    it("lists a busy leading agent first in Turbo when only a paused one ranks above it", async () => {
+      turbo = true;
+      routing = { ...flow({ providers: ["claude-cli", "grok", "codex"] }), expiringHours: 12, paused: ["claude"] };
+      limits = { claude: 100, grok: long(30, 12), codex: 35 };
+      router = open({ history: { runs: [failed, failed] } });
+      await sendMany(2);
+      expect(clients()).toEqual(["grok", "grok"]);
+      expect(await order()).toEqual(["grok", "claude-cli", "codex"]);
+    });
+
     it("shares the work by load in Turbo when another agent leads the ranking", async () => {
       turbo = true;
       router = open({ history: { runs: [failed, failed] } });

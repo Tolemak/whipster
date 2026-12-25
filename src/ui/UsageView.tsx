@@ -81,17 +81,21 @@ function Accounts({ state, text }: Omit<Props, "lang">) {
     const { [client]: _old, ...others } = routing.typed;
     save({ ...routing, typed: remaining === null ? others : { ...others, [client]: readingNow(remaining) } });
   };
-  const keep = (client: Client, value: string) => {
-    const kept = numberFrom(value);
+  const keep = (client: Client, input: HTMLInputElement) => {
+    const kept = numberFrom(input.value);
     const { [client]: _old, ...others } = routing.weekReserve;
-    if (kept !== null || value.trim() === "") {
+    if (kept !== null || input.value.trim() === "") {
       save({ ...routing, weekReserve: kept === null ? others : { ...others, [client]: kept } });
+    } else {
+      input.value = input.defaultValue;
     }
   };
-  const expire = (value: string) => {
-    const hours = Number(value);
+  const expire = (input: HTMLInputElement) => {
+    const hours = Number(input.value);
     if (hours >= 0) {
       save({ ...routing, expiringHours: hours });
+    } else {
+      input.value = input.defaultValue;
     }
   };
   const pause = (client: Client) => {
@@ -149,7 +153,7 @@ function Accounts({ state, text }: Omit<Props, "lang">) {
                       max={100}
                       aria-label={`${text.weekReserve}: ${CLIENT_NAMES[client]}`}
                       defaultValue={routing.weekReserve[client]}
-                      onBlur={(event) => event.target.value !== event.target.defaultValue && keep(client, event.target.value)}
+                      onBlur={(event) => event.target.value !== event.target.defaultValue && keep(client, event.target)}
                     />
                   </label>
                 )}
@@ -181,7 +185,7 @@ function Accounts({ state, text }: Omit<Props, "lang">) {
           step="any"
           aria-label={text.expiringHours}
           defaultValue={routing.expiringHours}
-          onBlur={(event) => event.target.value !== event.target.defaultValue && expire(event.target.value)}
+          onBlur={(event) => event.target.value !== event.target.defaultValue && expire(event.target)}
         />
       </label>
       <p className="hint">{text.limitsHint}</p>

@@ -598,6 +598,7 @@ describe("App", () => {
       blur('[aria-label="Rezerwa tygodniowa (%): Grok"]', "0");
       expect(saved().weekReserve).toEqual({ claude: 15, grok: 0 });
       blur('[aria-label="Rezerwa tygodniowa (%): Claude Code"]', "200");
+      expect(container.querySelector<HTMLInputElement>('[aria-label="Rezerwa tygodniowa (%): Claude Code"]')?.value).toBe("15");
       expect(saved().weekReserve).toEqual({ claude: 15, grok: 0 });
       blur('[aria-label="Rezerwa tygodniowa (%): Claude Code"]', "");
       expect(saved().weekReserve).toEqual({ grok: 0 });
@@ -616,6 +617,7 @@ describe("App", () => {
       blur(hours, "12");
       expect(saved().expiringHours).toBe(12);
       blur(hours, "-1");
+      expect(container.querySelector<HTMLInputElement>(hours)?.value).toBe("12");
       expect(saved().expiringHours).toBe(12);
       blur(hours, "");
       expect(saved().expiringHours).toBe(0);

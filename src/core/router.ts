@@ -469,7 +469,8 @@ export class Router {
     const rows = routesOf(flow)
       .filter(({ shared, background }) => (isRun(session) ? background : isMain || shared))
       .map((pool) => {
-        const order = this.spread(pool, preferred(pool, routing, limits, this.trust(pool), this.options.now())).filter((source) => source !== session.source);
+        const ranked = preferred(pool, routing, limits, this.trust(pool), this.options.now());
+        const order = this.spread(pool, ranked.filter((source) => source !== session.source));
         const name = isNamed(pool, DEFAULT_POOL) ? `${pool.name} (default route: any work, and every kind no other pool fits)` : pool.name;
         const passing = isMain && pool.background && pool.delegate ? " (accepts delegate: true)" : "";
         return `- ${name}${passing}: ${order.map((source) => describe(source, pool)).join("; ") || "nobody"}`;
@@ -507,9 +508,10 @@ export class Router {
       return order;
     }
     const load = (source: Source) => this.atWork().filter((task) => this.workerOf(task) === clientOf(source)).length;
-    const first = order.findIndex((source) => !this.isExpiring(pool, source));
-    const lead = order.slice(0, first === -1 ? order.length : first);
-    const rest = order.slice(lead.length).toSorted((a, b) => load(a) - load(b));
+    const usable = order.filter((source) => isUsable(source, this.options.routing(), this.options.limits()));
+    const first = usable.findIndex((source) => !this.isExpiring(pool, source));
+    const lead = usable.slice(0, first === -1 ? usable.length : first);
+    const rest = order.filter((source) => !lead.includes(source)).toSorted((a, b) => load(a) - load(b));
     return reservedLast([...lead, ...rest], this.options.routing(), this.options.limits());
   }
 
