@@ -599,6 +599,84 @@ describe("App", () => {
       expect(api.refreshLimits).toHaveBeenCalledTimes(1);
     });
 
+    it("saves a weekly reserve per subscription, forgets a cleared one and ignores one above 100", () => {
+      openTab("Zużycie i wyniki");
+      blur('[aria-label="Rezerwa tygodniowa (%): Claude Code"]', "15");
+      blur('[aria-label="Rezerwa tygodniowa (%): Grok"]', "0");
+      expect(saved().weekReserve).toEqual({ claude: 15, grok: 0 });
+      blur('[aria-label="Rezerwa tygodniowa (%): Claude Code"]', "200");
+      expect(container.querySelector<HTMLInputElement>('[aria-label="Rezerwa tygodniowa (%): Claude Code"]')?.value).toBe("15");
+      expect(saved().weekReserve).toEqual({ claude: 15, grok: 0 });
+      blur('[aria-label="Rezerwa tygodniowa (%): Claude Code"]', "");
+      expect(saved().weekReserve).toEqual({ grok: 0 });
+    });
+
+    it("offers a weekly reserve for every subscription but OpenCode", () => {
+      openTab("Zużycie i wyniki");
+      expect(container.querySelectorAll(".limits li")).toHaveLength(4);
+      expect(container.querySelectorAll('[aria-label^="Rezerwa tygodniowa (%): "]')).toHaveLength(3);
+      expect(container.querySelector('[aria-label="Rezerwa tygodniowa (%): OpenCode"]')).toBeNull();
+    });
+
+    it("saves the hours before a reset, turns them off when cleared and ignores a negative number", () => {
+      const hours = '[aria-label="Najpierw zużyj limit, który odnowi się w ciągu (h), 0 = wyłączone"]';
+      openTab("Zużycie i wyniki");
+      blur(hours, "12");
+      expect(saved().expiringHours).toBe(12);
+      blur(hours, "-1");
+      expect(container.querySelector<HTMLInputElement>(hours)?.value).toBe("12");
+      expect(saved().expiringHours).toBe(12);
+      blur(hours, "");
+      expect(saved().expiringHours).toBe(0);
+    });
+
+    it("keeps the saved numbers when a field holds an unfinished one", () => {
+      const reserve = '[aria-label="Rezerwa tygodniowa (%): Claude Code"]';
+      const hours = '[aria-label="Najpierw zużyj limit, który odnowi się w ciągu (h), 0 = wyłączone"]';
+      openTab("Zużycie i wyniki");
+      blur(reserve, "15");
+      blur(hours, "12");
+      for (const selector of [reserve, hours]) {
+        Object.defineProperty(container.querySelector(selector), "validity", { value: { badInput: true } });
+        blur(selector, "");
+      }
+      expect(saved()).toMatchObject({ weekReserve: { claude: 15 }, expiringHours: 12 });
+    });
+
+    describe("the order the router uses", () => {
+      const shown = () => [...container.querySelectorAll(".pool .provider > span")].map(({ firstChild }) => firstChild?.textContent);
+      const week = (remaining: number, resetsAt: number | null = null) => ({ remaining, at: 1, windows: [{ label: "week", remaining, resetsAt }] });
+      const show = (extra: object, readings: Parameters<typeof currentLimits>[0]) =>
+        act(() => push({ ...LINKED, routing: { ...saved(), ...extra }, limits: currentLimits(readings, {}, Date.now()) }));
+
+      it("shows a reserved agent last and moves the right agent with the arrow", () => {
+        const showReserved = () => show({ weekReserve: { codex: 20 } }, { codex: week(20) });
+        const lift = (name: string) => act(() => container.querySelector<HTMLElement>(`[aria-label="Wcześniej: ${name}"]`)?.click());
+        press("inteligentnie");
+        press("najwięcej limitu");
+        expect(pool()?.providers).toEqual(["codex", "grok", "opencode"]);
+        showReserved();
+        expect(shown()).toEqual(["Grok", "OpenCode", "Codex"]);
+        expect(container.querySelector('[aria-label="Wcześniej: Codex"]')).toBeNull();
+        lift("OpenCode");
+        expect(pool()?.providers).toEqual(["codex", "opencode", "grok"]);
+        showReserved();
+        lift("OpenCode");
+        expect(pool()?.providers).toEqual(["opencode", "codex", "grok"]);
+        showReserved();
+        expect(shown()).toEqual(["OpenCode", "Grok", "Codex"]);
+        lift("Codex");
+        expect(pool()?.providers).toEqual(["codex", "opencode", "grok"]);
+      });
+
+      it("shows an agent first once its limit resets within the hours", () => {
+        show({ expiringHours: 1 }, { codex: week(90), grok: week(40, Date.now() + 90 * 60_000) });
+        expect(shown()[0]).toBe("Codex");
+        act(() => vi.advanceTimersByTime(31 * 60_000));
+        expect(shown()[0]).toBe("Grok");
+      });
+    });
+
     it("shows usage by day, tool and model", async () => {
       const row = { input: 100, output: 100, cacheRead: 800, cacheWrite: 0, cacheLong: 0, requests: 3 };
       const noon = new Date().setHours(12, 0, 0, 0);

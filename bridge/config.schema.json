@@ -181,6 +181,24 @@
           "maximum": 100,
           "description": "Skip a subscription with at most this % left."
         },
+        "weekReserve": {
+          "type": "object",
+          "default": {},
+          "description": "Percent of the weekly limit (for Grok also the monthly one) to keep per subscription. An agent with at most this much left goes last, and a queued task waits for another agent instead. Its weekly limit then blocks only at 0%.",
+          "properties": {
+            "claude": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "codex": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "grok": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "opencode": { "type": "integer", "minimum": 0, "maximum": 100 }
+          },
+          "additionalProperties": false
+        },
+        "expiringHours": {
+          "type": "number",
+          "minimum": 0,
+          "default": 0,
+          "description": "In pools with pick smart, use an agent first when its weekly limit (for Grok also the monthly one) resets within this many hours and at least 30% of it is left. 0 turns it off."
+        },
         "paused": {
           "type": "array",
           "items": {
