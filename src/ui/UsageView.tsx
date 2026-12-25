@@ -84,7 +84,7 @@ function Accounts({ state, text }: Omit<Props, "lang">) {
   const keep = (client: Client, input: HTMLInputElement) => {
     const kept = numberFrom(input.value);
     const { [client]: _old, ...others } = routing.weekReserve;
-    if (kept !== null || input.value.trim() === "") {
+    if (kept !== null || (input.value.trim() === "" && !input.validity.badInput)) {
       save({ ...routing, weekReserve: kept === null ? others : { ...others, [client]: kept } });
     } else {
       input.value = input.defaultValue;
@@ -92,7 +92,7 @@ function Accounts({ state, text }: Omit<Props, "lang">) {
   };
   const expire = (input: HTMLInputElement) => {
     const hours = Number(input.value);
-    if (hours >= 0) {
+    if (hours >= 0 && !input.validity.badInput) {
       save({ ...routing, expiringHours: hours });
     } else {
       input.value = input.defaultValue;

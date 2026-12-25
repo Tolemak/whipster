@@ -630,6 +630,19 @@ describe("App", () => {
       expect(saved().expiringHours).toBe(0);
     });
 
+    it("keeps the saved numbers when a field holds an unfinished one", () => {
+      const reserve = '[aria-label="Rezerwa tygodniowa (%): Claude Code"]';
+      const hours = '[aria-label="Najpierw zużyj limit, który odnowi się w ciągu (h), 0 = wyłączone"]';
+      openTab("Zużycie i wyniki");
+      blur(reserve, "15");
+      blur(hours, "12");
+      for (const selector of [reserve, hours]) {
+        Object.defineProperty(container.querySelector(selector), "validity", { value: { badInput: true } });
+        blur(selector, "");
+      }
+      expect(saved()).toMatchObject({ weekReserve: { claude: 15 }, expiringHours: 12 });
+    });
+
     describe("the order the router uses", () => {
       const shown = () => [...container.querySelectorAll(".pool .provider > span")].map(({ firstChild }) => firstChild?.textContent);
       const week = (remaining: number, resetsAt: number | null = null) => ({ remaining, at: 1, windows: [{ label: "week", remaining, resetsAt }] });
