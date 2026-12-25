@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { arrangeDesk, type Family } from "../core/live.ts";
 import type { AppState } from "../core/types.ts";
 import type { Lang, Messages } from "../i18n.ts";
@@ -62,7 +62,7 @@ function Counts({ state, text, called, all }: Pick<Props, "state" | "text"> & { 
 
 function rejectAll(families: readonly Family[]): void {
   void families.reduce(
-    (before, { root }) => before.then(() => window.whipster.decideChange(root.id, "reject")).catch(() => {}),
+    (before, { root }) => before.then(() => window.whipster.decideChange(root.id, "reject", "", { round: root.rounds, forUser: false })).catch(() => {}),
     Promise.resolve(),
   );
 }
@@ -70,6 +70,7 @@ function rejectAll(families: readonly Family[]): void {
 export function HomeView({ state, text, lang, hit }: Props) {
   const { approvals, sessions, tasks, shift, routing } = state;
   const { called, all, waiting, undecided, working, strays, queued, finished, inactive, ended } = arrangeDesk(sessions, tasks, routing);
+  const [asked, setAsked] = useState<readonly Family[]>([]);
   const shared = { state, text, lang, hit };
   return (
     <div className="home">
@@ -105,8 +106,9 @@ export function HomeView({ state, text, lang, hit }: Props) {
           <div className="reject-all">
             <ConfirmButton
               text={text}
-              words={{ button: text.rejectAll, question: text.askRejectAll(undecided.length), confirm: text.reject }}
-              onConfirm={() => rejectAll(undecided)}
+              words={{ button: text.rejectAll, question: text.askRejectAll(asked.length), confirm: text.reject }}
+              onAsk={() => setAsked(undecided)}
+              onConfirm={() => rejectAll(asked)}
             />
           </div>
           <TaskList families={undecided} text={text} lang={lang} decides />

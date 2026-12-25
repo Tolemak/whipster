@@ -791,7 +791,17 @@ describe("App", () => {
         api.decideChange.mockRejectedValueOnce(new Error("busy"));
         await press("Odrzuć wszystkie");
         await act(async () => confirm()[0]?.click());
-        expect(api.decideChange.mock.calls).toEqual([["2", "reject"], ["1", "reject"]]);
+        expect(api.decideChange.mock.calls).toEqual([["2", "reject", "", { round: 0, forUser: false }], ["1", "reject", "", { round: 0, forUser: false }]]);
+      });
+
+      it("are rejected as they were when the question opened", async () => {
+        await press("Odrzuć wszystkie");
+        const later = [{ ...change, id: "1", endedAt: 1 }, { ...change, id: "2", endedAt: 5, rounds: 1 }, { ...change, id: "4", endedAt: 4 }];
+        act(() => push({ ...STATE, approvals: [], routing, tasks: parseTasks(later) }));
+        expect(list()?.querySelector("summary")?.textContent).toBe("Nierozstrzygnięte zmiany agentów: 3");
+        expect(list()?.querySelector(".confirm strong")?.textContent).toContain("(2)");
+        await act(async () => list()?.querySelector<HTMLButtonElement>(".confirm button")?.click());
+        expect(api.decideChange.mock.calls).toEqual([["2", "reject", "", { round: 0, forUser: false }], ["1", "reject", "", { round: 0, forUser: false }]]);
       });
     });
 

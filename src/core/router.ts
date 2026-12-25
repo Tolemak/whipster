@@ -368,12 +368,14 @@ export class Router {
     }
   }
 
-  async decideByUser(id: string, verdict: unknown, notes: unknown = ""): Promise<void> {
+  async decideByUser(id: string, verdict: unknown, notes: unknown = "", seen?: unknown): Promise<void> {
     const known = oneOf(VERDICTS, verdict);
     const said = asString(notes).trim().slice(0, TEXT_LIMIT);
     const task = this.find(id);
     const isReady = task?.decision === "wait" && !isOpen(task) && !this.settling.has(id);
-    if (known !== null && isReady && (known !== "redo" || said !== "")) {
+    const { round, forUser } = asObject(seen);
+    const isSame = seen === undefined || (task?.rounds === round && task !== undefined && this.isForUser(task) === forUser);
+    if (known !== null && isReady && isSame && (known !== "redo" || said !== "")) {
       await this.decide(id, known, said, { by: "the user", override: said });
     }
   }

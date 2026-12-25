@@ -11,14 +11,19 @@ interface Props {
   readonly name?: string;
   readonly words?: Words;
   readonly text: Messages;
+  readonly onAsk?: () => void;
   readonly onConfirm: () => void;
   readonly short?: boolean;
 }
 
-export function ConfirmButton({ name = "", text, onConfirm, short = false, words }: Props) {
+export function ConfirmButton({ name = "", text, onAsk, onConfirm, short = false, words }: Props) {
   const said = words ?? { button: text.removeFlow, question: text.askRemove(name), confirm: text.remove };
   const [isAsking, setAsking] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
+  const ask = () => {
+    onAsk?.();
+    setAsking(true);
+  };
   const cancel = () => {
     setAsking(false);
     trigger.current?.focus();
@@ -35,7 +40,7 @@ export function ConfirmButton({ name = "", text, onConfirm, short = false, words
         className={short ? "close" : undefined}
         aria-label={short ? `${text.remove}: ${name}` : undefined}
         aria-expanded={isAsking}
-        onClick={() => setAsking(true)}
+        onClick={ask}
       >
         {short ? "×" : said.button}
       </button>

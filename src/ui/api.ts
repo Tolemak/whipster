@@ -2,6 +2,11 @@ import type { Routing } from "../core/flow.ts";
 import type { UsageReport } from "../core/usage.ts";
 import type { AppState, Choice, Client, Settings } from "../core/types.ts";
 
+export interface SeenChange {
+  readonly round: number;
+  readonly forUser: boolean;
+}
+
 export interface WhipsterApi {
   getState(): Promise<AppState>;
   onState(listener: (state: AppState) => void): () => void;
@@ -13,7 +18,7 @@ export interface WhipsterApi {
   setRouterConnected(client: Client, connected: boolean): Promise<void>;
   saveRouting(routing: Routing): Promise<void>;
   cancelTask(id: string): Promise<void>;
-  decideChange(id: string, verdict: "accept" | "redo" | "reject", notes?: string): Promise<void>;
+  decideChange(id: string, verdict: "accept" | "redo" | "reject", notes?: string, seen?: SeenChange): Promise<void>;
   openConfig(): Promise<void>;
   refreshLimits(): Promise<void>;
   getUsage(): Promise<UsageReport>;

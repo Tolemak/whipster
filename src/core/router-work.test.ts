@@ -727,6 +727,29 @@ describe("a decision about a change", () => {
     expect(settle).toHaveBeenCalledTimes(1);
   });
 
+  it("is skipped when the user decides about an older state of the list", async () => {
+    const seen = { round: 0, forUser: false };
+    await work();
+    await decide("redo", "Add prices");
+    end(1, changed);
+    await router.decideByUser("1", "reject", "", seen);
+    routing = flow({ decider: "user" });
+    await router.decideByUser("1", "reject", "", { ...seen, round: 1 });
+    expect(settle).not.toHaveBeenCalled();
+    expect(router.snapshot()[0]).toMatchObject({ decision: "wait", rounds: 1, place: "C:/runs/a" });
+    routing = flow();
+    await router.decideByUser("1", "reject", "", { ...seen, round: 1 });
+    expect(router.snapshot()[0]).toMatchObject({ decision: "reject", place: "" });
+  });
+
+  it("stays as the lead made it when the user rejects an older list", async () => {
+    await work();
+    await decide("accept");
+    await router.decideByUser("1", "reject", "", { round: 0, forUser: false });
+    expect(settle.mock.calls).toEqual([[FOLDER, "C:/runs/a", "accept", undefined]]);
+    expect(router.snapshot()[0]).toMatchObject({ decision: "accept" });
+  });
+
   describe("made by another agent", () => {
     beforeEach(() => {
       routing = flow({ decider: "grok" });
