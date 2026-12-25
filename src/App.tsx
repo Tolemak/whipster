@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { isWaiting } from "./core/live.ts";
+import { waitsForUser } from "./core/live.ts";
 import type { AppState } from "./core/types.ts";
 import { initialLang, isLang, MESSAGES, type Lang, type Messages } from "./i18n.ts";
 import { APP_NAME, AUTHOR_URL, LANG_KEY, REPO_URL, THEME_KEY } from "./keys.ts";
@@ -34,7 +34,7 @@ function prefersDark(): boolean {
 }
 
 function waitingIn(state: AppState | null): number {
-  return state === null ? 0 : state.approvals.length + state.tasks.filter(isWaiting).length;
+  return state === null ? 0 : state.approvals.length + state.tasks.filter((task) => waitsForUser(task, state.routing)).length;
 }
 
 function Panel({ tab, state, text, lang, hit, onTab }: PanelProps) {

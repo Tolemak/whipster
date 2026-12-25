@@ -4,8 +4,9 @@ import { canOverride, isOpen, type CheckFailure, type RouterTask } from "../core
 import { isWaiting, startOf, type Family } from "../core/live.ts";
 import { CLIENT_NAMES, SOURCE_NAMES, type Lang, type Messages } from "../i18n.ts";
 import { duration } from "./duration.ts";
-import { folderName } from "./folder.ts";
+import { projectName } from "./folder.ts";
 import { PagedList } from "./PagedList.tsx";
+import { titleOf } from "./title.ts";
 import "./TaskList.css";
 
 interface Words {
@@ -30,7 +31,7 @@ function detailsOf(task: RouterTask, text: Messages, lang: Lang): string {
   const reason = task.stopReason ?? task.failure;
   const failure = reason === null ? [] : [reason === "permission" || reason === "max-turns" || reason === "no-report" ? text.stops[reason] : text.failures[reason]];
   const decision = task.decision === null ? [] : [task.override === undefined ? text.decisions[task.decision] : text.overridden];
-  const place = [task.role, folderName(task.cwd)].filter((part) => part !== "");
+  const place = [task.role, projectName(task)].filter((part) => part !== "");
   return ["", ...spent, ...tokens, ...failure, ...decision, ...place].join(" · ");
 }
 
@@ -120,10 +121,12 @@ function Progress({ task, text }: { readonly task: RouterTask; readonly text: Me
 }
 
 function Task({ task, text, lang, decides = false, children }: TaskProps) {
+  const title = titleOf(task);
   const preset = PRESETS.find((name) => name === task.kind);
   return (
     <li className={task.state}>
       <b>{text.taskStates[task.state]}</b>
+      {title !== "" && <strong>{title}</strong>}
       <span title={task.cwd}>
         {task.parentId !== null && `${text.partFrom} `}
         {SOURCE_NAMES[task.fromSource]} → {SOURCE_NAMES[task.toSource]} · {preset === undefined ? task.kind : text.presets[preset]}
@@ -138,7 +141,8 @@ function Task({ task, text, lang, decides = false, children }: TaskProps) {
       )}
       {task.text !== "" && (
         <details className="order">
-          <summary>{task.text}</summary>
+          <summary>{text.fullTask}</summary>
+          <pre>{task.text}</pre>
         </details>
       )}
       {task.checkFailure !== undefined && <FailedCheck failure={task.checkFailure} text={text} />}

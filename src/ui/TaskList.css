@@ -16,6 +16,11 @@
   overflow-wrap: anywhere;
 }
 
+.tasks li > strong,
+.tasks li > span {
+  grid-column: 2;
+}
+
 .tasks li > button {
   grid-column: 2;
   justify-self: start;
@@ -41,10 +46,6 @@
 
 .tasks summary {
   cursor: pointer;
-}
-
-.tasks .order[open] > summary {
-  white-space: pre-wrap;
 }
 
 .tasks .ended > .parts {

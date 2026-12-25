@@ -3,7 +3,7 @@ import type { arrangeDesk } from "../core/live.ts";
 import { isInside } from "../core/policy.ts";
 import type { AppState, Session } from "../core/types.ts";
 import { SOURCE_NAMES, type Lang, type Messages } from "../i18n.ts";
-import { folderName } from "./folder.ts";
+import { projectName } from "./folder.ts";
 import type { Hit } from "./Overseer.tsx";
 import { PagedList } from "./PagedList.tsx";
 import { TaskList } from "./TaskList.tsx";
@@ -68,11 +68,12 @@ function SessionRow({ row: { session, called, families }, state, text, lang, hit
   const [isLost, setLost] = useState(false);
   const show = async () => setLost(!(await window.whipster.showSession(session.id)));
   const allowed = canWhip(session, state);
+  const name = projectName(session) || session.id;
   const isAway = session.inactive === true && families.length === 0;
   return (
     <li data-session={session.id} className={`${session.source.split("-")[0]} ${isAway ? "inactive" : session.state}${blowOf(session, hit)}`}>
       <div className="who">
-        <strong title={session.cwd}>{folderName(session.cwd) || session.id}</strong>
+        <strong title={[name, session.cwd].filter(Boolean).join("\n")}>{name}</strong>
         <span className="source">{SOURCE_NAMES[session.source]}</span>
         <em>{isAway ? text.inactive : text.states[session.state]}</em>
       </div>

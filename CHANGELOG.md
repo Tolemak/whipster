@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- **Waiting for you** holds and counts only what you decide: approvals and changes of pools where you decide. Changes left to an agent are in a closed list, **Undecided changes of agents**, where you can still decide about each one or reject all.
+- A task shows a short title, which agents now give in `send_task`. The full text opens on a click.
+- Sessions, tasks and the figures next to the catgirl are named after the Git repository, also in a worktree. The full path is in the tooltip.
+
 ## 0.2.0 - 2026-12-24
 
 The first public version. 0.1.0 stayed a draft.

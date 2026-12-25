@@ -43,6 +43,7 @@ export interface Session {
   readonly id: string;
   readonly source: Source;
   readonly cwd: string;
+  readonly project?: string;
   readonly root?: string;
   readonly state: SessionState;
   readonly tasks: readonly Task[];

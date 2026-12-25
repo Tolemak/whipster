@@ -1,7 +1,7 @@
 import type { RouterTask } from "../core/ledger.ts";
 import { startOf } from "../core/live.ts";
 import type { Session, Source } from "../core/types.ts";
-import { folderName } from "./folder.ts";
+import { projectName } from "./folder.ts";
 import { REACH, type Roamer } from "./roamer.ts";
 
 export interface Actor {
@@ -56,16 +56,16 @@ export function castOf(sessions: readonly Session[], tasks: readonly RouterTask[
   const ids = new Set(sessions.map(({ id }) => id));
   const present = sessions
     .filter(({ state, inactive }) => inactive !== true && state !== "idle")
-    .map(({ id, source, cwd, state, quietMinutes }) => ({
+    .map(({ id, source, cwd, project = "", state, quietMinutes }) => ({
       id,
-      name: shortName(folderName(cwd) || id),
+      name: shortName(projectName({ cwd, project }) || id),
       tint: tintOf(source),
       quiet: state === "working" && quietMinutes > 0,
       waiting: state === "waiting",
     }));
   const called = tasks
     .filter((task) => task.background && task.state === "working" && startOf(task) !== null && task.endedAt === null && !ids.has(task.to))
-    .map(({ id, to, toSource, cwd }) => ({ id: to || id, name: shortName(folderName(cwd) || id), tint: tintOf(toSource), quiet: false, waiting: false }));
+    .map(({ id, to, toSource, cwd, project = "" }) => ({ id: to || id, name: shortName(projectName({ cwd, project }) || id), tint: tintOf(toSource), quiet: false, waiting: false }));
   return [...present, ...called];
 }
 

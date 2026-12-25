@@ -73,7 +73,10 @@
 .sessions .who strong {
   font-size: 1.15rem;
   line-height: 1.2;
-  overflow-wrap: anywhere;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .sessions em {

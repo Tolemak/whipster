@@ -226,6 +226,15 @@ export function activeFlow(routing: Routing): Flow | null {
   return routing.flows.find(({ id }) => id === routing.active) ?? null;
 }
 
+export function poolOf(routing: Routing, task: { readonly flow: string; readonly pool: string }): Pool | undefined {
+  const flow = activeFlow(routing) === null ? undefined : routing.flows.find(({ id }) => id === task.flow);
+  return flow === undefined ? undefined : routesOf(flow).find(({ id }) => id === task.pool);
+}
+
+export function isForUser(routing: Routing, task: { readonly flow: string; readonly pool: string }): boolean {
+  return (poolOf(routing, task)?.decider ?? "user") === "user";
+}
+
 export function isUsable(source: Source, routing: Routing, limits: Limits): boolean {
   const client = clientOf(source);
   const left = remainingOf(limits, client);

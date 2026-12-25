@@ -1,3 +1,4 @@
+import { isForUser, type Routing } from "./flow.ts";
 import { isOpen, type RouterTask } from "./ledger.ts";
 import type { Session } from "./types.ts";
 
@@ -19,6 +20,8 @@ interface Staged extends Family {
 const isAtWork = ({ state }: Listed): boolean => state === "working" || state === "waiting";
 
 export const isWaiting = (task: RouterTask): boolean => task.decision === "wait" && !isOpen(task);
+
+export const waitsForUser = (task: RouterTask, routing: Routing): boolean => isWaiting(task) && isForUser(routing, task);
 
 export const startOf = ({ judge, startedAt }: RouterTask): number | null => judge?.startedAt ?? startedAt;
 
@@ -89,7 +92,7 @@ export function arrangeTasks(tasks: readonly RouterTask[], sessions: readonly Li
   return { waiting: at("waiting"), working: at("working"), queued: at("queued"), ended: at("ended") };
 }
 
-export function arrangeDesk<T extends Listed>(sessions: readonly T[], tasks: readonly RouterTask[]) {
+export function arrangeDesk<T extends Listed>(sessions: readonly T[], tasks: readonly RouterTask[], routing: Routing) {
   const { called: running, all, groups, inactive } = liveAgents(sessions, tasks);
   const { waiting, working, queued, ended } = arrangeTasks(tasks, sessions);
   const ids = new Set(sessions.map(({ id }) => id));
@@ -103,7 +106,8 @@ export function arrangeDesk<T extends Listed>(sessions: readonly T[], tasks: rea
   return {
     called: running,
     all,
-    waiting,
+    waiting: waiting.filter(({ root }) => isForUser(routing, root)),
+    undecided: waiting.filter(({ root }) => !isForUser(routing, root)),
     working: rows.filter(isBusy),
     strays: working.filter(({ root }) => !ids.has(root.from)),
     queued,

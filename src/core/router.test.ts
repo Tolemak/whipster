@@ -70,6 +70,25 @@ beforeEach(() => {
   router = new Router(options());
 });
 
+describe("task titles", () => {
+  it("keeps the title of a task after a restart and still loads a task saved without one", async () => {
+    await send(lead, { title: "  Cart prices " });
+    const { tasks, ...rest } = router.saved() as { tasks: readonly object[] };
+    const { title: _title, ...old } = tasks[0] as { title: string };
+    const again = new Router({ ...options(), saved: { ...rest, tasks: [...tasks, { ...old, id: "2" }] } });
+    expect(again.snapshot().map(({ id, title, brief }) => [id, title, brief])).toEqual([
+      ["1", "Cart prices", "Test the cart"],
+      ["2", undefined, "Test the cart"],
+    ]);
+  });
+
+  it.each([["a second line", "Cart\nprices"], ["81 characters", "a".repeat(81)]])("refuses a title with %s and sends nothing", async (_name, title) => {
+    expect(await send(lead, { title })).toEqual({ error: true, text: "Give a title in one line of at most 80 characters." });
+    expect(router.snapshot()).toEqual([]);
+    expect((await send(lead, { title: "a".repeat(80) })).error).toBe(false);
+  });
+});
+
 describe("roles and task ratings", () => {
   const roles = () => new Map([["example-role", () => "Example instructions\n"], ["example-2", () => "Other instructions"]]);
 
