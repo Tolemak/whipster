@@ -32,6 +32,7 @@ describe("the folder of a task from a session that moved into a worktree", () =>
   let menu: string;
   let tree: string;
   let server: Server;
+  let router: Router;
   let port: number;
 
   function addWorktree(repo: string, folder: string): void {
@@ -81,7 +82,7 @@ describe("the folder of a task from a session that moved into a worktree", () =>
       now: Date.now,
       waitMs: 5000,
     });
-    const router = new Router({
+    router = new Router({
       routing: () =>
         parseRouting({
           active: "f",
@@ -147,6 +148,7 @@ describe("the folder of a task from a session that moved into a worktree", () =>
     await post("/hook/claude", { hook_event_name: event, tool_name: tool, session_id: MOVED.session, pid: MOVED.hook, cwd: projects });
     expect(await send()).toMatchObject({ error: false });
     expect(folders()).toEqual([projects]);
+    expect(router.saved()).toMatchObject({ tasks: [{ from: `claude-desktop:${MOVED.session}` }] });
   });
 
   it("is that worktree when no folder is given, even while another session works in a project of the opening folder", async () => {
