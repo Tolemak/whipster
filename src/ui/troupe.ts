@@ -113,7 +113,7 @@ export class Troupe {
   private wait = STRIKE_GAP_S;
   private readonly random: () => number;
 
-  constructor(random: () => number = Math.random) {
+  constructor(random: () => number = () => Math.random()) {
     this.random = random;
   }
 
