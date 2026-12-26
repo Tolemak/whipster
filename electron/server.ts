@@ -114,7 +114,7 @@ async function route(client: Client, payload: unknown, bridge: Bridge, signal: A
     if (raw.tool === "send_task") {
       found.forEach(({ id }) => bridge.router.release(id));
     }
-    return { text: "Whipster cannot tell which session this is. Connect the tool in Whipster and start a new session.", error: true };
+    return { text: "Whipster cannot tell which session this is. Send one more message in this session. If that doesn't help, connect the tool in Whipster and start a new session.", error: true };
   }
   const session = bridge.supervisor.notice(match);
   const opened = bridge.supervisor.openingOf(session.id, asString(raw.cwd), isOpening);
