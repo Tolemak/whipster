@@ -631,7 +631,15 @@ export class Router {
     const able = this.able(pool, session.source, asString(args.to));
     const target = pool.background ? null : this.openSession(place, able);
     const connected = target === null ? this.launchable(able) : [target.source];
-    let takers = delegate ? this.delegators(connected, check, output) : connected;
+    const eligible = (sources: readonly Source[]) => {
+      const candidates = delegate ? this.delegators(sources, check, output) : sources;
+      const available = candidates.filter((source) => this.canShare(source, share));
+      if (available.length === 0) {
+        throw new BadCall(`Cannot use share with ${candidates.join(", ")} because their own commands in the config file create the worktrees. Send without share and install dependencies in the check, or choose another agent.`);
+      }
+      return available;
+    };
+    let takers = eligible(connected);
     const free = () => {
       const source = manager === undefined ? undefined : this.freeNow(takers, place.cwd, output, manager.id);
       if (manager !== undefined && source === undefined) {
@@ -678,12 +686,12 @@ export class Router {
       if (now?.id !== flow.id) {
         throw new RouterError("The flow changed while waiting for the approval. Send the task again.");
       }
-      if (manager !== undefined) {
+      if (manager !== undefined || share.length > 0) {
         const route = routesOf(now).find(({ id }) => id === pool.id);
         if (!route?.background) {
           throw new RouterError("The pool of this part changed while waiting for the approval. Send it again.");
         }
-        takers = this.launchable(this.able(route, session.source, asString(args.to)));
+        takers = eligible(this.launchable(this.able(route, session.source, asString(args.to))));
       }
     }
     if (remembers) {
@@ -1152,6 +1160,7 @@ export class Router {
         (task.wanted === null || task.wanted === source) &&
         !task.failed.includes(source) &&
         this.options.canLaunch(clientOf(source)) &&
+        this.canShare(source, task.share) &&
         (!task.delegate || this.canPassOn(source, task.check, task.output)),
     );
   }
@@ -1223,6 +1232,10 @@ export class Router {
       throw new RouterError(`Not connected: ${able.join(", ")}. The user can connect them in the Settings tab of Whipster.`);
     }
     return connected;
+  }
+
+  private canShare(source: Source, share: readonly string[]): boolean {
+    return share.length === 0 || this.options.runners?.()[clientOf(source)] === undefined;
   }
 
   private canPassOn(source: Source, check: string, output: string): boolean {

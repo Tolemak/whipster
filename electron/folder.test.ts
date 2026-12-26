@@ -32,6 +32,7 @@ describe("the folder of a task from a session that moved into a worktree", () =>
   let menu: string;
   let tree: string;
   let server: Server;
+  let router: Router;
   let port: number;
 
   function addWorktree(repo: string, folder: string): void {
@@ -66,6 +67,13 @@ describe("the folder of a task from a session that moved into a worktree", () =>
     addWorktree(join(projects, "shop"), tree);
     launch.mockClear();
     listProcesses.mockReset().mockResolvedValue(PROCESSES);
+    await startBridge();
+    await prompt(MOVED, projects);
+    await prompt(MOVED, tree);
+    await prompt(NEIGHBOUR, menu);
+  });
+
+  async function startBridge(): Promise<void> {
     const windows = new SessionWindows("win32", listProcesses, () => true);
     const supervisor = new Supervisor({
       settings: () => parseSettings({ folders: [projects] }),
@@ -74,7 +82,7 @@ describe("the folder of a task from a session that moved into a worktree", () =>
       now: Date.now,
       waitMs: 5000,
     });
-    const router = new Router({
+    router = new Router({
       routing: () =>
         parseRouting({
           active: "f",
@@ -103,18 +111,44 @@ describe("the folder of a task from a session that moved into a worktree", () =>
     });
     server = createBridgeServer({ supervisor, windows, router, token: TOKEN, bridgeHash: "", onTurnEnd: () => {} });
     port = await listen(server);
-    await prompt(MOVED, projects);
-    await prompt(MOVED, tree);
-    await prompt(NEIGHBOUR, menu);
-  });
+  }
 
-  afterEach(async () => {
+  async function closeBridge(): Promise<void> {
     const closed = new Promise((resolve) => {
       server.close(resolve);
     });
     server.closeAllConnections();
     await closed;
+  }
+
+  afterEach(async () => {
+    await closeBridge();
     await removeHome(home);
+  });
+
+  it.each([
+    ["UserPromptSubmit", ""],
+    ["PreToolUse", "Agent"],
+    ["PostToolUse", "TaskCreate"],
+  ])("recognizes the caller after %s following a restart with two sessions in the same folder", async (event, tool) => {
+    await prompt(MOVED, projects);
+    await prompt(NEIGHBOUR, projects);
+    await closeBridge();
+    await startBridge();
+
+    const refused = {
+      error: true,
+      text: expect.stringContaining("Whipster cannot tell which session this is. Send one more message in this session. If that doesn't help, connect the tool in Whipster and start a new session."),
+    };
+    expect(await send()).toMatchObject(refused);
+    await prompt(NEIGHBOUR, projects);
+    expect(await send()).toMatchObject(refused);
+    expect(folders()).toEqual([]);
+
+    await post("/hook/claude", { hook_event_name: event, tool_name: tool, session_id: MOVED.session, pid: MOVED.hook, cwd: projects });
+    expect(await send()).toMatchObject({ error: false });
+    expect(folders()).toEqual([projects]);
+    expect(router.saved()).toMatchObject({ tasks: [{ from: `claude-desktop:${MOVED.session}` }] });
   });
 
   it("is that worktree when no folder is given, even while another session works in a project of the opening folder", async () => {

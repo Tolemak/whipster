@@ -7,6 +7,8 @@
 - Sessions, tasks and the figures next to the catgirl are named after the Git repository, also in a worktree. The full path is in the tooltip.
 - Two new settings in the **Usage and results** tab, both off by default: a weekly reserve per subscription, below which an agent goes last, and hours before a reset in which smart pools use up a limit first.
 - The **Router** tab shows agents in the order these settings give, and the arrow in a pool with your own order moves the right agent.
+- A task with shared folders goes to an agent that can take them, and Whipster refuses it before asking you when there is none. Until now such a task could start and fail.
+- After a restart of the app, an agent learns that one more message in its session brings the link back, instead of being told to start a new session.
 
 ## 0.2.0 - 2026-12-24
 

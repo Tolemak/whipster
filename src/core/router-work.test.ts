@@ -687,7 +687,43 @@ describe("the check command", () => {
     expect(parseTasks(asObject(router.saved()).tasks)[0]).toMatchObject({ output: "var/research/", share: [] });
   });
 
+  it("skips an agent with its own command for shared folders", async () => {
+    runners = { codex: OWN };
+    await send({ check: "npm run known", share: ["var"] });
+    end(0, { failure: "limit" });
+    expect(clients()).toEqual(["grok"]);
+  });
+
+  it("checks custom commands again after approval for shared folders", async () => {
+    routing = flow({ ask: true });
+    runners = {};
+    confirm.mockImplementationOnce(async () => {
+      runners = { codex: OWN };
+      return "allow";
+    });
+    await send({ check: "npm run known", share: ["var"] });
+    expect(clients()).toEqual(["grok"]);
+  });
+
+  it.each(["", "codex"])("refuses share before asking or launching with to='%s'", async (to) => {
+    routing = flow({ ask: true });
+    if (to !== "") {
+      runners = { codex: OWN };
+    }
+    const result = await send({ to, check: "npm test", share: ["var"] });
+    expect(result).toEqual({ error: true, text: expect.stringContaining("Send without share") });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("keeps an agent with its own command without share", async () => {
+    runners = { codex: OWN };
+    await send({ check: "npm run known" });
+    expect(clients()).toEqual(["codex"]);
+  });
+
   it("links the shared folders and says so", async () => {
+    runners = {};
     await send({ check: "npm run known", share: ["var/", ".venv", "var"] });
     expect(confirm).not.toHaveBeenCalled();
     expect(launch.mock.calls[0]?.[0].share).toEqual(["var", ".venv"]);
