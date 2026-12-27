@@ -62,6 +62,6 @@ Whipster to niezależny projekt, niepowiązany z Anthropic, OpenAI, xAI ani Open
 
 ## Usuwanie
 
-Żeby usunąć Whipstera, najpierw kliknij **Odłącz** i **Odłącz router** przy każdym narzędziu, wyłącz w **Ustawieniach** start razem z systemem, a potem odinstaluj aplikację. Inaczej hooki zostaną w narzędziach, a w Linuksie także wpis autostartu.
+Żeby usunąć Whipstera, najpierw kliknij **Odłącz** przy każdym narzędziu i **Odłącz router** tam, gdzie jest, wyłącz w **Ustawieniach** start razem z systemem, a potem odinstaluj aplikację. Inaczej hooki zostaną w narzędziach, a w Linuksie także wpis autostartu.
 
 Zanim usuniesz `~/.whipster`, zajrzyj do `~/.whipster/runs`: są tam zmiany, o których nie zdecydowano, i odłożone łatki. Kopie `.whipster.bak` obok plików ustawień narzędzi zostają; usuń je, gdy nie będą już potrzebne.
