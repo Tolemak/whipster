@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRouting } from "../src/core/flow.ts";
 import { currentLimits } from "../src/core/limits.ts";
 import { Router, type RouterOptions } from "../src/core/router.ts";
+import { asObject } from "../src/core/json.ts";
 import { isInside } from "../src/core/policy.ts";
 import { parseSettings } from "../src/core/settings.ts";
 import { Supervisor } from "../src/core/supervisor.ts";
@@ -722,6 +723,18 @@ describe("integrations", () => {
     expect(() => connect("claude", places)).toThrow("hooks.Stop is not a list");
     expect(readFileSync(path, "utf8")).toBe(before);
     expect(existsSync(`${path}.whipster.bak`)).toBe(false);
+  });
+
+  it("reports a connected tool whose hooks cannot be upgraded", async () => {
+    connect("claude", places);
+    const path = configPath("claude", home);
+    const config = readJson(path);
+    writeJson(path, { ...config, hooks: { ...asObject(config.hooks), Stop: null } });
+    const before = readFileSync(path, "utf8");
+    expect(upgradeHooks(places)).toEqual([]);
+    const problems = await connectAll(["claude"], places, () => Promise.resolve(""));
+    expect(problems).toEqual([expect.stringContaining("hooks.Stop is not a list")]);
+    expect(readFileSync(path, "utf8")).toBe(before);
   });
 
   it("refuses to touch a config it cannot read", () => {

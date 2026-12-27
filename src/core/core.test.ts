@@ -137,6 +137,7 @@ describe("hook configuration", () => {
     'node "C:\\tools\\my whipster-hook.mjs"',
     "node '/tools/my whipster-hook.mjs'",
     "node /tools/whipster-hook.mjs.old",
+    'node C:/tools/"whipster-hook.mjs".old',
     'node "/tools/whipster-hook.mjs/run.mjs"',
     "node /tools/whipster-hookXmjs",
   ])("leaves the foreign hook %s alone", (command) => {

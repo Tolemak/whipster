@@ -54,20 +54,24 @@ export function connect(client: Client, places: Places): void {
 export function upgradeHooks(places: Places): readonly Client[] {
   const hooked = CLIENTS.filter((client): client is HookClient => client !== "opencode" && isConnected(client, places.home));
   return hooked.filter((client) => {
-    const path = configPath(client, places.home);
     try {
-      const current = readJson(path);
-      const next = addHooks(current, client, join(places.data, HOOK_FILE));
-      if (JSON.stringify(next) === JSON.stringify(current)) {
-        return false;
-      }
-      backup(path);
-      writeJson(path, next);
-      return true;
+      return upgrade(client, places);
     } catch {
       return false;
     }
   });
+}
+
+function upgrade(client: HookClient, places: Places): boolean {
+  const path = configPath(client, places.home);
+  const current = readJson(path);
+  const next = addHooks(current, client, join(places.data, HOOK_FILE));
+  if (JSON.stringify(next) === JSON.stringify(current)) {
+    return false;
+  }
+  backup(path);
+  writeJson(path, next);
+  return true;
 }
 
 export function disconnect(client: Client, places: Places): void {
@@ -168,6 +172,8 @@ export async function connectAll(clients: readonly Client[], places: Places, run
       try {
         if (!isConnected(client, places.home)) {
           connect(client, places);
+        } else if (client !== "opencode") {
+          upgrade(client, places);
         }
         if (client !== "opencode") {
           await addRouter(client, places, run);

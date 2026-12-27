@@ -5,7 +5,7 @@ export const HOOK_FILE = "whipster-hook.mjs";
 export type HookClient = Exclude<Client, "opencode">;
 
 const TASK_TOOLS = "TodoWrite|TaskCreate|TaskUpdate|update_plan|mcp__ccd_turn__update_plan";
-const COMMAND_WORDS = /"[^"]*"|'[^']*'|[^\s"']+/gu;
+const COMMAND_WORDS = /(?:"[^"]*"|'[^']*'|[^\s"'])+/gu;
 const APPROVAL_TIMEOUT = 70;
 const COMMON = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd"] as const;
 const EVENTS: Readonly<Record<HookClient, readonly string[]>> = {
@@ -32,7 +32,7 @@ function timeoutOf(event: string): number {
 
 function isOurs(hook: unknown): boolean {
   const words = asString(asObject(hook).command).match(COMMAND_WORDS) ?? [];
-  return words.some((word) => word.replace(/^(["'])(.*)\1$/u, "$2").split(/[\\/]/u).at(-1) === HOOK_FILE);
+  return words.some((word) => word.replace(/"([^"]*)"|'([^']*)'/gu, "$1$2").split(/[\\/]/u).at(-1) === HOOK_FILE);
 }
 
 function withoutOurs(groups: readonly unknown[]): readonly unknown[] {
