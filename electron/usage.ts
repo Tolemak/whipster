@@ -12,7 +12,7 @@ import { killTree } from "./jobs.ts";
 
 const COMMAND_TIMEOUT_MS = 20_000;
 const EXIT_GRACE_MS = 1000;
-const CLAUDE_COMMAND = 'claude -p "/usage" --output-format json --setting-sources ""';
+const CLAUDE_COMMAND = 'claude -p "/usage" --output-format json --setting-sources "" --no-session-persistence';
 
 export type LoggedClient = "claude" | "codex";
 
