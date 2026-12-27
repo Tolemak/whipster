@@ -8,7 +8,13 @@
 - The hooks that link Whipster to your agents run `node`, so they need Node.js 24 or newer on `PATH`. **Connect** tells you when it is missing.
 - Whipster starts with the system and waits in the tray. You can turn both off in **Settings**.
 
-Open the panel from the tray icon and press **Connect** next to a tool. Whipster shows the file it will change and keeps a `.whipster.bak` copy. Codex asks you to trust the new hooks in `/hooks`; Grok runs hooks only in trusted folders. `npm run demo` in a second terminal shows it without any agent. Approvals and the whip are on only for Claude Desktop until you turn on other tools.
+1. Start Whipster. The panel opens by itself. When Whipster started with the system, click its tray icon.
+2. In **Settings**, under **Connections**, press **Connect** next to a tool. Whipster shows the file it will change and asks you to confirm. It keeps a `.whipster.bak` copy of an existing file; for OpenCode it adds its own plugin file, without a copy.
+3. Start a new session in the tool and send it a prompt. Codex asks you to trust the new hooks in `/hooks`; Grok runs hooks only in trusted folders.
+4. Open **Dashboard**. The session is under **At work** until its turn ends, then under **Finished sessions**.
+5. Approvals and the whip start on only for Claude Desktop. For other tools, tick **Handle approvals** and **Use the whip** in **Settings**, under **Approvals and whip**. Grok has no approvals.
+
+To see it without any agent, run `npm run demo` in a second terminal while Whipster is open. You need the [sources](../README.md#install) for this; the installer does not include it.
 
 ## What it does
 
@@ -21,8 +27,6 @@ Open the panel from the tray icon and press **Connect** next to a tool. Whipster
 
 ![Whipster asking about a command](approval.png)
 
-![The catgirl walks on the desktop and cracks her whip](desktop.png)
-
 | Tool | Sessions | Approvals | Whip |
 | --- | --- | --- | --- |
 | Claude Code (desktop, CLI, IDE) | yes | yes | yes |
@@ -30,13 +34,20 @@ Open the panel from the tray icon and press **Connect** next to a tool. Whipster
 | Grok | yes | no, Grok has no hook for it | yes |
 | OpenCode 1.x | yes | yes | yes |
 
-Only the whip in Claude Code desktop is confirmed live, the rest with simulated events.
+The table says what Whipster supports, not what was tried live. Tried with real tools so far:
+
+- Claude Code passed a task to Codex in the background, with approval, a separate worktree, the check and the report.
+- The whip sent a real Claude Code session in the desktop app back to work.
+- Whipster ran [without a window](headless.md) on Ubuntu 26.04, with Claude Code and Codex as background workers.
+- A task went to an open session with a real Claude Code and a simulated Codex.
+
+Grok and OpenCode have not been tried as background workers yet. Everything else was tested with simulated events.
 
 ## Router and usage
 
 The **Router** tab passes work between your agents: you make pools, such as tests or reviews, and a free agent with plenty of limit left takes the task, in the background or in its open session. Details: [router, settings and roles](router.md) and [background commands](runners.md).
 
-The **Usage** tab shows what is left of each subscription and an estimated cost at API prices: [usage](usage.md).
+The **Usage and results** tab shows what is left of each subscription and an estimated cost at API prices: [usage](usage.md).
 
 ## Safety
 
@@ -51,4 +62,6 @@ Whipster is an independent project, not affiliated with Anthropic, OpenAI, xAI o
 
 ## Remove
 
-To remove Whipster, first press **Disconnect** and **Disconnect router** next to each tool, then uninstall the app and delete `~/.whipster`. Otherwise the hooks stay in the tools.
+To remove Whipster, first press **Disconnect** and **Disconnect router** next to each tool, turn off the start with the system in **Settings**, then uninstall the app. Otherwise the hooks stay in the tools, and on Linux the start entry stays too.
+
+Before you delete `~/.whipster`, look into `~/.whipster/runs`: changes you have not decided about and patches that were put aside are kept there. The `.whipster.bak` copies next to the settings files of your tools stay; delete them when you no longer need them.

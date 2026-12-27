@@ -1,6 +1,6 @@
 # Uruchomienie bez okna
 
-Na serwerze bez pulpitu uruchom Whipstera z `--headless`: bez ikony w zasobniku, panelu i powiadomień, a mostek i Router działają dalej. Nikt nie kliknie w panelu, więc prośba, która czekałaby tam na odpowiedź, jest od razu odrzucana, chyba że dopuszczają ją reguły (komendy z listy, pule, które nie pytają, zapamiętane sprawdzenia). W puli, która nie pyta i w której decyduje agent, zwykłe sprawdzenia działają, a odrzucane są tylko [niebezpieczne](router.pl.md#komendy-sprawdzające). Odmowa podaje słowo, które ją wywołało, i mówi, jak poprawić sprawdzenie, żeby agent mógł wysłać zadanie ponownie. Narzędzia z wyłączonymi zatwierdzeniami w Whipsterze dalej pytają we własnym oknie. Pula, w której to ty decydujesz o gotowych zmianach, czeka na ciebie bez końca, więc ustaw w niej decyzję agenta prowadzącego. Router ustaw w `~/.whipster/config.json`.
+Na serwerze bez pulpitu uruchom Whipstera z `--headless`: bez ikony w zasobniku, panelu i powiadomień, a mostek i Router działają dalej. Nikt nie kliknie w panelu, więc prośba, która czekałaby tam na odpowiedź, jest od razu odrzucana, chyba że dopuszczają ją reguły (komendy z listy, zbiorniki, które nie pytają, zapamiętane sprawdzenia). W zbiorniku, który nie pyta i w którym decyduje agent, zwykłe sprawdzenia działają, a odrzucane są tylko [niebezpieczne](router.pl.md#komendy-sprawdzające). Odmowa podaje słowo, które ją wywołało, i mówi, jak poprawić sprawdzenie, żeby agent mógł wysłać zadanie ponownie. Narzędzia, dla których zgody są w Whipsterze wyłączone, dalej pytają we własnym oknie. Zbiornik, w którym to Ty decydujesz o gotowych zmianach, czeka na Ciebie bez końca, więc ustaw w nim, że decyduje prowadzący. Router ustaw w `~/.whipster/config.json`.
 
 Na serwerze z Ubuntu 24.04 lub nowszym najpierw zainstaluj FUSE i biblioteki potrzebne do uruchomienia Electrona. Są potrzebne także bez środowiska graficznego. Bez GTK usługa kończy pracę z błędem `error while loading shared libraries: libgtk-3.so.0`.
 
@@ -58,7 +58,7 @@ Dzięki `enable-linger` usługa działa także wtedy, gdy nikt nie jest zalogowa
 
 Ubuntu 24.04 i nowsze, także 26.04, pozwala programowi tworzyć przestrzenie nazw użytkownika tylko wtedy, gdy zezwala na to profil AppArmor. Sandbox Chromium ich potrzebuje, więc bez profilu AppImage sam dodaje `--no-sandbox` i działa bez tej ochrony. Zostaw sandbox włączony: nie dodawaj `--no-sandbox` i nie wyłączaj ograniczenia w całym systemie.
 
-Zapisz to jako `/etc/apparmor.d/whipster`. Profil obejmuje tylko plik pod tą ścieżką, więc zmień ją, jeśli twój leży gdzie indziej:
+Zapisz to jako `/etc/apparmor.d/whipster`. Profil obejmuje tylko plik pod tą ścieżką, więc zmień ją, jeśli Twój leży gdzie indziej:
 
 ```apparmor
 abi <abi/4.0>,

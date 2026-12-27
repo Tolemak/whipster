@@ -2,7 +2,7 @@
 
 ## Supported version
 
-Only the latest release gets security fixes. Until the first release, that is the `main` branch.
+Only the latest release gets security fixes.
 
 ## Report a problem
 
