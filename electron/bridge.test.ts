@@ -703,6 +703,27 @@ describe("integrations", () => {
     expect(upgradeHooks(places)).toEqual([]);
   });
 
+  it.each(["claude", "codex"] as const)("disconnects %s without touching a foreign hook with a similar name or an event that is not a list", (client) => {
+    const path = configPath(client, home);
+    const original = { hooks: { Stop: [{ hooks: [{ type: "command", command: 'node "C:/tools/my-whipster-hook.mjs"' }] }], Custom: { mine: true } } };
+    writeJson(path, original);
+    expect(connections(home)[client]).toBe(false);
+    connect(client, places);
+    expect(connections(home)[client]).toBe(true);
+    disconnect(client, places);
+    expect(connections(home)[client]).toBe(false);
+    expect(readJson(path)).toEqual(original);
+  });
+
+  it("refuses to connect when an event it needs is not a list, and leaves the config as it was", () => {
+    const path = configPath("claude", home);
+    writeJson(path, { hooks: { Stop: { mine: true } } });
+    const before = readFileSync(path, "utf8");
+    expect(() => connect("claude", places)).toThrow("hooks.Stop is not a list");
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(existsSync(`${path}.whipster.bak`)).toBe(false);
+  });
+
   it("refuses to touch a config it cannot read", () => {
     const path = configPath("codex", home);
     mkdirSync(join(home, ".codex"));
