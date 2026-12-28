@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { isObject, type JsonObject } from "../src/core/json.ts";
 
@@ -15,6 +15,18 @@ export function readJson(path: string): JsonObject {
     throw new Error(`${path} is not a JSON object`);
   }
   return value;
+}
+
+export function makePrivateFolder(path: string): void {
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  if (process.platform === "win32") {
+    return;
+  }
+  try {
+    chmodSync(path, 0o700);
+  } catch (error) {
+    console.error(`${path} could not be made private: ${String(error)}`);
+  }
 }
 
 export function writeJson(path: string, value: object): void {

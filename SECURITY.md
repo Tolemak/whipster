@@ -56,7 +56,7 @@ What stays open: any program that can read this file and reach the port can use 
 - The hooks run `node` with a script from `~/.whipster`, with your rights. Whoever can change that script can run code as you.
 - A file that is not valid JSON is left alone.
 - There is one backup per file. Each later change replaces it, so it is not a history. It holds everything the old file held, including any secrets.
-- When Whipster starts, it updates the hooks of connected tools without asking again.
+- When Whipster starts, it updates the hooks of connected tools and the OpenCode plugin without asking again.
 - **Connect router** runs the `mcp add` command of the tool after showing it. Whipster makes no backup for that step.
 - **Disconnect** removes the hooks. The router entry of Claude Code, Codex and Grok has its own button. `~/.whipster` and the backups stay.
 
@@ -76,7 +76,9 @@ The router is off until you turn on a flow. Then an agent can pass a task with a
 
 - **A check runs project code with your rights**, in a shell and without a sandbox. That includes code the background agent has just written. A separate Git worktree keeps changes apart. It does not limit what a program can read, write or send.
 - Agents and checks get the environment variables of Whipster, except a few that belong to Claude Code and Codex. Do not start Whipster from a shell with secrets in its environment.
-- When the lead or another agent decides about changes, which is the default, plain commands of known build and test tools start without a question. `npm ci && npm test` is one of them, and it runs install scripts too. A pool can still ask about each task.
+- When the lead or another agent decides about changes, which is the default, a check starts without a question unless a rule in [src/core/check.ts](src/core/check.ts) stops it. This is a list of what is stopped, not of what is allowed: for example `sudo`, publishing, paths outside the project, pipes, inline code, and cloud, infrastructure, account and database tools such as `terraform`, `kubectl`, `aws`, `gh` or `psql`. A program that is not on the list starts, and so does a script in the project, unless its name says that it publishes, deploys or the like. Whipster does not read what a script does. `npm ci && npm test` starts too, and it runs install scripts. A pool can still ask about each task.
+- Filters and drivers configured in the project's Git setup can run when Whipster works with a worktree, with your rights.
+- Whipster turns off repository hooks for its own Git commands.
 - The lead can accept a change whose check failed or could not run, but only with a reason, which Whipster records. An agent that Whipster started cannot. To keep this decision yourself, choose **me** under **Decides about changes** in the pool.
 - When you decide about changes, you approve each check command once per folder.
 - With `output`, the agent works in the real project folder with a shell and the network. You approve this once per folder. Whipster reports changed project files afterwards. It does not prevent the change.
@@ -87,7 +89,7 @@ The router is off until you turn on a flow. Then an agent can pass a task with a
 
 ### Data and network
 
-- Tasks and reports are plain text in `~/.whipster/tasks.json`. Rejected changes stay as patches in `~/.whipster/runs`.
+- Tasks and reports are plain text in `~/.whipster/tasks.json`. Rejected changes stay as patches in `~/.whipster/runs`. A worktree with files that Git ignores also stays there until you delete it. Dependencies, caches and build output, such as `node_modules`, `.venv`, `.cache`, `dist` or `*.pyc`, do not count: when nothing else is left, they are deleted with the worktree.
 - Whipster reads the Claude Code and Codex logs to count tokens, and the cc-switch database if there is one. The logs also hold your conversations, but Whipster keeps only the numbers.
 - It reads the list of running processes and does not send it anywhere.
 - Routed tasks, with changes and check output, go to the agents in the pool.

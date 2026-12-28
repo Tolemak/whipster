@@ -1,11 +1,11 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, unwatchFile, watchFile } from "node:fs";
+import { copyFileSync, existsSync, readdirSync, readFileSync, unwatchFile, watchFile } from "node:fs";
 import { join } from "node:path";
 import { parseRouting, type Routing } from "../src/core/flow.ts";
 import type { JsonObject } from "../src/core/json.ts";
 import { parseRunners, type Runners } from "../src/core/runners.ts";
 import { parseSettings } from "../src/core/settings.ts";
 import type { Settings } from "../src/core/types.ts";
-import { backup, readJson, writeJson } from "./store.ts";
+import { backup, makePrivateFolder, readJson, writeJson } from "./store.ts";
 
 const SCHEMA = "config.schema.json";
 const CHECK_EVERY_MS = 1000;
@@ -29,7 +29,7 @@ export class ConfigFile {
 
   constructor(folder: string, bridge: string) {
     this.path = join(folder, "config.json");
-    mkdirSync(folder, { recursive: true });
+    makePrivateFolder(folder);
     copyFileSync(join(bridge, SCHEMA), join(folder, SCHEMA));
     if (existsSync(this.path)) {
       this.load();

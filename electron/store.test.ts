@@ -1,8 +1,23 @@
-import { mkdirSync } from "node:fs";
+import { chmodSync, mkdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { keeper, readJson } from "./store.ts";
+import { keeper, makePrivateFolder, readJson } from "./store.ts";
 import { makeHome, removeHome } from "./test-home.ts";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, chmodSync: vi.fn<typeof fs.chmodSync>(fs.chmodSync) };
+});
+
+it.skipIf(process.platform === "win32")("makes a folder private at once, not only with the later correction", ({ onTestFinished }) => {
+  const home = makeHome("private");
+  onTestFinished(() => removeHome(home));
+  const folder = join(home, "new");
+  vi.mocked(chmodSync).mockImplementationOnce(() => {});
+  makePrivateFolder(folder);
+  expect(chmodSync).toHaveBeenCalledWith(folder, 0o700);
+  expect(statSync(folder).mode & 0o777).toBe(0o700);
+});
 
 it("saves the latest value when a directory blocking the file is removed", async ({ onTestFinished }) => {
   const home = makeHome("store");

@@ -1,8 +1,8 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { rm, rmdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, type Dirent } from "node:fs";
+import { lstat, opendir, readlink, rm, rmdir, stat, symlink, unlink } from "node:fs/promises";
+import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as schedule } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
 import { amount, oneOf, STOP_REASONS, type Failure, type StopReason } from "../src/core/history.ts";
@@ -23,28 +23,43 @@ import {
   type Runners,
 } from "../src/core/runners.ts";
 import { cannotRun, failureDetails, missingBash, OUTPUT_LIMIT, planCheck, withGitBash, withoutMarks, type Ended } from "./check.ts";
+import { ONLY_FROM_PATH, programOf, shellOf, systemProgram } from "./lookup.ts";
 
 const PATCH_LIMIT = 60_000;
 const TAIL = 3000;
 const NOT_STARTED = { ok: false, code: null, signal: null, problem: "", stdout: "", stderr: "", errors: "" } as const;
 const LISTED = 40;
+const NAMED = 10;
 const ROUNDS = 2;
 const CHECKS_AT_ONCE = 2;
+const FILES_AT_ONCE = 16;
 const GIT_LIMIT_MS = 60_000;
 const KILL_GRACE_MS = 1000;
+const CLOSE_GRACE_MS = 2000;
+const TASKKILL_LIMIT_MS = 5000;
+const PRIVATE = 0o700;
 const REMOVAL = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 } as const;
 const checks = { running: 0, waiting: new Set<() => void>() };
+const files = { running: 0, waiting: [] as (() => void)[] };
 const applying = new Map<string, Promise<string>>();
+const noHooks = { folder: "" };
 const IS_WINDOWS = process.platform === "win32";
 const LIMIT_WORDS = /rate[ _-]?limit|usage limit|hit your limit|quota exceeded|too many requests/iu;
 const TOKENS = /tokens used:?\s+(\d[\d\s.,]*)/giu;
 const SHARED_FILE = "whipster-shared";
+const REBUILT_FOLDER =
+  /^(?:node_modules|vendor|\.?venv|dist|build|target|coverage|__pycache__|\.cache|\.(?:pytest|mypy|ruff)_cache|\.next|\.nuxt|\.output|\.svelte-kit|\.turbo|\.vite|\.gradle|\.tox|\.nox|\.npm|\.pnpm-store)$/u;
+const REBUILT_FILE = /^(?:.+\.(?:pyc|pyo|tsbuildinfo)|\.(?:es|style)lintcache|\.DS_Store|Thumbs\.db)$/u;
+const NO_REPOSITORY = /not a git repository \(or any/u;
+const STAYS: Removal = { isGone: false, note: "" };
+const UNVERIFIED = " Could not verify the files.";
 const DROPPED = /^(?:(?:CLAUDECODE|CLAUDE_CODE_|CLAUDE_PID|CODEX_THREAD_ID)|WHIPSTER_(?:RUN_TOKEN|DELEGATE)$)/iu;
 
 export interface JobOptions {
   readonly folder: string;
   readonly runners: Runners;
   readonly timeoutMs: number;
+  readonly platform?: NodeJS.Platform;
 }
 
 interface Outcome extends Ended {
@@ -55,6 +70,22 @@ interface Outcome extends Ended {
 
 interface FiledResult extends JobResult {
   readonly file?: string;
+}
+
+interface Link {
+  readonly path: string;
+  readonly target: string;
+  readonly type: "file" | "dir" | "junction";
+}
+
+interface Removal {
+  readonly isGone: boolean;
+  readonly note: string;
+}
+
+interface Ignored {
+  readonly names: readonly string[];
+  readonly count: number;
 }
 
 interface Run {
@@ -72,7 +103,7 @@ export function killTree(child: ChildProcess): void {
     return;
   }
   if (IS_WINDOWS) {
-    spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true });
+    spawnSync(systemProgram("taskkill", process.env), ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: TASKKILL_LIMIT_MS });
     return;
   }
   const group = -child.pid;
@@ -91,14 +122,39 @@ export function killTree(child: ChildProcess): void {
   }, KILL_GRACE_MS).unref();
 }
 
+function makePrivate(folder: string): void {
+  mkdirSync(folder, { recursive: true, mode: PRIVATE });
+  if (!IS_WINDOWS) {
+    chmodSync(folder, PRIVATE);
+  }
+}
+
+function isEmptyFolder(path: string): boolean {
+  try {
+    return readdirSync(path).length === 0;
+  } catch {
+    return false;
+  }
+}
+
+function prepare(folder: string): void {
+  makePrivate(folder);
+  const usual = join(dirname(folder), "no-hooks");
+  if (dirname(noHooks.folder) === dirname(usual) && isEmptyFolder(noHooks.folder)) {
+    return;
+  }
+  makePrivate(usual);
+  noHooks.folder = isEmptyFolder(usual) ? usual : mkdtempSync(`${usual}-`);
+}
+
 function environment(temp?: string): NodeJS.ProcessEnv {
   const kept = Object.entries(process.env).filter(([name]) => !DROPPED.test(name));
   const own = temp === undefined ? {} : { TEMP: temp, TMP: temp, TMPDIR: temp };
   return withGitBash({ ...Object.fromEntries(kept), ...own, WHIPSTER_RUN: "1" }, process.platform);
 }
 
-function grantOf({ token }: Job): NodeJS.ProcessEnv {
-  return token === undefined ? {} : { WHIPSTER_RUN_TOKEN: token, WHIPSTER_DELEGATE: "1" };
+function agentEnvironment({ token }: Job): NodeJS.ProcessEnv {
+  return { ...ONLY_FROM_PATH, ...(token === undefined ? {} : { WHIPSTER_RUN_TOKEN: token, WHIPSTER_DELEGATE: "1" }) };
 }
 
 function execute(
@@ -113,16 +169,32 @@ function execute(
   if (signal.aborted) {
     return Promise.resolve(NOT_STARTED);
   }
+  const env = { ...environment(temp), ...extra };
+  const program = typeof command === "string" ? command : programOf(command[0] ?? "", env, process.platform);
+  if (program === null) {
+    const problem = `spawn ${command[0]} ENOENT`;
+    return Promise.resolve({ ...NOT_STARTED, problem, stderr: problem });
+  }
   return new Promise((resolve) => {
-    const options = { cwd, env: { ...environment(temp), ...extra }, windowsHide: true, detached: !IS_WINDOWS };
+    const options = { cwd, env, windowsHide: true, detached: !IS_WINDOWS };
     const child =
       typeof command === "string"
-        ? spawn(command, { ...options, shell: true })
-        : spawn(command[0] ?? "", command.slice(1), options);
+        ? spawn(program, { ...options, shell: shellOf(env, process.platform) })
+        : spawn(program, command.slice(1), options);
     let stdout = "";
     let stderr = "";
-    const stop = () => killTree(child);
+    let closing: NodeJS.Timeout | undefined;
+    const stop = () => {
+      killTree(child);
+      closing = schedule(() => {
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        end(child.exitCode, child.signalCode);
+      }, CLOSE_GRACE_MS);
+    };
     const end = (code: number | null, ending: string | null, problem = "") => {
+      clearTimeout(closing);
       signal.removeEventListener("abort", stop);
       resolve({ ok: code === 0, code, signal: ending, problem, stdout, stderr: problem || stderr.slice(-TAIL), errors: stderr });
     };
@@ -161,6 +233,31 @@ async function inTurn(signal: AbortSignal, check: () => Promise<Outcome>): Promi
     checks.running -= 1;
     checks.waiting.values().next().value?.();
   }
+}
+
+async function limited<T>(work: () => Promise<T>): Promise<T> {
+  if (files.running < FILES_AT_ONCE) {
+    files.running += 1;
+  } else {
+    await new Promise<void>((resolve) => {
+      files.waiting.push(resolve);
+    });
+  }
+  try {
+    return await work();
+  } finally {
+    const next = files.waiting.shift();
+    if (next === undefined) {
+      files.running -= 1;
+    } else {
+      next();
+    }
+  }
+}
+
+async function allOf<T>(work: readonly Promise<T>[]): Promise<readonly T[]> {
+  await Promise.allSettled(work);
+  return Promise.all(work);
 }
 
 function notStarted(step: string) {
@@ -268,7 +365,7 @@ async function builtIn(run: Run, cwd: string, text: string, session = ""): Promi
   writeFileSync(brief, text, { mode: 0o600 });
   const stream = job.client === "grok" ? new GrokStream() : null;
   const parts: string[] = [];
-  const outcome = await execute(defaultCommand(job, brief, session), cwd, text, signal, temp, grantOf(job), (part) => {
+  const outcome = await execute(defaultCommand(job, brief, session), cwd, text, signal, temp, agentEnvironment(job), (part) => {
     stream?.push(part);
     if (job.client === "claude") {
       parts.push(part);
@@ -366,15 +463,24 @@ function ownResult(outcome: Outcome, fields: readonly string[], check: string): 
   };
 }
 
-async function git(cwd: string, args: readonly string[], extra?: NodeJS.ProcessEnv): Promise<string> {
-  const { ok, stdout, stderr } = await execute(["git", "-C", cwd, ...args], cwd, "", AbortSignal.timeout(GIT_LIMIT_MS), undefined, extra);
+async function git(
+  cwd: string,
+  args: readonly string[],
+  extra: NodeJS.ProcessEnv = {},
+  input = "",
+  onOutput?: (part: string) => void,
+): Promise<string> {
+  const command = ["git", "-c", `core.hooksPath=${noHooks.folder}`, "-c", "core.fsmonitor=false", "-C", cwd, ...args];
+  const limit = AbortSignal.timeout(GIT_LIMIT_MS);
+  const output: string[] = [];
+  const { ok, stderr } = await execute(command, cwd, input, limit, undefined, { ...ONLY_FROM_PATH, ...extra }, onOutput ?? ((part) => output.push(part)));
   if (!ok) {
     throw new Error(stderr.trim());
   }
-  return stdout.trim();
+  return output.join("").trim();
 }
 
-const rootOf = (folder: string) => git(folder, ["rev-parse", "--show-toplevel"]);
+const rootOf = (folder: string) => git(folder, ["rev-parse", "--show-toplevel"], { LC_ALL: "C" });
 const headOf = (folder: string) => git(folder, ["rev-parse", "HEAD"]);
 
 const sharedOf = async (folder: string) => canonical(await git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
@@ -429,13 +535,9 @@ async function linkShared(job: Job, copy: string, inside: string): Promise<void>
   }
 }
 
-async function unlinkShared(copy: string): Promise<void> {
-  for (const path of await sharedIn(copy)) {
-    const target = join(copy, path);
-    if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() === true) {
-      rmSync(target);
-    }
-  }
+async function sharedLinks(copy: string): Promise<readonly string[]> {
+  const paths = (await sharedIn(copy)).map((path) => join(copy, path));
+  return paths.filter((path) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true);
 }
 
 async function baseOf(root: string, copy: string): Promise<string> {
@@ -472,7 +574,8 @@ async function writePatch(root: string, cwd: string, place: string, file: string
   const base = await baseOf(root, place);
   const inside = await git(cwd, ["rev-parse", "--show-prefix"]);
   const tree = await snapshot(place, file, base, inside);
-  await git(place, ["diff", "--binary", "--no-color", "--no-ext-diff", `--output=${file}`, base, tree]);
+  const plain = ["--no-color", "--no-textconv", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"];
+  await git(place, ["diff", "--binary", ...plain, `--output=${file}`, base, tree]);
   return tree;
 }
 
@@ -499,21 +602,102 @@ async function removeEmptyFolders(place: string, attempt = 0): Promise<boolean> 
   }
 }
 
-async function deleteCopy(root: string, place: string, ...flags: readonly string[]): Promise<boolean> {
-  const record = await git(place, ["rev-parse", "--absolute-git-dir"]).catch(() => "");
-  try {
-    await unlinkShared(place);
-    await git(root, ["worktree", "remove", ...flags, place]);
-    return true;
-  } catch {
-    if (record === "" || existsSync(record)) {
-      return false;
+async function walk(folder: string, goesInto: (entry: Dirent, path: string) => boolean): Promise<void> {
+  const deeper = await limited(async () => {
+    const found: string[] = [];
+    for await (const entry of await opendir(folder)) {
+      const path = join(folder, entry.name);
+      if (goesInto(entry, path)) {
+        found.push(path);
+      }
     }
-    return removeEmptyFolders(place);
+    return found;
+  });
+  await allOf(deeper.map((path) => walk(path, goesInto)));
+}
+
+async function linksIn(folder: string): Promise<readonly string[]> {
+  const links: string[] = [];
+  await walk(folder, (entry, path) => {
+    if (entry.isSymbolicLink()) {
+      links.push(path);
+    }
+    return entry.isDirectory();
+  });
+  return links;
+}
+
+async function linkAt(path: string): Promise<Link> {
+  const target = await readlink(path);
+  const isFolder = await stat(path).then((found) => found.isDirectory(), () => false);
+  const folderType = isAbsolute(target) ? "junction" : "dir";
+  return { path, target, type: isFolder ? folderType : "file" };
+}
+
+const recordLinks = (paths: readonly string[]) => allOf(paths.map((path) => limited(() => linkAt(path))));
+
+async function unlinkEvery(links: readonly Link[]): Promise<void> {
+  let hasFailed = false;
+  const remove = async ({ path }: Link) => {
+    if (hasFailed) {
+      return;
+    }
+    try {
+      await unlink(path);
+    } catch (error) {
+      hasFailed = true;
+      throw error;
+    }
+  };
+  await allOf(links.map((link) => limited(() => remove(link))));
+}
+
+async function putBack(place: string, links: readonly Link[]): Promise<string> {
+  const restore = async ({ path, target, type }: Link) => {
+    await symlink(target, path, type).catch(() => {});
+    const isBack = await lstat(path).then((found) => found.isSymbolicLink(), () => false);
+    return isBack ? [] : [path.slice(place.length + 1).replaceAll("\\", "/")];
+  };
+  const lost = (await allOf(links.map((link) => limited(() => restore(link))))).flat();
+  return lost.length === 0 ? "" : ` Links that could not be put back in the worktree: ${firstOf(lost, NAMED).join(", ")}.`;
+}
+
+async function deleteCopy(root: string, place: string, platform: NodeJS.Platform, ...flags: readonly string[]): Promise<Removal> {
+  const record = await git(place, ["rev-parse", "--absolute-git-dir"]).catch(() => "");
+  if (record === "") {
+    return STAYS;
+  }
+  let links: readonly Link[] = [];
+  let hidden = "";
+  try {
+    const shared = await sharedLinks(place);
+    const others = platform === "win32" ? (await linksIn(place)).filter((path) => !shared.includes(path)) : [];
+    links = await recordLinks([...shared, ...others]);
+    await unlinkEvery(links.slice(0, shared.length));
+    const mustBeClean = others.length > 0 && flags.length === 0;
+    if (mustBeClean && (await git(place, ["status", "--porcelain", "--ignore-submodules=none"])) !== "") {
+      throw new Error(`${place} has changes`);
+    }
+    await unlinkEvery(links.slice(shared.length));
+    if (mustBeClean) {
+      hidden = await git(place, ["ls-files", "--deleted", "-z"]);
+      await git(place, ["update-index", "-z", "--skip-worktree", "--stdin"], {}, hidden);
+    }
+    await git(root, ["worktree", "remove", ...flags, place]);
+    return { isGone: true, note: "" };
+  } catch {
+    if (!existsSync(record)) {
+      return { isGone: await removeEmptyFolders(place), note: "" };
+    }
+    const note = await putBack(place, links);
+    if (hidden !== "") {
+      await git(place, ["update-index", "-z", "--no-skip-worktree", "--stdin"], {}, hidden).catch(() => "");
+    }
+    return { isGone: false, note };
   }
 }
 
-async function makeCopy(root: string, copy: string): Promise<void> {
+async function makeCopy(root: string, copy: string, platform = process.platform): Promise<void> {
   if (existsSync(copy)) {
     throw new Error(`${copy} already exists`);
   }
@@ -521,6 +705,13 @@ async function makeCopy(root: string, copy: string): Promise<void> {
     await git(root, ["worktree", "add", "--detach", copy, "HEAD"]);
   } catch (error) {
     const remove = () => git(root, ["worktree", "remove", "--force", copy]);
+    let links: readonly Link[] = [];
+    try {
+      links = platform === "win32" && existsSync(copy) ? await recordLinks(await linksIn(copy)) : [];
+      await unlinkEvery(links);
+    } catch {
+      throw new Error(`${error instanceof Error ? error.message : String(error)}${await putBack(copy, links)}${kept(copy)}`, { cause: error });
+    }
     try {
       await remove();
     } catch {
@@ -531,12 +722,72 @@ async function makeCopy(root: string, copy: string): Promise<void> {
   }
 }
 
-async function removeCopy(folder: string, root: string, place: string): Promise<boolean> {
-  return isInside(place, folder) && deleteCopy(root, place);
+function isLink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
+  }
 }
 
-async function retireCopy(folder: string, root: string, place: string, file: string, tree: string): Promise<string> {
-  const kept = (path: string) => ` The worktree stays in ${path}`;
+async function ignoredIn(place: string): Promise<Ignored> {
+  const names: string[] = [];
+  const folders: string[] = [];
+  let count = 0;
+  let pending = "";
+  const add = (path: string) => {
+    count += 1;
+    names.push(path);
+    names.sort();
+    names.splice(NAMED);
+  };
+  const read = (part: string) => {
+    const lines = (pending + part).split("\0");
+    pending = lines.pop() ?? "";
+    for (const line of lines.filter((text) => text.startsWith("!! "))) {
+      const path = line.slice(3);
+      const parents = path.split("/");
+      const name = parents.pop() ?? "";
+      if (parents.some((parent) => REBUILT_FOLDER.test(parent)) || REBUILT_FILE.test(name)) {
+        continue;
+      }
+      if (name === "") {
+        folders.push(join(place, path));
+      } else if (!isLink(join(place, path))) {
+        add(path);
+      }
+    }
+  };
+  await git(place, ["status", "--porcelain", "-z", "--no-renames", "--ignored=matching", "--untracked-files=all"], {}, "", read);
+  const goesInto = (entry: Dirent, path: string) => {
+    if (entry.isDirectory()) {
+      return !REBUILT_FOLDER.test(entry.name);
+    }
+    if (!entry.isSymbolicLink() && !REBUILT_FILE.test(entry.name)) {
+      add(path.slice(place.length + 1).replaceAll("\\", "/"));
+    }
+    return false;
+  };
+  await allOf(folders.map((folder) => walk(folder, goesInto)));
+  return { names, count };
+}
+
+const kept = (path: string) => ` The worktree stays in ${path}`;
+
+const ignoredNote = ({ names, count }: Ignored) =>
+  count === 0 ? "" : ` Files that Git ignores are only in the worktree: ${firstOf(names, NAMED, count).join(", ")}.`;
+
+async function removeCopy(folder: string, root: string, place: string, platform = process.platform): Promise<Removal> {
+  if (!isInside(place, folder)) {
+    return STAYS;
+  }
+  const ignored = await ignoredIn(place).catch(() => null);
+  const warning = ignored === null ? UNVERIFIED : ignoredNote(ignored);
+  const { isGone, note } = warning === "" ? await deleteCopy(root, place, platform) : { isGone: false, note: warning };
+  return { isGone, note: note === "" ? "" : note + kept(place) };
+}
+
+async function retireCopy(folder: string, root: string, place: string, file: string, tree: string, platform = process.platform): Promise<string> {
   if (!isInside(place, folder)) {
     return kept(place);
   }
@@ -547,10 +798,13 @@ async function retireCopy(folder: string, root: string, place: string, file: str
     return kept(place);
   }
   const current = await snapshot(moved, file).catch(() => null);
-  if (current === tree) {
-    return (await deleteCopy(root, moved, "--force")) ? "" : kept(moved);
+  const ignored = await ignoredIn(moved).catch(() => null);
+  const changed = current === tree ? "" : " Files changed after the patch was taken or outside the task folder.";
+  const warning = current === null || ignored === null ? UNVERIFIED : changed + ignoredNote(ignored);
+  if (warning === "") {
+    const { isGone, note } = await deleteCopy(root, moved, platform, "--force");
+    return isGone ? "" : note + kept(moved);
   }
-  const warning = current === null ? " Could not verify the files." : " Files changed after the patch was taken or outside the task folder.";
   const path = await git(root, ["worktree", "move", moved, place]).then(() => place, () => moved);
   return warning + kept(path);
 }
@@ -577,10 +831,11 @@ export async function settleChange(
   place: string,
   verdict: "accept" | "reject",
   seal?: string,
+  platform?: NodeJS.Platform,
 ): Promise<string> {
+  prepare(folder);
   const root = await rootOf(cwd);
   const file = join(folder, `change-${randomBytes(4).toString("hex")}.patch`);
-  mkdirSync(folder, { recursive: true });
   const found = await writePatch(root, cwd, place, file);
   if (seal !== undefined && seal !== found) {
     rmSync(file, { force: true });
@@ -596,15 +851,18 @@ export async function settleChange(
       rmSync(file, { force: true });
     }
   }
-  const left = await retireCopy(folder, root, place, file, found);
+  const left = await retireCopy(folder, root, place, file, found, platform);
   return verdict === "accept"
     ? `The change is now in ${root}, not committed.${left}`
     : `The change was put aside. You can bring it back with: git apply "${file}"${left}`;
 }
 
+function firstOf(all: readonly string[], limit: number, count = all.length): readonly string[] {
+  return [...all.slice(0, limit), ...(count > limit ? [`and ${count - limit} more`] : [])];
+}
+
 function listed(lines: string): string {
-  const all = lines.split("\n").filter((line) => line !== "");
-  return [...all.slice(0, LISTED), ...(all.length > LISTED ? [`and ${all.length - LISTED} more`] : [])].join("\n");
+  return firstOf(lines.split("\n").filter((line) => line !== ""), LISTED).join("\n");
 }
 
 async function change(run: Run): Promise<JobResult> {
@@ -616,16 +874,17 @@ async function change(run: Run): Promise<JobResult> {
     return changeIn(job.place, root, true, run);
   }
   const copy = join(options.folder, name);
-  await makeCopy(root, copy);
+  await makeCopy(root, copy, options.platform);
   onPlace(copy);
   try {
     return await changeIn(copy, root, false, run);
   } catch (error) {
     const isUntouched = await baseOf(root, copy).then(async (base) => base === (await headOf(copy)), () => false);
-    if (isUntouched && (await removeCopy(options.folder, root, copy))) {
+    const { isGone, note } = isUntouched ? await removeCopy(options.folder, root, copy, options.platform) : STAYS;
+    if (isGone) {
       onPlace("");
     }
-    throw error;
+    throw note === "" ? error : new Error(`${error instanceof Error ? error.message : String(error)}${note}`, { cause: error });
   }
 }
 
@@ -684,8 +943,8 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
   const head = await headOf(copy);
   const { tracked, added } = await changes();
   if (head === base && tracked === "" && added === "") {
-    const isGone = !(isAgain && failure !== null) && (await removeCopy(options.folder, root, copy));
-    return { failure, stopReason, checkFailure, tokens, report: `${report}\n\nNo files were changed.`, place: isGone ? "" : copy };
+    const { isGone, note } = isAgain && failure !== null ? STAYS : await removeCopy(options.folder, root, copy, options.platform);
+    return { failure, stopReason, checkFailure, tokens, report: `${report}\n\nNo files were changed.${note}`, place: isGone ? "" : copy };
   }
   const commits = head === base ? [] : [`The agent committed its work in the worktree, up to ${head.slice(0, 12)}.`];
   const files = listed(`${tracked}\n${added.replace(/^(?=.)/gmu, "A\t")}`);
@@ -711,7 +970,7 @@ async function read(run: Run, text: string): Promise<FiledResult> {
   const own = ownRunner(options.runners, job);
   if (own !== undefined) {
     writeFileSync(brief, text, { mode: 0o600 });
-    const result = ownResult(await execute(ownCommand(own, job, brief, name), job.cwd, "", signal, undefined, grantOf(job)), own.report, job.check);
+    const result = ownResult(await execute(ownCommand(own, job, brief, name), job.cwd, "", signal, undefined, agentEnvironment(job)), own.report, job.check);
     return signal.aborted ? { ...result, report: `${result.report}\n\nThe stopped run was called ${name}.` } : result;
   }
   return builtIn(run, job.cwd, text);
@@ -725,19 +984,22 @@ function filesIn(folder: string): string {
 async function runHere(run: Run): Promise<FiledResult> {
   const { job } = run;
   const output = join(job.cwd, job.output ?? "");
-  const isGit = await rootOf(job.cwd).then(
-    () => true,
-    () => false,
-  );
+  let isUnknown = false;
+  const root = await rootOf(job.cwd).catch((error: unknown) => {
+    isUnknown = !NO_REPOSITORY.test(String(error));
+    return "";
+  });
+  const isGit = root !== "";
   if (isGit && !(await isIgnored(job.cwd, `${(job.output ?? "").replace(/[\\/]+$/u, "")}/`))) {
     throw new Error(`output: ${job.output} must be a folder that Git ignores, so results never mix with the project's files`);
   }
   mkdirSync(output, { recursive: true });
-  const state = (tag: string) => (isGit ? snapshot(job.cwd, join(run.options.folder, `${run.name}-${tag}`)).catch(() => "") : Promise.resolve(""));
+  const state = (tag: string) => (isGit ? snapshot(root, join(run.options.folder, `${run.name}-${tag}`)).catch(() => null) : Promise.resolve(isUnknown ? null : ""));
+  const compare = (from: string, to: string) => (from === to ? "" : git(root, ["diff", "--name-only", from, to]).catch(() => null));
   const before = await state("before");
   const result = await read(run, briefOf({ ...job, output }));
   const after = await state("after");
-  const changed = before === "" || after === "" || before === after ? "" : await git(job.cwd, ["diff", "--name-only", before, after]).catch(() => "");
+  const changed = before === null || after === null ? null : await compare(before, after);
   const files = filesIn(output);
   return {
     ...result,
@@ -746,14 +1008,16 @@ async function runHere(run: Run): Promise<FiledResult> {
       "",
       `Results are in ${output}:`,
       files || "(no files)",
-      ...(changed === "" ? [] : ["", "Project files changed while it ran, by this agent or someone else:", listed(changed)]),
+      ...(changed === null ? ["", "Could not compare the project files before and after the run, so changes in them are not listed."] : []),
+      ...(changed === null || changed === "" ? [] : ["", "Project files changed while it ran, by this agent or someone else:", listed(changed)]),
     ].join("\n"),
   };
 }
 
 async function perform(run: Run): Promise<FiledResult> {
   const { job, options, brief, temp } = run;
-  mkdirSync(temp, { recursive: true });
+  prepare(options.folder);
+  makePrivate(temp);
   try {
     if (job.judges) {
       return await judge(run);

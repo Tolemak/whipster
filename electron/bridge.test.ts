@@ -584,6 +584,48 @@ describe("integrations", () => {
     await expect(runCommand("node --nope", home)).rejects.toThrow("bad option");
   });
 
+  it("keeps at most the last megabyte of what a command prints", async () => {
+    const print = (stream: string, end: string) =>
+      writeFileSync(join(home, "print.mjs"), `process.${stream}.write("x".repeat(3 * 1024 * 1024) + "end", () => { ${end} });`);
+    print("stdout", "");
+    const output = await runCommand("node print.mjs", home);
+    expect(output).toHaveLength(1024 * 1024);
+    expect(output.endsWith("xend")).toBe(true);
+    print("stderr", "process.exit(1)");
+    const { message } = await runCommand("node print.mjs", home).then(() => new Error("passed"), (error: Error) => error);
+    expect(message).toHaveLength(1024 * 1024);
+  }, 20_000);
+
+  it.skipIf(process.platform === "win32")("stops listening to a command that ran out of time", async () => {
+    const mark = join(home, "closed");
+    writeFileSync(join(home, "child.mjs"), `
+      import { writeFileSync } from "node:fs";
+      process.stdout.on("error", () => { writeFileSync("closed", ""); process.exit(); });
+      setInterval(() => process.stdout.write("still here"), 50);
+      setTimeout(() => process.exit(), 15000);
+    `);
+    writeFileSync(join(home, "parent.mjs"), `
+      import { spawn } from "node:child_process";
+      spawn(process.execPath, ["child.mjs"], { stdio: ["ignore", "inherit", "inherit"], detached: true });
+      setInterval(() => {}, 1000);
+    `);
+    await expect(runCommand("node parent.mjs", home, 2000)).rejects.toThrow("Command timed out");
+    await vi.waitFor(() => expect(existsSync(mark)).toBe(true), 10_000);
+  }, 20_000);
+
+  it("ends the programs a command started when time runs out", async () => {
+    const pidFile = join(home, "child.pid");
+    writeFileSync(join(home, "child.mjs"), 'import { writeFileSync } from "node:fs";writeFileSync("child.pid", String(process.pid));setInterval(() => {}, 1000);');
+    writeFileSync(
+      join(home, "parent.mjs"),
+      'import { spawn } from "node:child_process";spawn(process.execPath, ["child.mjs"], { stdio: "inherit" });setInterval(() => {}, 1000);',
+    );
+    await expect(runCommand("node parent.mjs", home, 4000)).rejects.toThrow("Command timed out: node parent.mjs");
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    expect(pid).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow("ESRCH"), 10_000);
+  }, 20_000);
+
   it("connects and disconnects every tool without losing settings", () => {
     const claude = configPath("claude", home);
     const original = { model: "opus", hooks: { Stop: [{ hooks: [{ type: "command", command: "mine" }] }] } };
@@ -688,6 +730,18 @@ describe("integrations", () => {
       expect(await connectAll(["claude", "opencode"], places, failing(/^node /u))).toEqual([NO_NODE]);
       expect(connections(home)).toEqual({ claude: false, codex: false, grok: false, opencode: false });
     });
+  });
+
+  it("brings the OpenCode plugin up to date on start, only when it is connected", () => {
+    const path = configPath("opencode", home);
+    expect(upgradeHooks(places)).toEqual([]);
+    expect(existsSync(path)).toBe(false);
+    connect("opencode", places);
+    const current = readFileSync(path, "utf8");
+    expect(upgradeHooks(places)).toEqual([]);
+    writeFileSync(path, "old");
+    expect(upgradeHooks(places)).toEqual(["opencode"]);
+    expect(readFileSync(path, "utf8")).toBe(current);
   });
 
   it("brings hooks of connected tools up to date on start", async () => {
