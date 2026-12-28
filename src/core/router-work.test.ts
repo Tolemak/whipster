@@ -36,6 +36,7 @@ let turbo: boolean;
 let askCommands: boolean;
 let opencode: boolean;
 let refreshLimits: RouterOptions["refreshLimits"];
+let roles: Map<string, () => string>;
 const OWN = { read: ["own"], run: [], edit: ["own"], report: [] };
 let runners: Runners;
 
@@ -59,6 +60,8 @@ const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}) =
     now: () => now,
     saved,
     ...(refreshLimits === undefined ? {} : { refreshLimits }),
+    roles: () => roles,
+    hash: (text) => String(Array.from(text).reduce((sum, letter) => (sum * 31 + letter.charCodeAt(0)) % 1_000_003, 7)),
     runners: () => runners,
   });
 const send = (extra: object = {}) => router.call(lead, "send_task", { kind: "code", task: "Fix the cart", ...extra });
@@ -84,6 +87,7 @@ beforeEach(() => {
   askCommands = true;
   opencode = false;
   refreshLimits = undefined;
+  roles = new Map();
   runners = { codex: OWN, grok: OWN };
   routing = flow();
   limits = {};
@@ -843,6 +847,132 @@ describe("a task that its agent does not finish", () => {
     limits = { codex: exhausted(now + 86400001) };
     end(0);
     expect(router.snapshot()[1]?.failure).toBe("nobody");
+  });
+
+  it.each([
+    ["a window without a date", (): Reading => ({ at: now, remaining: 0, windows: [{ label: "session", remaining: 0, resetsAt: null }] })],
+    ["a reading without windows", (): Reading => typedReading(0, now)],
+  ])("does not wait for the reset of another provider for an agent out of limit with %s", async (_name, undated) => {
+    limits = { codex: undated(), grok: exhausted(now + 3_600_000) };
+    expect(await send({ to: "codex" })).toMatchObject({ error: true, text: expect.stringContaining("Nobody can take this now") });
+    routing = flow({ ask: true });
+    expect((await send()).error).toBe(false);
+    expect(confirm.mock.calls[0]?.[1].title).toBe("→ grok (code)");
+    expect(router.snapshot()).toMatchObject([{ toSource: "grok", waitUntil: now + 3_600_000 }]);
+    router.stopAll();
+  });
+
+  it("waits for the reset of the blocking window when another window of the agent has no date but enough left", async () => {
+    limits = { codex: { at: now, remaining: 0, windows: [...exhausted(now + 3_600_000).windows, { label: "week", remaining: 50, resetsAt: null }] } };
+    expect((await send({ to: "codex" })).error).toBe(false);
+    expect(router.snapshot()[0]).toMatchObject({ state: "queued", waitUntil: now + 3_600_000 });
+    router.stopAll();
+  });
+
+  describe("with a role, across a restart", () => {
+    const sendAndWait = async (extra: object = {}) => {
+      roles.set("tester", () => "Approved instructions\n");
+      limits = { codex: exhausted(now + 60_000) };
+      await send({ to: "codex", role: "tester", ...extra });
+      expect(router.snapshot()[0]).toMatchObject({ state: "queued", waitUntil: now + 60_000 });
+    };
+    const resumeAtReset = () => {
+      restarted();
+      now += 60_000;
+      router.resume();
+    };
+
+    it("starts with the approved instructions, which the ledger does not hold", async () => {
+      await sendAndWait();
+      expect(JSON.stringify(router.saved())).not.toContain("Approved instructions");
+      resumeAtReset();
+      expect(launch.mock.calls.map(([job]) => job.text)).toEqual(["Approved instructions\n\nFix the cart"]);
+    });
+
+    it.each([
+      ["changed", () => roles.set("tester", () => "Other instructions")],
+      ["removed", () => roles.delete("tester")],
+    ])("stops with a clear reason when the role was %s", async (_name, change) => {
+      await sendAndWait();
+      change();
+      resumeAtReset();
+      expect(clients()).toEqual([]);
+      expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "setup", result: expect.stringContaining("role of this task was changed or removed") });
+    });
+
+    it("loads a task from an older ledger, but does not start it without proof of the approved instructions", async () => {
+      await sendAndWait();
+      const old: unknown = JSON.parse(JSON.stringify(router.saved(), (key, value: unknown) => (key === "roleHash" ? undefined : value)));
+      router.stopAll();
+      router = open(old);
+      expect(router.snapshot()[0]).toMatchObject({ state: "queued", role: "tester" });
+      resumeAtReset();
+      expect(clients()).toEqual([]);
+      expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "setup" });
+    });
+
+    it("starts a change sent back with the instructions read for that round", async () => {
+      await sendAndWait({ check: "npm test" });
+      now += 60_000;
+      router.dispatch();
+      end(0, { place: "C:/runs/a" });
+      restarted();
+      roles.set("tester", () => "Newer instructions");
+      await decide("redo", "Add prices");
+      limits = { codex: exhausted(now + 60_000) };
+      end(1, { failure: "limit" });
+      resumeAtReset();
+      expect(launch.mock.calls[2]?.[0].text).toBe("Newer instructions\n\nFix the cart");
+    });
+  });
+
+  describe("when the agent fails after the reset and the next one is busy", () => {
+    const failAfterReset = async () => {
+      await send({ to: "grok" });
+      limits = { codex: exhausted(now + 1000), grok: exhausted(now + 5000) };
+      await send();
+      now += 1000;
+      limits = {};
+      router.dispatch();
+      end(1, { failure: "agent" });
+      expect(clients()).toEqual(["grok", "codex"]);
+      expect(router.snapshot()[1]).toMatchObject({ state: "queued", failed: ["codex"], waitSince: now - 1000, waitUntil: undefined });
+    };
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      await failAfterReset();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("ends the task a day after its wait began without another dispatch", () => {
+      now += DAY - 1000;
+      vi.advanceTimersByTime(DAY - 1000);
+      expect(router.snapshot()[1]?.state).toBe("queued");
+      now += 1;
+      vi.advanceTimersByTime(1);
+      expect(router.snapshot()[1]).toMatchObject({ failure: "nobody", result: expect.stringContaining("more than 24 hours") });
+    });
+
+    it("keeps the task across a restart and starts it once the app is ready", () => {
+      restarted();
+      router.dispatch();
+      expect(router.snapshot()[1]?.state).toBe("queued");
+      expect(clients()).toHaveLength(2);
+      router.resume();
+      expect(clients()).toEqual(["grok", "codex", "grok"]);
+    });
+
+    it("does not start the task when the restart comes over a day after its wait began", () => {
+      now += DAY;
+      restarted();
+      router.resume();
+      expect(clients()).toHaveLength(2);
+      expect(router.snapshot()[1]).toMatchObject({ failure: "nobody", result: expect.stringContaining("more than 24 hours") });
+    });
   });
 
   it("ends in the queue when the pool is gone or reset time is unknown", async () => {

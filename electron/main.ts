@@ -109,6 +109,7 @@ const router: Router = new Router({
   turbo: () => config.settings.turbo,
   runners: () => config.commands,
   roles: () => config.roles(),
+  hash: (text) => createHash("sha256").update(text).digest("hex"),
   limits,
   refreshLimits,
   sessions: () => supervisor.snapshot().sessions,

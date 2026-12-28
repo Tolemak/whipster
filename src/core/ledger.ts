@@ -88,6 +88,7 @@ export interface RouterTask {
   readonly pool: string;
   readonly kind: string;
   readonly role: string;
+  readonly roleHash?: string | undefined;
   readonly rating: Rating | null;
   readonly title?: string;
   readonly text: string;
@@ -195,6 +196,7 @@ function parseTask(value: unknown): RouterTask | null {
     pool: asString(raw.pool),
     kind: asString(raw.kind),
     role: asString(raw.role),
+    ...(asString(raw.roleHash) === "" ? {} : { roleHash: asString(raw.roleHash) }),
     rating: parseRating(raw.rating),
     ...(asString(raw.title) === "" ? {} : { title: asString(raw.title) }),
     text: asString(raw.text),

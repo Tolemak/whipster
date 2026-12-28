@@ -25,7 +25,7 @@ import {
 import { oneOf, parseHistory, recent, trustIn, VERDICTS, type Answer, type DecisionRecord, type Failure, type History, type Verdict } from "./history.ts";
 import { asArray, asObject, asString, type JsonObject } from "./json.ts";
 import { canOverride, decidedOutcome, describeCheck, isOpen, parseRating, parseTasks, ratedByDecision, shorten, TITLE_LIMIT, trimmed, type RouterTask } from "./ledger.ts";
-import { clientOf, currentLimits, remainingOf, type Limits } from "./limits.ts";
+import { clientOf, limitsAfter, remainingOf, type Limits } from "./limits.ts";
 import { isInside } from "./policy.ts";
 import { canDelegate, modeOf, verdictIn, type Job, type JobResult, type Runners } from "./runners.ts";
 import type { Client, RoleText, Session, Source } from "./types.ts";
@@ -45,6 +45,7 @@ export interface Caller extends Session {
 
 export interface RouterOptions {
   readonly roles?: () => ReadonlyMap<string, () => string> | null;
+  readonly hash?: (text: string) => string;
   readonly routing: () => Routing;
   readonly turbo?: () => boolean;
   readonly runners?: () => Runners;
@@ -108,6 +109,7 @@ const WITHDRAWN =
   "The request was withdrawn before the user answered, because its sender stopped waiting, so the task was not sent. The user has not refused it and the time to answer had not run out.";
 const SENDER_CLOSED = "The session that sent this task was closed.";
 const GONE = "The folder you work in is gone, so a part cannot read it.";
+const ROLE_CHANGED = "The role of this task was changed or removed while it waited, or Whipster cannot confirm that it is the approved one, so the task was not started. Send it again if it is still needed.";
 
 type Requirements = Pick<RouterTask, "share" | "delegate" | "check" | "output">;
 
@@ -123,7 +125,7 @@ class BadCall extends RouterError {}
 
 const isRun = ({ id }: Pick<Session, "id">) => id.startsWith(RUN_SESSION);
 const isNested = ({ from }: RouterTask) => from.startsWith(RUN_SESSION);
-const isWaiting = ({ state, waitUntil }: RouterTask) => state === "queued" && waitUntil !== undefined;
+const isWaiting = ({ state, waitSince }: RouterTask) => state === "queued" && waitSince !== undefined;
 const isLead = (session: Session, flow: Flow) => flow.main === session.source && !isRun(session);
 const openedIn = ({ root, cwd }: Session) => root ?? cwd;
 const foldersOf = (session: Caller) => (session.home === undefined ? [openedIn(session)] : [openedIn(session), session.home]);
@@ -271,7 +273,7 @@ export class Router {
     this.history = parseHistory(history, options.now());
     this.tasks = found.map((task) => {
       const waiting = task.background && task.state === "queued" && !isNested(task) &&
-        task.waitSince !== undefined && task.waitUntil !== undefined && task.waitUntil <= task.waitSince + DAY_MS;
+        task.waitSince !== undefined && (task.waitUntil ?? task.waitSince) <= task.waitSince + DAY_MS;
       return this.pending(isOpen(task) && !waiting ? this.interrupted(task) : task);
     });
     this.asleep = this.tasks.some(isWaiting);
@@ -452,9 +454,8 @@ export class Router {
     const limits = this.options.limits();
     const times = Object.values(limits).flatMap((limit) => limit?.windows.flatMap(({ resetsAt }) =>
       resetsAt !== null && resetsAt > now && resetsAt <= deadline ? [resetsAt] : []) ?? []);
-    const readings = Object.fromEntries(Object.entries(limits).filter(([, value]) => value !== null));
     for (const at of times.sort((a, b) => a - b)) {
-      const sources = eligible(currentLimits(readings, {}, at));
+      const sources = eligible(limitsAfter(limits, at));
       if (sources.length > 0) {
         return { at, sources };
       }
@@ -493,7 +494,8 @@ export class Router {
       if (reset === undefined) {
         this.close(task, "nobody", NOBODY);
       } else if (reset !== waitUntil) {
-        this.replace({ ...task, waitSince: waitSince ?? now, waitUntil: reset });
+        const roleHash = task.role === "" || waitSince !== undefined ? task.roleHash : this.options.hash?.(this.roleText(task));
+        this.replace({ ...task, roleHash, waitSince: waitSince ?? now, waitUntil: reset });
       }
       return;
     }
@@ -681,6 +683,11 @@ export class Router {
       }
       return `Whipster: the instructions of role ${task.role} are unavailable. ${error.message}\n\n`;
     }
+  }
+
+  private isRoleKept(task: RouterTask): boolean {
+    return task.role === "" || this.prefixes.has(task.id) ||
+      (task.roleHash !== undefined && this.options.hash?.(this.roleText(task)) === task.roleHash);
   }
 
   private rate(session: Session, flow: Flow, args: JsonObject): string {
@@ -1022,6 +1029,10 @@ export class Router {
   private start(task: RouterTask, source: Source): void {
     if (task.workdir !== undefined && this.options.realPath(task.workdir) === null) {
       this.close(task, "setup", GONE);
+      return;
+    }
+    if (!this.isRoleKept(task)) {
+      this.close(task, "setup", ROLE_CHANGED);
       return;
     }
     this.replace({ ...task, waitUntil: undefined, state: "working", toSource: source, startedAt: this.options.now() });
