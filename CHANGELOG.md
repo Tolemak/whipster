@@ -9,7 +9,6 @@
 - The **Router** tab shows agents in the order these settings give, and the arrow in a pool with your own order moves the right agent.
 - A task with shared folders goes to an agent that can take them, and Whipster refuses it before asking you when there is none. Until now such a task could start and fail.
 - After a restart of the app, an agent learns that one more message in its session brings the link back, instead of being told to start a new session.
-- The README and the guide lead to a first session step by step and say what was tried with real tools. The usage page marks what is not in 0.2.0 yet.
 
 ## 0.2.0 - 2026-12-24
 
