@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { asObject, asString } from "../src/core/json.ts";
 import { claudeReading, codexReading, grokReading, type Reading } from "../src/core/limits.ts";
-import { codexLineReader, readClaudeLine, type UsageEntry } from "../src/core/usage.ts";
+import { codexLineReader, parseUsageLine, readClaudeLine, type UsageEntry } from "../src/core/usage.ts";
 import { runCommand } from "./integrations.ts";
 import { killTree } from "./jobs.ts";
 
@@ -105,7 +105,7 @@ function askTool(command: string, cwd: string, { hello, ready, ask }: Question):
     child.on("close", () => finish(null));
     child.stdin.on("error", () => finish(null));
     createInterface({ input: child.stdout }).on("line", (line) => {
-      const message = asObject(line.startsWith("{") ? JSON.parse(line) : null);
+      const message = parseUsageLine(line);
       if (message.id === 1) {
         ready.forEach(send);
         send({ id: 2, ...ask });

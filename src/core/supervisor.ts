@@ -200,8 +200,9 @@ export class Supervisor {
       case "notification":
         this.save({ ...session, state: "waiting" });
         return NONE;
+      case "error":
       case "limit":
-        this.save({ ...session, state: "idle", armed: false });
+        this.save({ ...session, state: "waiting", failure: event.kind, armed: false });
         return NONE;
       case "permission":
         return this.permission(this.seen(session, event), event, signal);
@@ -361,7 +362,7 @@ export class Supervisor {
   }
 
   private save(session: Session): void {
-    this.sessions.set(session.id, session);
+    this.sessions.set(session.id, session.failure !== undefined && session.state !== "waiting" ? { ...session, failure: undefined } : session);
     this.options.onChange();
   }
 

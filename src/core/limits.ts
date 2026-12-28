@@ -48,19 +48,34 @@ function readingFrom(windows: readonly LimitWindow[], at: number): Reading | nul
   return shared.length === 0 ? null : { remaining: Math.min(...shared.map(({ remaining }) => remaining)), at, windows };
 }
 
-function refreshed(reading: Reading, now: number): Reading {
-  const windows = reading.windows.map((window) =>
-    window.resetsAt !== null && window.resetsAt <= now ? { ...window, remaining: 100, resetsAt: null } : window,
-  );
-  return readingFrom(windows, reading.at) ?? reading;
+const UNDATED_FOR_MS = 10 * 60_000;
+
+export function retainReadings(previous: Readings, found: readonly (readonly [Client, Reading | null])[]): Readings {
+  const next: Partial<Record<Client, Reading>> = {};
+  for (const [client, reading] of found) {
+    const value = reading ?? previous[client];
+    if (value !== undefined) {
+      next[client] = value;
+    }
+  }
+  return next;
+}
+
+function validReading(reading: Reading, now: number): Reading | null {
+  const fallback = reading.at + UNDATED_FOR_MS;
+  if (reading.windows.length === 0) {
+    return now < fallback ? reading : null;
+  }
+  return readingFrom(reading.windows.filter(({ resetsAt }) => now < (resetsAt ?? fallback)), reading.at);
 }
 
 export function currentLimits(read: Readings, typed: Readings, now: number): Limits {
   const entries = CLIENTS.map((client) => {
-    const own = read[client];
+    const last = read[client];
+    const own = last === undefined ? null : validReading(last, now);
     const given = typed[client];
-    if (own !== undefined) {
-      return [client, { ...refreshed(own, now), typed: false }];
+    if (own !== null) {
+      return [client, { ...own, typed: false }];
     }
     return [client, given !== undefined && now - given.at < DAY_MS ? { ...given, typed: true } : null];
   });

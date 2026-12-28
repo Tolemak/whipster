@@ -19,7 +19,7 @@ To see it without any agent, run `npm run demo` in a second terminal while Whips
 ## What it does
 
 - Collects sessions from Claude Code, Codex, Grok and OpenCode in one panel.
-- Approves listed commands such as `npm test` and `git status`, and reads inside the project. Other requests wait in the panel for your click, with a system notification when the panel is hidden.
+- Approves listed commands such as `npm test` and `git status`, and reads inside the project. Other requests wait in the panel for your click, with a system notification when the panel is hidden. When the panel is in the background, Whipster also sends one notification per change awaiting your decision, waiting session, exhausted limit, session error or unread report left with an idle lead. Existing events stay silent at startup.
 - Cracks the whip when an agent ends its turn with planned steps still open, and sends it back to work. Patrol cracks are only for show.
 - Lets the catgirl walk on your desktop if you turn it on in **Settings**. She shows how many approvals wait. Click her to open the panel, or throw her (Windows; macOS untested, not on Linux).
 - Counts each shift (approvals, cracks, tasks finished after a crack) and flags an agent silent for ten minutes.

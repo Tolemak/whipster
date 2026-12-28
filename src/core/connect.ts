@@ -17,7 +17,6 @@ const MATCHERS: Readonly<Record<string, string>> = {
   PreToolUse: "Agent|Task|Workflow|spawn_agent|spawn_subagent",
   PostToolUse: TASK_TOOLS,
   Notification: "permission_prompt",
-  StopFailure: "rate_limit",
 };
 
 function timeoutOf(event: string): number {

@@ -645,7 +645,7 @@ describe("App", () => {
 
     describe("the order the router uses", () => {
       const shown = () => [...container.querySelectorAll(".pool .provider > span")].map(({ firstChild }) => firstChild?.textContent);
-      const week = (remaining: number, resetsAt: number | null = null) => ({ remaining, at: 1, windows: [{ label: "week", remaining, resetsAt }] });
+      const week = (remaining: number, resetsAt: number | null = null) => ({ remaining, at: Date.now(), windows: [{ label: "week", remaining, resetsAt }] });
       const show = (extra: object, readings: Parameters<typeof currentLimits>[0]) =>
         act(() => push({ ...LINKED, routing: { ...saved(), ...extra }, limits: currentLimits(readings, {}, Date.now()) }));
 

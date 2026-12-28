@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claudeReading, clientOf, codexReading, currentLimits, grokReading, percent, typedReading } from "./limits.ts";
+import { claudeReading, clientOf, codexReading, currentLimits, grokReading, percent, retainReadings, typedReading } from "./limits.ts";
 
 const NOW = new Date(2026, 11, 16, 15, 0).getTime();
 const HOUR = 3_600_000;
@@ -87,4 +87,21 @@ describe("currentLimits", () => {
     expect([clientOf("claude-cli"), clientOf("grok")]).toEqual(["claude", "grok"]);
     expect([percent(12.4), percent(-1), percent("5")]).toEqual([12, null, null]);
   });
+});
+
+it("expires cached windows independently and bounds undated readings", () => {
+  const read = { remaining: 0, at: NOW, windows: [
+    { label: "session", remaining: 0, resetsAt: NOW + HOUR },
+    { label: "week", remaining: 20, resetsAt: NOW + HOUR * 2 },
+  ] };
+  const last = { claude: read, codex: typedReading(0, NOW) };
+  const failed = retainReadings(last, [["claude", null], ["codex", null]]);
+  expect(failed).toEqual(last);
+  expect(retainReadings(failed, [["codex", typedReading(80, NOW)]])).toEqual({ codex: typedReading(80, NOW) });
+  const at = (age: number) => currentLimits(failed, {}, NOW + age);
+  expect(at(599999).codex?.remaining).toBe(0);
+  expect(at(600000).codex).toBeNull();
+  expect(at(HOUR - 1).claude?.remaining).toBe(0);
+  expect(at(HOUR).claude?.remaining).toBe(20);
+  expect(at(HOUR * 2).claude).toBeNull();
 });

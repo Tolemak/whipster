@@ -27,3 +27,10 @@ const api: WhipsterApi = {
 };
 
 contextBridge.exposeInMainWorld("whipster", api);
+
+window.addEventListener("DOMContentLoaded", () => {
+  const root = document.documentElement;
+  const update = () => ipcRenderer.send("language", root.lang);
+  new MutationObserver(update).observe(root, { attributes: true, attributeFilter: ["lang"] });
+  update();
+});

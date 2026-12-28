@@ -578,3 +578,10 @@ describe("inactivity", () => {
     expect(session()).toBeUndefined();
   });
 });
+
+it.each([["server_error", "error"], ["rate_limit", "limit"]])("waits after %s until the next prompt", async (error, failure) => {
+  await fire("StopFailure", { error });
+  expect(session()).toMatchObject({ state: "waiting", failure });
+  await fire("UserPromptSubmit");
+  expect(session()?.failure).toBeUndefined();
+});

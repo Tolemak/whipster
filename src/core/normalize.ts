@@ -29,9 +29,8 @@ export function normalize(client: Client, entrypoint: string, payload: unknown):
   const raw = asObject(payload);
   const kind = KINDS[asString(raw.hook_event_name)];
   const sessionId = asString(raw.session_id);
-  const otherFailure = kind === "limit" && raw.error !== "rate_limit";
   const otherTool = kind === "spawn" && !SPAWN_TOOLS.has(asString(raw.tool_name));
-  if (kind === undefined || sessionId === "" || otherFailure || otherTool) {
+  if (kind === undefined || sessionId === "" || otherTool) {
     return null;
   }
   const running = asArray(raw.background_tasks).length + asArray(raw.session_crons).length;
@@ -39,7 +38,7 @@ export function normalize(client: Client, entrypoint: string, payload: unknown):
     source: sourceOf(client, entrypoint),
     sessionId,
     cwd: asString(raw.cwd),
-    kind,
+    kind: kind === "limit" && raw.error !== "rate_limit" ? "error" : kind,
     toolName: asString(raw.tool_name),
     toolInput: asObject(raw.tool_input),
     toolResponse: raw.tool_response,

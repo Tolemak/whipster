@@ -1,0 +1,33 @@
+import { expect, it } from "vitest";
+import { parseRouting } from "../src/core/flow.ts";
+import type { AppState } from "../src/core/types.ts";
+import { notices } from "./notices.ts";
+
+it("announces each wait once, including simultaneous waits and late idle leads", () => {
+  const next = notices();
+  const task = { id: "a", from: "s", state: "done", returned: false, decision: null };
+  const session = { id: "s", source: "codex", state: "working", failure: "" };
+  const state = { routing: parseRouting({}), tasks: [task], sessions: [session], approvals: [] } as unknown as AppState;
+  expect(next({ ...state, tasks: [] }, "pl")).toEqual([]);
+  expect(next(state, "pl")).toEqual([]);
+  session.state = "idle";
+  expect(next(state, "pl")).toHaveLength(1);
+  session.state = "working";
+  next(state, "pl");
+  session.state = "idle";
+  expect(next(state, "pl")).toEqual([]);
+  session.state = "waiting";
+  expect(next(state, "en")).toHaveLength(1);
+  session.failure = "limit";
+  expect(next(state, "pl")[0]?.body).toMatch(/limit/iu);
+  session.failure = "error";
+  expect(next(state, "en")[0]?.body).toMatch(/error/iu);
+  session.failure = "waiting";
+  const batch = { ...state, tasks: [{ ...task, decision: "wait" }], approvals: [{ id: "p", sessionId: "s" }] } as unknown as AppState;
+  expect(next(batch, "pl")).toHaveLength(2);
+  expect(next(batch, "en")).toEqual([]);
+  expect(next({ ...batch, approvals: [] }, "en")).toEqual([]);
+  const restart = notices();
+  expect(restart(batch, "en")).toEqual([]);
+  expect(restart(batch, "en")).toEqual([]);
+});
