@@ -7,22 +7,23 @@ export const TASK_STATES = ["queued", "working", "done", "failed"] as const;
 export type TaskState = (typeof TASK_STATES)[number];
 
 const OUTCOMES = ["accepted", "rework", "rejected", "abandoned"] as const;
+const STRENGTH = { abandoned: 0, accepted: 1, rework: 2, rejected: 3 } as const;
 const CAUSES = ["none", "input", "card", "agent", "environment"] as const;
 
 interface Rating {
   readonly outcome: (typeof OUTCOMES)[number];
-  readonly cause: (typeof CAUSES)[number];
+  readonly cause?: (typeof CAUSES)[number];
   readonly note?: string;
 }
 
 export function parseRating(value: unknown): Rating | null {
   const raw = asObject(value);
   const outcome = oneOf(OUTCOMES, raw.outcome);
-  const cause = oneOf(CAUSES, raw.cause);
+  const cause = raw.cause === undefined ? undefined : oneOf(CAUSES, raw.cause);
   if (outcome === null || cause === null || (raw.note !== undefined && typeof raw.note !== "string")) {
     return null;
   }
-  return { outcome, cause, ...(raw.note === undefined ? {} : { note: raw.note }) };
+  return { outcome, ...(cause === undefined ? {} : { cause }), ...(raw.note === undefined ? {} : { note: raw.note }) };
 }
 
 export interface CheckFailure {
@@ -132,6 +133,24 @@ const MAX_KEPT = 30;
 const UNREAD_FOR_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const isOpen = ({ state }: Pick<RouterTask, "state">): boolean => state === "queued" || state === "working";
+
+export function decidedOutcome({ decision, rounds }: Pick<RouterTask, "decision" | "rounds">): Rating["outcome"] | null {
+  if (decision === "reject") {
+    return "rejected";
+  }
+  if (rounds > 0) {
+    return "rework";
+  }
+  return decision === "accept" ? "accepted" : null;
+}
+
+export function ratedByDecision(task: RouterTask): RouterTask {
+  const outcome = decidedOutcome(task);
+  if (outcome === null || (task.rating !== null && STRENGTH[task.rating.outcome] >= STRENGTH[outcome])) {
+    return task;
+  }
+  return { ...task, rating: { outcome } };
+}
 
 export const canOverride = ({ failure, stopReason }: Pick<RouterTask, "failure" | "stopReason">): boolean =>
   stopReason !== "no-report" && (failure === "check" || failure === "check-not-run");

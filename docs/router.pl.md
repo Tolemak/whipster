@@ -35,6 +35,8 @@ W zakładce **Router** tworzysz zbiorniki na zadania, np. testy, przegląd albo 
 
 Agenci łączą się z routerem przez MCP i mają narzędzia `list_agents`, `send_task`, `wait_for_result`, `decide_change`, `wait_for_task` i `finish_task`. Wybierz **Podłącz router** przy narzędziu i zacznij w nim nową sesję. Gdy odpowiedź mówi, że most jest w innej wersji niż Whipster, zacznij nową sesję; wczyta ona aktualny.
 
+`list_agents` podaje też folder, z którego sesja może wysyłać zadania, i limity: 2000 znaków na zadanie i 200 na komendę sprawdzającą. Dłuższe zadanie lub komenda zostaną odrzucone z podaniem ich prawdziwej długości. Agentowi w tle, który nie dostał od prowadzącego dozwolonego folderu, nie proponuje worktree Gita, bo nie może on ich używać.
+
 Kontrola podagentów korzysta z hooka `PreToolUse` w Claude Code, Codeksie i Groku. Dla OpenCode Whipster jeszcze jej nie ma. Whipster przy starcie sam aktualizuje hooki podłączonych narzędzi. W Codeksie sprawdzani są też podagenci podagentów, bo jego hook nie mówi, kto pyta.
 
 Sprawdzone z prawdziwymi narzędziami: Claude Code przekazał zadanie Codexowi w tle, ze zgodą, osobnym worktree, sprawdzeniem i raportem. Przekazanie do otwartej sesji sprawdzono z prawdziwym Claude Code i symulowanym Codexem. Grok, OpenCode i Claude Code jako wykonawcy w tle nie były jeszcze próbowane.
@@ -140,7 +142,9 @@ Gdy w pliku jest błąd, działają poprzednie ustawienia, a apka pokazuje, co j
 
 W `~/.whipster/config.json` ustaw `settings.rolesDir` na ścieżkę do katalogu, np. `C:/example/roles`. Instrukcje zapisz w pliku `example-role.md`. Nazwa może zawierać od 1 do 40 małych liter ASCII, cyfr lub łączników. `list_agents` wyświetla dostępne nazwy. Gdy w `send_task` podasz `"role": "example-role"`, Whipster odczyta plik na komputerze i wstawi jego treść przed zadaniem. Agent otrzyma tekst także w piaskownicy. Rola może mieć najwyżej 20000 znaków, niezależnie od limitu zadania; dłuższa zostanie odrzucona z podaniem jej długości. Prośba o zgodę pokazuje początek roli, a **Pełna treść roli** otwiera całość.
 
-Prowadzący może wywołać `rate_task` z argumentami `{"id":"1","outcome":"accepted","cause":"none"}` i opcjonalną notatką `note`. Najnowsza ocena zastępuje poprzednią w `tasks.json`. Do przyjęcia zmiany służy osobne wywołanie `decide_change`.
+Decyzja o zmianie sama ocenia zadanie, niezależnie od tego, kto ją podjął: przyjęcie daje `accepted`, odesłanie `rework`, a odrzucenie `rejected`. Decyzja, która się nie powiodła, niczego nie zapisuje. Zadanie raz odesłane zachowuje ocenę `rework` także po późniejszym przyjęciu, a `rejected` zawsze ma pierwszeństwo. Dotyczy to też oceny `rework` lub `rejected`, którą prowadzący podał przed decyzją: decyzja zostawia wynik albo go zaostrza, nigdy nie łagodzi. Ocena `abandoned` podana przed decyzją ustępuje wynikowi decyzji. Przyczyna i notatka zostają tylko wtedy, gdy wynik się nie zmienia. Nowy wynik z decyzji nie ma pola `cause`, dopóki prowadzący nie poda przyczyny.
+
+Prowadzący może wywołać `rate_task` z argumentami `{"id":"1","outcome":"accepted","cause":"none"}` i opcjonalną notatką `note`, żeby dodać przyczynę i notatkę albo ocenić zadanie bez zmiany, np. przegląd. Najnowsza ocena zastępuje poprzednią w `tasks.json`. Nie zamieni jednak `rework` ani `rejected` z decyzji na `accepted`: Whipster zostawia wtedy wynik, zapisuje przyczynę i notatkę i mówi o tym w odpowiedzi. `abandoned` można podać zawsze. Raport prosi prowadzącego o ocenę tylko wtedy, gdy jej brakuje i żadna zmiana nie czeka na decyzję. Do przyjęcia zmiany służy osobne wywołanie `decide_change`.
 
 ## Kiedy bicz przestaje
 

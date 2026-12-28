@@ -36,12 +36,12 @@ const TOOLS = [
     {
       kind: { type: "string", description: "The name of the pool from list_agents that fits the work. Leave it out, or give one no pool has, to use the default route any, which takes any work." },
       title: { type: "string", maxLength: 80, description: "Always give it: what the task is about, in one line of at most 80 characters. The user sees it in the list of tasks." },
-      task: { type: "string", maxLength: 2000, description: "Goal, files and what done looks like." },
+      task: { type: "string", maxLength: 2000, description: "Goal, files and what done looks like, in at most 2000 characters." },
       role: { type: "string", description: "Optional role from list_agents. Whipster puts its instructions before the task." },
       check: {
         type: "string",
         maxLength: 200,
-        description: "Command that proves the change works, such as npm test. Required when a background agent should change files; without it that agent only reads and reports. It runs in a fresh worktree made from the last commit, so install dependencies first, for example npm ci && npm test, or link them with share. Where an agent decides and the pool does not ask, any program or script inside the project passes without asking, with relative paths, cd <folder> && and installs from the project's own files or of known test tools, but not sudo, publishing, global installs, other packages by name, secret files, paths outside the project, shell syntax other than &&, double quotes and * or ? patterns, network tools, recursive rm, git commands that write or inline code.",
+        description: "Command that proves the change works, such as npm test, in at most 200 characters. Required when a background agent should change files; without it that agent only reads and reports. It runs in a fresh worktree made from the last commit, so install dependencies first, for example npm ci && npm test, or link them with share. Where an agent decides and the pool does not ask, any program or script inside the project passes without asking, with relative paths, cd <folder> && and installs from the project's own files or of known test tools, but not sudo, publishing, global installs, other packages by name, secret files, paths outside the project, shell syntax other than &&, double quotes and * or ? patterns, network tools, recursive rm, git commands that write or inline code.",
       },
       output: {
         type: "string",
@@ -73,7 +73,7 @@ const TOOLS = [
   ),
   tool(
     "rate_task",
-    "Records the lead's latest assessment of a task it sent. Use decide_change separately to act on a change.",
+    "Records the lead's latest assessment of a task it sent. A decision about a change records accepted, rework or rejected by itself. Use this to add the cause and a note, and to rate tasks without a change, such as reviews and research. It does not turn rework or rejected into accepted.",
     {
       id: { type: "string", description: "The task id returned by send_task." },
       outcome: { type: "string", enum: ["accepted", "rework", "rejected", "abandoned"] },
