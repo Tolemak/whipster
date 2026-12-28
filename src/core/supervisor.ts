@@ -195,13 +195,16 @@ export class Supervisor {
             this.options.onCount("delivered", delivered);
           }
           this.save({ ...session, state: "working", tasks, whippedAt: null });
+        } else {
+          this.save(session);
         }
         return NONE;
       case "notification":
         this.save({ ...session, state: "waiting" });
         return NONE;
+      case "error":
       case "limit":
-        this.save({ ...session, state: "idle", armed: false });
+        this.save({ ...session, state: "waiting", failure: event.kind, armed: false });
         return NONE;
       case "permission":
         return this.permission(this.seen(session, event), event, signal);
@@ -357,11 +360,12 @@ export class Supervisor {
       lastSeen: this.options.now(),
       quietMinutes: 0,
       inactive: false,
+      failure: undefined,
     };
   }
 
   private save(session: Session): void {
-    this.sessions.set(session.id, session);
+    this.sessions.set(session.id, session.failure !== undefined && session.state !== "waiting" ? { ...session, failure: undefined } : session);
     this.options.onChange();
   }
 
@@ -413,9 +417,10 @@ export class Supervisor {
     this.pending.delete(id);
     const current = this.sessions.get(session.id);
     if (current !== undefined && reply.type !== "none") {
-      this.sessions.set(current.id, { ...current, state: "working" });
+      this.save({ ...current, state: "working" });
+    } else {
+      this.options.onChange();
     }
-    this.options.onChange();
     return reply;
   }
 

@@ -277,6 +277,7 @@ const pl = {
   pauseHint: "Wstrzymany abonament nie dostaje nowych zadań, np. gdy skończył się limit",
   presets: PRESETS_PL,
   taskStates: TASK_STATES_PL,
+  alerts: { waiting: "Sesja czeka na Ciebie", limit: "Wyczerpano limit", error: "Błąd sesji", report: "Prowadzący nie odebrał raportu" },
   states: STATES_PL,
 };
 
@@ -501,6 +502,7 @@ const en: Messages = {
   pauseHint: "A paused subscription gets no new tasks, for example when its limit has run out",
   presets: { any: "anything", code: "code", tests: "tests", review: "review", research: "research", docs: "docs" },
   taskStates: { queued: "queued", working: "in progress", done: "done", failed: "stopped" },
+  alerts: { waiting: "Session waiting for you", limit: "Limit reached", error: "Session error", report: "The lead has not picked up the report" },
   states: { working: "working", waiting: "waiting for you", idle: "finished" },
 };
 

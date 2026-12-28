@@ -46,7 +46,7 @@ function count(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
-function parse(line: string): JsonObject {
+export function parseUsageLine(line: string): JsonObject {
   try {
     return asObject(JSON.parse(line));
   } catch {
@@ -58,7 +58,7 @@ export function readClaudeLine(line: string): UsageEntry | null {
   if (!line.includes('"usage"')) {
     return null;
   }
-  const row = parse(line);
+  const row = parseUsageLine(line);
   const message = asObject(row.message);
   const usage = asObject(message.usage);
   const at = Date.parse(asString(row.timestamp));
@@ -88,7 +88,7 @@ export function codexLineReader(file: string): LineReader {
     if (!line.includes('"turn_context"') && !line.includes('"token_count"')) {
       return null;
     }
-    const row = parse(line);
+    const row = parseUsageLine(line);
     const payload = asObject(row.payload);
     if (row.type === "turn_context") {
       model = asString(payload.model) || model;

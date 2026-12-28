@@ -160,15 +160,18 @@ describe("hook bridge", () => {
   it("notices that Claude ran out of its limit", async () => {
     onTurnEnd.mockClear();
     await runHook("claude", { hook_event_name: "StopFailure", error: "server_error" });
+    expect(supervisor.snapshot().sessions[0]).toMatchObject({ state: "waiting", failure: "error" });
     await runHook("claude", { hook_event_name: "StopFailure", error: "rate_limit" });
+    expect(supervisor.snapshot().sessions[0]).toMatchObject({ state: "waiting", failure: "limit" });
     await runHook("claude", { hook_event_name: "Stop" });
-    expect(onTurnEnd.mock.calls).toEqual([["claude", true], ["claude", false]]);
+    expect(onTurnEnd.mock.calls).toEqual([["claude", false], ["claude", true], ["claude", false]]);
     expect(supervisor.snapshot().sessions[0]?.state).toBe("idle");
   });
 
   it("ends the task of an agent that ran out of its limit", async () => {
     const limitHit = vi.spyOn(router, "limitHit");
     await runHook("claude", { hook_event_name: "StopFailure", error: "rate_limit" });
+    expect(supervisor.snapshot().sessions[0]).toMatchObject({ state: "waiting", failure: "limit" });
     expect(limitHit).toHaveBeenCalledWith("claude-desktop:s");
   });
 

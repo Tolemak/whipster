@@ -10,7 +10,7 @@ export type Client = (typeof CLIENTS)[number];
 export const SOURCES = ["claude-desktop", "claude-cli", "claude-other", "codex", "grok", "opencode"] as const;
 export type Source = (typeof SOURCES)[number];
 
-export type EventKind = "start" | "prompt" | "permission" | "tasks" | "notification" | "stop" | "limit" | "end" | "spawn";
+export type EventKind = "start" | "prompt" | "permission" | "tasks" | "notification" | "stop" | "limit" | "error" | "end" | "spawn";
 
 export interface AgentEvent {
   readonly source: Source;
@@ -46,6 +46,7 @@ export interface Session {
   readonly project?: string;
   readonly root?: string;
   readonly state: SessionState;
+  readonly failure?: "limit" | "error" | undefined;
   readonly tasks: readonly Task[];
   readonly whips: number;
   readonly whippedAt?: number | null;

@@ -1,3 +1,4 @@
+import { parseUsageLine } from "../src/core/usage.ts";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -51,6 +52,7 @@ describe("limits from the tools", () => {
     const command = script(`
       import { createInterface } from "node:readline";
       console.log("starting");
+      console.log("{broken");
       createInterface({ input: process.stdin }).on("line", (line) => {
         const { id } = JSON.parse(line);
         const rateLimits = { primary: { usedPercent: 20, windowDurationMins: 300 } };
@@ -128,4 +130,8 @@ describe("readCcSwitch", () => {
     expect(groups[0]).toMatchObject({ app: "codex", model: "gpt", cacheInside: 1, requests: 2, input: 20, output: 4, cacheRead: 8, cost: 2 });
     expect(groups[1]).toMatchObject({ day: "2026-10-01", app: "claude", requests: 3, cost: 1.5 });
   });
+});
+
+it("skips broken messages before a valid reply", () => {
+  expect(["{broken", '{"id":2}'].map(parseUsageLine)).toEqual([{}, { id: 2 }]);
 });

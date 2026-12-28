@@ -1,9 +1,11 @@
+import { notices } from "./notices.ts";
+import { initialLang, isLang, type Lang } from "../src/i18n.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
-import { currentLimits, type Readings } from "../src/core/limits.ts";
+import { currentLimits, retainReadings, type Readings } from "../src/core/limits.ts";
 import { Router } from "../src/core/router.ts";
 import { addToShift, currentShift, type Counter } from "../src/core/shift.ts";
 import { Supervisor } from "../src/core/supervisor.ts";
@@ -75,8 +77,9 @@ let readings: Readings = {};
 let prices: Prices = {};
 let pricesAt = 0;
 let routerConnected = routerConnections(places.home);
-const announced = new Set<string>();
-let notice: Notification | null = null;
+const newNotices = notices();
+const shown = new Set<Notification>();
+let language: Lang | undefined;
 let quitting = false;
 let panel: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -176,7 +179,7 @@ async function refreshLimits(): Promise<void> {
   const found = await Promise.all(
     wanted.map(async (client) => [client, await readers[client](places.data).catch(() => null)] as const),
   );
-  readings = Object.fromEntries(found.filter(([, reading]) => reading !== null)) as Readings;
+  readings = retainReadings(readings, found);
   router.dispatch();
   broadcast();
 }
@@ -253,35 +256,22 @@ function broadcast(): void {
   for (const window of BrowserWindow.getAllWindows()) {
     window.webContents.send("state", current);
   }
-  announce(current.approvals);
-}
-
-function announce(approvals: AppState["approvals"]): void {
   if (headless) {
     return;
   }
-  const open = new Set(approvals.map(({ id }) => id));
-  for (const id of announced) {
-    if (!open.has(id)) {
-      announced.delete(id);
-    }
-  }
-  const fresh = approvals.filter(({ id }) => !announced.has(id));
-  for (const { id } of fresh) {
-    announced.add(id);
-  }
-  if (approvals.length === 0) {
-    panel?.flashFrame(false);
-  }
+  const fresh = newNotices(current, language ?? initialLang(null, app.getPreferredSystemLanguages()));
   if (fresh.length === 0 || (panel?.isVisible() === true && panel.isFocused())) {
     return;
   }
   panel?.flashFrame(true);
-  const [first] = fresh;
-  if (first !== undefined && Notification.isSupported()) {
-    notice = new Notification({ title: `Whipster · ${first.source}`, body: first.toolName });
-    notice.on("click", openPanel);
-    notice.show();
+  if (Notification.isSupported()) {
+    for (const options of fresh) {
+      const notice = new Notification(options);
+      shown.add(notice);
+      notice.on("click", openPanel);
+      notice.on("close", () => shown.delete(notice));
+      notice.show();
+    }
   }
 }
 
@@ -408,6 +398,11 @@ async function setRouterConnected(client: Client, wanted: boolean): Promise<void
 
 function registerIpc(): void {
   ipcMain.handle("get-state", state);
+  ipcMain.on("language", (event, value: unknown) => {
+    if (event.sender === panel?.webContents && typeof value === "string" && isLang(value)) {
+      language = value;
+    }
+  });
   ipcMain.handle("decide", (_event, id: string, choice: Choice) => supervisor.decide(id, choice));
   ipcMain.handle("whip", (_event, id: string) => supervisor.whip(id));
   ipcMain.handle("show-session", (_event, id: string) => windows.show(id));

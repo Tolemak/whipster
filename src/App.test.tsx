@@ -645,7 +645,7 @@ describe("App", () => {
 
     describe("the order the router uses", () => {
       const shown = () => [...container.querySelectorAll(".pool .provider > span")].map(({ firstChild }) => firstChild?.textContent);
-      const week = (remaining: number, resetsAt: number | null = null) => ({ remaining, at: 1, windows: [{ label: "week", remaining, resetsAt }] });
+      const week = (remaining: number, resetsAt: number | null = null) => ({ remaining, at: Date.now(), windows: [{ label: "week", remaining, resetsAt }] });
       const show = (extra: object, readings: Parameters<typeof currentLimits>[0]) =>
         act(() => push({ ...LINKED, routing: { ...saved(), ...extra }, limits: currentLimits(readings, {}, Date.now()) }));
 
@@ -672,7 +672,8 @@ describe("App", () => {
       it("shows an agent first once its limit resets within the hours", () => {
         show({ expiringHours: 1 }, { codex: week(90), grok: week(40, Date.now() + 90 * 60_000) });
         expect(shown()[0]).toBe("Codex");
-        act(() => vi.advanceTimersByTime(31 * 60_000));
+        vi.setSystemTime(Date.now() + 30 * 60_000);
+        act(() => vi.advanceTimersByTime(60_000));
         expect(shown()[0]).toBe("Grok");
       });
     });

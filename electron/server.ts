@@ -144,7 +144,7 @@ async function answer(
   const event = normalize(client, String(request.headers["x-entrypoint"] ?? ""), payload);
   if (event !== null) {
     await windows.remember(keyOf(event), event.pid, event.kind === "start");
-    if (event.kind === "stop" || event.kind === "limit") {
+    if (event.kind === "stop" || event.kind === "limit" || event.kind === "error") {
       bridge.onTurnEnd(client, event.kind === "limit");
     }
     if (event.kind === "limit") {
