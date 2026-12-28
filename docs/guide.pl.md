@@ -8,7 +8,13 @@
 - Hooki łączące Whipstera z agentami uruchamiają `node`, więc potrzebują Node.js 24 lub nowszego w `PATH`. **Podłącz** powie, gdy go brakuje.
 - Whipster startuje razem z systemem i czeka w zasobniku. Oba wyłączysz w **Ustawieniach**.
 
-Otwórz panel ikoną w zasobniku i wybierz **Podłącz** przy narzędziu. Whipster pokazuje plik, który zmieni, i zostawia kopię `.whipster.bak`. Codex poprosi o zaufanie nowym hookom w `/hooks`; Grok uruchamia hooki tylko w zaufanych folderach. `npm run demo` w drugim terminalu pokazuje działanie bez agenta. Zgody i bicz działają tylko w Claude Desktop, dopóki nie włączysz innych narzędzi.
+1. Uruchom Whipstera. Panel otworzy się sam. Gdy Whipster wystartował razem z systemem, kliknij ikonę w zasobniku.
+2. W **Ustawieniach**, w części **Połączenia**, wybierz **Podłącz** przy narzędziu. Whipster pokaże plik, który zmieni, i poprosi o potwierdzenie. Z istniejącego pliku zostawia kopię `.whipster.bak`; dla OpenCode dodaje własny plik wtyczki, bez kopii.
+3. Zacznij w narzędziu nową sesję i wyślij polecenie. Codex poprosi o zaufanie nowym hookom w `/hooks`; Grok uruchamia hooki tylko w zaufanych folderach.
+4. Otwórz **Pulpit**. Sesja jest w części **Pracuje**, dopóki nie skończy tury, a potem w **Zakończone sesje**.
+5. Na start zgody i bicz działają tylko w Claude Desktop. Dla innych narzędzi zaznacz **Obsługuj zgody** i **Używaj bicza** w **Ustawieniach**, w części **Zgody i bicz**. Grok nie ma zgód.
+
+Żeby zobaczyć działanie bez agenta, przy otwartym Whipsterze uruchom `npm run demo` w drugim terminalu. Potrzebujesz do tego [źródeł](../README.pl.md#instalacja); instalator tego nie zawiera.
 
 ## Co robi
 
@@ -21,8 +27,6 @@ Otwórz panel ikoną w zasobniku i wybierz **Podłącz** przy narzędziu. Whipst
 
 ![Whipster pyta o polecenie](approval.png)
 
-![Kotodziewczynka chodzi po pulpicie i strzela z bicza](desktop.png)
-
 | Narzędzie | Sesje | Zgody | Bicz |
 | --- | --- | --- | --- |
 | Claude Code (desktop, CLI, IDE) | tak | tak | tak |
@@ -30,13 +34,20 @@ Otwórz panel ikoną w zasobniku i wybierz **Podłącz** przy narzędziu. Whipst
 | Grok | tak | nie, Grok nie ma do tego hooka | tak |
 | OpenCode 1.x | tak | tak | tak |
 
-Bicz jest potwierdzony w prawdziwej sesji Claude Code w aplikacji desktopowej, reszta na symulowanych zdarzeniach.
+Tabela mówi, co Whipster obsługuje, a nie co sprawdzono na żywo. Sprawdzone dotąd z prawdziwymi narzędziami:
+
+- Claude Code przekazał zadanie Codexowi w tle, ze zgodą, osobnym worktree, sprawdzeniem i raportem.
+- Bicz odesłał do pracy prawdziwą sesję Claude Code w aplikacji desktopowej.
+- Whipster działał [bez okna](headless.pl.md) na Ubuntu 26.04, z Claude Code i Codexem jako wykonawcami w tle.
+- Zadanie trafiło do otwartej sesji przy prawdziwym Claude Code i symulowanym Codeksie.
+
+Grok i OpenCode jako wykonawcy w tle nie były jeszcze próbowane. Resztę sprawdzono na symulowanych zdarzeniach.
 
 ## Router i zużycie
 
 Zakładka **Router** rozdziela pracę między agentów: tworzysz zbiorniki, np. na testy albo przegląd, a zadanie bierze wolny agent z dużym zapasem limitu, w tle albo w swojej otwartej sesji. Szczegóły: [router, ustawienia i role](router.pl.md) oraz [komendy w tle](runners.pl.md).
 
-Zakładka **Zużycie** pokazuje, ile zostało z każdego abonamentu, i szacuje koszt według cennika API: [zużycie](usage.pl.md).
+Zakładka **Zużycie i wyniki** pokazuje, ile zostało z każdego abonamentu, i szacuje koszt według cennika API: [zużycie](usage.pl.md).
 
 ## Bezpieczeństwo
 
@@ -51,4 +62,6 @@ Whipster to niezależny projekt, niepowiązany z Anthropic, OpenAI, xAI ani Open
 
 ## Usuwanie
 
-Żeby usunąć Whipstera, najpierw kliknij **Odłącz** i **Odłącz router** przy każdym narzędziu, a potem odinstaluj aplikację i usuń `~/.whipster`. Inaczej hooki zostaną w narzędziach.
+Żeby usunąć Whipstera, najpierw kliknij **Odłącz** przy każdym narzędziu i **Odłącz router** tam, gdzie jest, wyłącz w **Ustawieniach** start razem z systemem, a potem odinstaluj aplikację. Inaczej hooki zostaną w narzędziach, a w Linuksie także wpis autostartu.
+
+Zanim usuniesz `~/.whipster`, zajrzyj do `~/.whipster/runs`: są tam zmiany, o których nie zdecydowano, i odłożone łatki. Kopie `.whipster.bak` obok plików ustawień narzędzi zostają; usuń je, gdy nie będą już potrzebne.
