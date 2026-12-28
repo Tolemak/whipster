@@ -29,11 +29,14 @@ export function notices() {
       if (session.state === "idle") {
         idle.add(session.id);
       }
-      if (session.state === "waiting" && asked.has(session.id)) {
-        active.add(`waiting:${session.id}`);
-      } else if (session.state === "waiting") {
+      if (session.state === "waiting") {
         const reason = session.failure ?? "waiting";
-        add(`${reason}:${session.id}`, session.project ?? session.source, text.alerts[reason]);
+        const key = `${reason}:${session.id}`;
+        if (reason === "waiting" && asked.has(session.id)) {
+          active.add(key);
+        } else {
+          add(key, session.project ?? session.source, text.alerts[reason]);
+        }
       }
     }
     for (const task of tasks) {

@@ -195,6 +195,8 @@ export class Supervisor {
             this.options.onCount("delivered", delivered);
           }
           this.save({ ...session, state: "working", tasks, whippedAt: null });
+        } else {
+          this.save(session);
         }
         return NONE;
       case "notification":
@@ -358,6 +360,7 @@ export class Supervisor {
       lastSeen: this.options.now(),
       quietMinutes: 0,
       inactive: false,
+      failure: undefined,
     };
   }
 
@@ -414,9 +417,10 @@ export class Supervisor {
     this.pending.delete(id);
     const current = this.sessions.get(session.id);
     if (current !== undefined && reply.type !== "none") {
-      this.sessions.set(current.id, { ...current, state: "working" });
+      this.save({ ...current, state: "working" });
+    } else {
+      this.options.onChange();
     }
-    this.options.onChange();
     return reply;
   }
 

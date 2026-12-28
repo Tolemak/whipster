@@ -672,7 +672,8 @@ describe("App", () => {
       it("shows an agent first once its limit resets within the hours", () => {
         show({ expiringHours: 1 }, { codex: week(90), grok: week(40, Date.now() + 90 * 60_000) });
         expect(shown()[0]).toBe("Codex");
-        act(() => vi.advanceTimersByTime(31 * 60_000));
+        vi.setSystemTime(Date.now() + 30 * 60_000);
+        act(() => vi.advanceTimersByTime(60_000));
         expect(shown()[0]).toBe("Grok");
       });
     });

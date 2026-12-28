@@ -585,3 +585,27 @@ it.each([["server_error", "error"], ["rate_limit", "limit"]])("waits after %s un
   await fire("UserPromptSubmit");
   expect(session()?.failure).toBeUndefined();
 });
+
+it.each([
+  ["a notification", "Notification", {}],
+  ["a new start", "SessionStart", {}],
+  ["a question left to the tool", "PermissionRequest", { tool_name: "AskUserQuestion" }],
+  ["an approval that expires", "PermissionRequest", { tool_name: "Bash", tool_input: { command: "npm install x" } }],
+  ["a step of a subagent", "PostToolUse", { tool_name: "TodoWrite", tool_input: { todos: [] }, agent_id: "child" }],
+  ["the end of a subagent", "Stop", { agent_id: "child" }],
+])("forgets the failure after %s", async (_name, event, extra) => {
+  await fire("StopFailure", { error: "server_error" });
+  await fire(event, extra);
+  expect(session()?.state).toBe("waiting");
+  expect(session()?.failure).toBeUndefined();
+});
+
+it.each(["allow", "deny"] as const)("forgets a failure that came during an approval once the user chooses %s", async (choice) => {
+  const reply = ask("npm install x");
+  await fire("StopFailure", { error: "server_error" });
+  expect(session()?.failure).toBe("error");
+  supervisor.decide(supervisor.snapshot().approvals[0]?.id ?? "", choice);
+  await reply;
+  expect(session()?.state).toBe("working");
+  expect(session()?.failure).toBeUndefined();
+});
