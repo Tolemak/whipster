@@ -857,9 +857,44 @@ describe("a task that its agent does not finish", () => {
     expect(await send({ to: "codex" })).toMatchObject({ error: true, text: expect.stringContaining("Nobody can take this now") });
     routing = flow({ ask: true });
     expect((await send()).error).toBe(false);
-    expect(confirm.mock.calls[0]?.[1].title).toBe("→ grok (code)");
+    expect(confirm.mock.calls[0]?.[1].title).toBe("→ grok / codex (code)");
     expect(router.snapshot()).toMatchObject([{ toSource: "grok", waitUntil: now + 3_600_000 }]);
     router.stopAll();
+  });
+
+  it("names in the approval every agent that may take a waiting task, the one with the first reset first", async () => {
+    routing = { ...flow({ ask: true, providers: ["codex", "claude-cli", "grok"] }), paused: ["claude"] };
+    limits = { codex: exhausted(now + 5000), grok: exhausted(now + 2000) };
+    await send();
+    expect(confirm.mock.calls[0]?.[1].title).toBe("→ grok / codex (code)");
+    expect(router.snapshot()[0]).toMatchObject({ state: "queued", toSource: "grok", waitUntil: now + 2000 });
+    now += 1;
+    limits.codex = 90;
+    router.dispatch();
+    expect(clients()).toEqual(["codex"]);
+  });
+
+  it("wakes the queue at once, and only once, when the reset passes while other tasks start", async () => {
+    vi.useFakeTimers();
+    try {
+      limits = { codex: exhausted(now + 1000) };
+      await send({ to: "codex" });
+      await send({ to: "codex" });
+      launch.mockImplementationOnce(() => {
+        now += 1000;
+        return () => {};
+      });
+      await send({ to: "grok" });
+      expect(clients()).toEqual(["grok"]);
+      const dispatch = vi.spyOn(router, "dispatch");
+      vi.advanceTimersByTime(100);
+      expect(clients()).toEqual(["grok", "codex"]);
+      expect(router.snapshot()[1]?.state).toBe("queued");
+      expect(dispatch).toHaveBeenCalledOnce();
+    } finally {
+      router.stopAll();
+      vi.useRealTimers();
+    }
   });
 
   it("waits for the reset of the blocking window when another window of the agent has no date but enough left", async () => {

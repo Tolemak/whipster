@@ -25,7 +25,7 @@ import {
 import { oneOf, parseHistory, recent, trustIn, VERDICTS, type Answer, type DecisionRecord, type Failure, type History, type Verdict } from "./history.ts";
 import { asArray, asObject, asString, type JsonObject } from "./json.ts";
 import { canOverride, decidedOutcome, describeCheck, isOpen, parseRating, parseTasks, ratedByDecision, shorten, TITLE_LIMIT, trimmed, type RouterTask } from "./ledger.ts";
-import { clientOf, limitsAfter, remainingOf, type Limits } from "./limits.ts";
+import { clientOf, currentLimits, limitsAfter, remainingOf, type Limits } from "./limits.ts";
 import { isInside } from "./policy.ts";
 import { canDelegate, modeOf, verdictIn, type Job, type JobResult, type Runners } from "./runners.ts";
 import type { Client, RoleText, Session, Source } from "./types.ts";
@@ -434,13 +434,12 @@ export class Router {
     Array.from(new Set([...this.tokens.keys(), ...this.approvals.keys()])).forEach((id) => this.revoke(id));
   }
 
-  private scheduleWake(): void {
+  private scheduleWake(now: number): void {
     clearTimeout(this.wake);
-    const now = this.options.now();
     const next = Math.min(...this.tasks.filter(isWaiting).map(({ waitUntil, waitSince }) =>
       waitUntil !== undefined && waitUntil > now ? waitUntil : (waitSince ?? Infinity) + DAY_MS + 1));
     if (!this.asleep && Number.isFinite(next)) {
-      this.wake = setTimeout(() => this.dispatch(), Math.max(0, next - now));
+      this.wake = setTimeout(() => this.dispatch(), Math.max(0, next - this.options.now()));
     }
   }
 
@@ -472,17 +471,17 @@ export class Router {
     if (this.stopping || this.held) {
       return;
     }
+    const now = this.options.now();
     for (const { id } of this.tasks.filter((task) => task.background && task.state === "queued")) {
       const task = this.find(id);
       if (task?.state === "queued" && !(this.asleep && isWaiting(task))) {
-        this.dispatchTask(task);
+        this.dispatchTask(task, now);
       }
     }
-    this.scheduleWake();
+    this.scheduleWake(now);
   }
 
-  private dispatchTask(task: RouterTask): void {
-    const now = this.options.now();
+  private dispatchTask(task: RouterTask, now: number): void {
     const { waitSince, waitUntil } = task;
     if (waitSince !== undefined && now > waitSince + DAY_MS) {
       this.close(task, "nobody", OVERDUE);
@@ -1371,11 +1370,13 @@ export class Router {
     const wanted = (source: Source) => to === "" || to === source;
     const able = this.recipients(pool, session.source).filter(wanted);
     if (pool.background && !isRun(session) && !able.some((source) => this.canTake(source, job))) {
-      const reset = this.nextReset(undefined, (limits) =>
-        recipients(pool, session.source, this.options.routing(), limits, this.trust(pool), this.options.now())
-          .filter((source) => wanted(source) && this.canTake(source, job)));
+      const now = this.options.now();
+      const takers = (limits: Limits) =>
+        recipients(pool, session.source, this.options.routing(), limits, this.trust(pool), now)
+          .filter((source) => wanted(source) && this.canTake(source, job));
+      const reset = this.nextReset(undefined, takers);
       if (reset !== undefined) {
-        return reset.sources;
+        return Array.from(new Set([...reset.sources, ...takers(currentLimits({}, {}, now))]));
       }
     }
     if (able.length === 0) {
