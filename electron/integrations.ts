@@ -1,13 +1,15 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { addHooks, hasHooks, HOOK_FILE, removeHooks, type HookClient } from "../src/core/connect.ts";
+import { addHooks, hasHooks, HOOK_FILE, removeHooks } from "../src/core/connect.ts";
 import { asObject } from "../src/core/json.ts";
 import { CLIENTS, type Client } from "../src/core/types.ts";
-import { backup, readJson, writeJson } from "./store.ts";
+import { killTree } from "./jobs.ts";
+import { backup, makePrivateFolder, readJson, writeJson } from "./store.ts";
 import { tomlPaths } from "./toml.ts";
 
 const MCP_FILE = "whipster-mcp.mjs";
+const PLUGIN_FILE = "whipster-opencode.js";
 const COMMAND_TIMEOUT_MS = 30_000;
 export const NO_NODE = "Node.js was not found. Whipster's hooks need it: install it from https://nodejs.org and connect again.";
 export type RouterClient = Exclude<Client, "opencode">;
@@ -33,7 +35,7 @@ export function configPath(client: Client, home: string): string {
 
 export function refreshHook(places: Places): string {
   const target = join(places.data, HOOK_FILE);
-  mkdirSync(places.data, { recursive: true });
+  makePrivateFolder(places.data);
   copyFileSync(join(places.bridge, HOOK_FILE), target);
   copyFileSync(join(places.bridge, MCP_FILE), join(places.data, MCP_FILE));
   return target;
@@ -43,7 +45,7 @@ export function connect(client: Client, places: Places): void {
   const path = configPath(client, places.home);
   if (client === "opencode") {
     mkdirSync(dirname(path), { recursive: true });
-    copyFileSync(join(places.bridge, "whipster-opencode.js"), path);
+    copyFileSync(join(places.bridge, PLUGIN_FILE), path);
     return;
   }
   const next = addHooks(readJson(path), client, refreshHook(places));
@@ -52,8 +54,7 @@ export function connect(client: Client, places: Places): void {
 }
 
 export function upgradeHooks(places: Places): readonly Client[] {
-  const hooked = CLIENTS.filter((client): client is HookClient => client !== "opencode" && isConnected(client, places.home));
-  return hooked.filter((client) => {
+  return CLIENTS.filter((client) => isConnected(client, places.home)).filter((client) => {
     try {
       return upgrade(client, places);
     } catch {
@@ -62,8 +63,16 @@ export function upgradeHooks(places: Places): readonly Client[] {
   });
 }
 
-function upgrade(client: HookClient, places: Places): boolean {
+function upgrade(client: Client, places: Places): boolean {
   const path = configPath(client, places.home);
+  if (client === "opencode") {
+    const plugin = join(places.bridge, PLUGIN_FILE);
+    if (readFileSync(plugin).equals(readFileSync(path))) {
+      return false;
+    }
+    copyFileSync(plugin, path);
+    return true;
+  }
   const current = readJson(path);
   const next = addHooks(current, client, join(places.data, HOOK_FILE));
   if (JSON.stringify(next) === JSON.stringify(current)) {
@@ -110,16 +119,35 @@ export function routerCommand(client: RouterClient, wanted: boolean, places: Pla
   return `${client} mcp add${scope} whipster -- node "${script}" ${client}`;
 }
 
-export function runCommand(command: string, cwd: string): Promise<string> {
+export function runCommand(command: string, cwd: string, timeoutMs = COMMAND_TIMEOUT_MS): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = execFile(command, [], { shell: true, cwd, windowsHide: true, timeout: COMMAND_TIMEOUT_MS }, (error, stdout, stderr) => {
-      if (error === null) {
+    const child = spawn(command, { shell: true, cwd, windowsHide: true, detached: process.platform !== "win32" });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      killTree(child);
+      reject(new Error(stderr.trim() || `Command timed out: ${command}`));
+    }, timeoutMs);
+    child.stdout.setEncoding("utf8").on("data", (part: string) => {
+      stdout += part;
+    });
+    child.stderr.setEncoding("utf8").on("data", (part: string) => {
+      stderr += part;
+    });
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) {
         resolve(stdout);
       } else {
-        reject(new Error(stderr.trim() || error.message));
+        reject(new Error(stderr.trim() || `Command failed: ${command}`));
       }
     });
-    child.stdin?.end();
+    child.stdin.on("error", () => {});
+    child.stdin.end();
   });
 }
 
@@ -172,7 +200,7 @@ export async function connectAll(clients: readonly Client[], places: Places, run
       try {
         if (!isConnected(client, places.home)) {
           connect(client, places);
-        } else if (client !== "opencode") {
+        } else {
           upgrade(client, places);
         }
         if (client !== "opencode") {

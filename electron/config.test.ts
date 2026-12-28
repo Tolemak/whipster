@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, statSync, unwatchFile, watchFile, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SOURCES } from "../src/core/types.ts";
@@ -39,6 +39,17 @@ afterEach(async () => {
 });
 
 describe("config.json", () => {
+  it.skipIf(process.platform === "win32")("keeps its folder private, also one that is already open to others", () => {
+    const created = join(home, "new");
+    const existing = join(home, "old");
+    mkdirSync(existing);
+    chmodSync(existing, 0o755);
+    for (const folder of [created, existing]) {
+      expect(new ConfigFile(folder, "bridge").problem).toBeNull();
+      expect(statSync(folder).mode & 0o777).toBe(0o700);
+    }
+  });
+
   it("only offers regular Markdown files with valid role names after settings are saved", () => {
     const longest = "a".repeat(40);
     write({ settings: { rolesDir: home } });

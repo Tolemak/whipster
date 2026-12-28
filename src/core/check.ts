@@ -1,6 +1,6 @@
 import { HIDDEN_PATH, SENSITIVE } from "./policy.ts";
 
-type Kind = "syntax" | "quote" | "root" | "outward" | "global" | "fetch" | "secret" | "path" | "network" | "remove" | "git" | "inline";
+type Kind = "syntax" | "quote" | "root" | "outward" | "remote" | "global" | "fetch" | "secret" | "path" | "network" | "remove" | "git" | "inline";
 type Problem = readonly [kind: Kind, word: string];
 
 const REASONS: Readonly<Record<Kind, string>> = {
@@ -8,6 +8,7 @@ const REASONS: Readonly<Record<Kind, string>> = {
   quote: "is not a quote in every shell. Use double quotes instead.",
   root: "runs as another user. Use a command that works without it.",
   outward: "looks like it publishes, deploys or signs in. Use a command that only builds or tests.",
+  remote: "is a tool that can change or delete cloud resources, servers, accounts or databases. Use a command that only builds or tests.",
   global: "installs outside the project. Install into the project instead, for example with npm ci or .venv/bin/pip.",
   fetch: "can install a package that is not a known build or test tool. Add it to the project's own files and install from them, for example with npm ci or pip install -r requirements.txt.",
   secret: "is a name used for secret files. Leave it out of the command.",
@@ -44,6 +45,23 @@ const NOT_OUTWARD = [
   /(?:^(?:-[cpt]|--?config(?:uration)?|--profile|--target) |=|\s-\S*:)release[\w-]*$/iu,
   /\s(?:(?:test|lint|check|e2e):|build:release$|-Dtest=|(?:\S*\/)?(?:(?:__)?tests?(?:__)?\/|test[_-])|\S*(?:\.(?:test|spec)\.|_test\.py$)|(?:\S*\/)?[A-Z]\w*Test\.php$)/u,
 ];
+const REMOTE_TOOL = new RegExp(
+  `^(?:${[
+    "terraform|tofu|opentofu|terragrunt|pulumi|packer|cdk|aws-cdk|cdktf|cdktf-cli|sam|serverless|sls",
+    "ansible(?:-(?!lint$)[a-z-]+)?|kubectl|oc|helm|helmfile|argocd|flux|eksctl|nomad|consul|vault",
+    "aws|aws-?cli|gcloud|gsutil|bq|az|azd|azure-cli|doctl|hcloud|linode-cli|oci|ibmcloud|scw",
+    "gh|glab|hub|fly|flyctl|vercel|netlify|netlify-cli|wrangler|heroku|railway|firebase|firebase-tools|supabase|neonctl|turso|pscale|stripe",
+    "psql|dropdb|createdb|pg_restore|mysql|mysqladmin|mysqlimport|mariadb|mariadb-admin|sqlcmd|cqlsh|clickhouse-client",
+    "redis-cli|valkey-cli|mongosh?|mongorestore|mongoimport",
+  ].join("|")})(?:@.*)?$`,
+  "u",
+);
+const LOCAL_START: readonly (readonly [RegExp, RegExp])[] = [
+  [/^(?:terraform|tofu|opentofu|packer)$/u, /^(?:fmt|validate|version)$/u],
+  [/^helm$/u, /^lint$/u],
+  [/^ansible-test$/u, /^(?:sanity|units)$/u],
+];
+const ANSIBLE_DRY_RUN = /^(?:--check|-C|--syntax-check|--list-(?:hosts|tasks|tags))$/u;
 const STARTER =
   /^(?:run|run-script|exec|source|time|nice|timeout|[\d.]+[smh]?|(?:ba|z|da|k|fi)?sh|pwsh|powershell|python[\d.]*|py|node|bun|deno|tsx|perl|ruby|php|npx|bunx|uvx|dlx|pnx|pnpm|yarn)$/u;
 const TESTER =
@@ -311,6 +329,40 @@ function outwardProblem(words: readonly string[], starts: readonly boolean[]): P
   return found === undefined ? null : ["outward", found];
 }
 
+function isLocalUse(program: string, args: readonly string[]): boolean {
+  if (args.length === 1 && /^--(?:version|help)$/u.test(args[0] ?? "")) {
+    return true;
+  }
+  if (program === "ansible-playbook") {
+    return args.some((word) => ANSIBLE_DRY_RUN.test(word));
+  }
+  const first = args.find((word) => !word.startsWith("-chdir=")) ?? "";
+  return LOCAL_START.some(([tool, command]) => tool.test(program) && command.test(first));
+}
+
+function isScriptName(words: readonly string[], at: number): boolean {
+  return words.slice(0, at).some((word, before) => {
+    const program = programOf(word);
+    return /^p?npm$/u.test(program) && /^run(?:-script)?$/u.test(commandOf(withoutValues(program, words.slice(before + 1))));
+  });
+}
+
+function remoteTool(words: readonly string[]): string | undefined {
+  const starts = startsOf(words);
+  return words.find((word, at) => {
+    const program = programOf(word);
+    return starts[at] === true && REMOTE_TOOL.test(program) && !isScriptName(words, at) && !isLocalUse(program, words.slice(at + 1));
+  });
+}
+
+function remoteProblem(words: readonly string[], starts: readonly boolean[]): Problem | null {
+  const found = words
+    .flatMap((word, at) => (starts[at] === true && !isScriptName(words, at) ? [[word, ...withoutValues(programOf(word), words.slice(at + 1))]] : []))
+    .map(remoteTool)
+    .find((tool) => tool !== undefined);
+  return found === undefined ? null : ["remote", found];
+}
+
 function wrapperProblem(words: readonly string[], starts: readonly boolean[]): Problem | null {
   const first = words.find((word) => !ASSIGNMENT.test(word)) ?? "";
   if (SHELL_WORD.test(first)) {
@@ -373,6 +425,7 @@ function partProblem(written: readonly string[]): Problem | null {
   const found =
     [...written.map(valueProblem), ...written.map(wordProblem)].find((problem) => problem !== null) ??
     wrapperProblem(words, starts) ??
+    remoteProblem(words, starts) ??
     outwardProblem(words, starts);
   if (found !== null) {
     return found;
