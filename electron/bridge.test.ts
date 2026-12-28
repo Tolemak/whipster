@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRouting } from "../src/core/flow.ts";
 import { currentLimits } from "../src/core/limits.ts";
 import { Router, type RouterOptions } from "../src/core/router.ts";
+import { asObject } from "../src/core/json.ts";
 import { isInside } from "../src/core/policy.ts";
 import { parseSettings } from "../src/core/settings.ts";
 import { Supervisor } from "../src/core/supervisor.ts";
@@ -701,6 +702,39 @@ describe("integrations", () => {
     await removeHome(`${path}.whipster.bak`);
     mkdirSync(`${path}.whipster.bak`);
     expect(upgradeHooks(places)).toEqual([]);
+  });
+
+  it.each(["claude", "codex"] as const)("disconnects %s without touching a foreign hook with a similar name or an event that is not a list", (client) => {
+    const path = configPath(client, home);
+    const original = { hooks: { Stop: [{ hooks: [{ type: "command", command: 'node "C:/tools/my-whipster-hook.mjs"' }] }], Custom: { mine: true } } };
+    writeJson(path, original);
+    expect(connections(home)[client]).toBe(false);
+    connect(client, places);
+    expect(connections(home)[client]).toBe(true);
+    disconnect(client, places);
+    expect(connections(home)[client]).toBe(false);
+    expect(readJson(path)).toEqual(original);
+  });
+
+  it("refuses to connect when an event it needs is not a list, and leaves the config as it was", () => {
+    const path = configPath("claude", home);
+    writeJson(path, { hooks: { Stop: { mine: true } } });
+    const before = readFileSync(path, "utf8");
+    expect(() => connect("claude", places)).toThrow("hooks.Stop is not a list");
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(existsSync(`${path}.whipster.bak`)).toBe(false);
+  });
+
+  it("reports a connected tool whose hooks cannot be upgraded", async () => {
+    connect("claude", places);
+    const path = configPath("claude", home);
+    const config = readJson(path);
+    writeJson(path, { ...config, hooks: { ...asObject(config.hooks), Stop: null } });
+    const before = readFileSync(path, "utf8");
+    expect(upgradeHooks(places)).toEqual([]);
+    const problems = await connectAll(["claude"], places, () => Promise.resolve(""));
+    expect(problems).toEqual([expect.stringContaining("hooks.Stop is not a list")]);
+    expect(readFileSync(path, "utf8")).toBe(before);
   });
 
   it("refuses to touch a config it cannot read", () => {

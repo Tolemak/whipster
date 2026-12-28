@@ -115,6 +115,48 @@ describe("hook configuration", () => {
     expect(removeHooks({ a: 1 })).toEqual({ a: 1 });
   });
 
+  it.each([
+    'node "C:/Users/Jan Nowak/AppData/Roaming/whipster/whipster-hook.mjs" claude',
+    'node "/home/o\'neil/.config/whipster/whipster-hook.mjs" codex',
+    'node "C:\\Program Files\\whipster\\whipster-hook.mjs" grok',
+    "node 'C:\\my apps\\whipster-hook.mjs' claude",
+    "node C:/Program Files/whipster/whipster-hook.mjs claude",
+    "node /opt/whipster/whipster-hook.mjs",
+    'node "$HOME"/whipster/whipster-hook.mjs claude',
+    "node whipster-hook.mjs",
+    "whipster-hook.mjs",
+  ])("recognises and removes its own hook in %s", (command) => {
+    const own = { hooks: { Stop: [{ hooks: [foreign, { type: "command", command }] }] } };
+    expect(hasHooks(own)).toBe(true);
+    expect(removeHooks(own)).toEqual({ hooks: { Stop: [{ hooks: [foreign] }] } });
+  });
+
+  it.each([
+    "node my-whipster-hook.mjs",
+    'node "C:/tools/my-whipster-hook.mjs" claude',
+    'node "C:\\tools\\my whipster-hook.mjs"',
+    "node '/tools/my whipster-hook.mjs'",
+    "node /tools/whipster-hook.mjs.old",
+    'node C:/tools/"whipster-hook.mjs".old',
+    'node "/tools/whipster-hook.mjs/run.mjs"',
+    "node /tools/whipster-hookXmjs",
+  ])("leaves the foreign hook %s alone", (command) => {
+    const other = { hooks: { Stop: [{ hooks: [{ type: "command", command }] }] } };
+    expect(hasHooks(other)).toBe(false);
+    expect(removeHooks(other)).toEqual(other);
+    expect(removeHooks(addHooks(other, "claude", "C:\\app\\whipster-hook.mjs"))).toEqual(other);
+  });
+
+  it.each([{ hooks: [foreign] }, "mine", null, 0])("keeps an event whose value is %j and refuses to add its own hook there", (value) => {
+    const odd = { hooks: { Stop: value, Custom: value } };
+    expect(removeHooks(odd)).toEqual(odd);
+    expect(() => addHooks(odd, "claude", "x/whipster-hook.mjs")).toThrow("hooks.Stop is not a list");
+    const unused = { hooks: { Custom: value } };
+    const added = addHooks(unused, "claude", "x/whipster-hook.mjs");
+    expect(added).toMatchObject(unused);
+    expect(removeHooks(added)).toEqual(unused);
+  });
+
   it("asks each tool only for events it has", () => {
     const events = (client: "codex" | "grok") => Object.keys(addHooks({}, client, "x/whipster-hook.mjs").hooks as object);
     expect(events("codex")).toContain("PreToolUse");

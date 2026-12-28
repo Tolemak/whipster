@@ -341,7 +341,7 @@ describe("background jobs", () => {
     it("is told apart when its command does not exist, without asking the agent again", async () => {
       fakeCodex(work("cart.txt"));
       const result = await perform({ check: "whipster-no-such-tool --run" });
-      expect(result).toMatchObject({ failure: "check-not-run", stopReason: null, report: expect.stringMatching(/attempt 1: could not run\. A command was not found/u), checkFailure: { code: 127, output: expect.stringContaining("whipster-no-such-tool") } });
+      expect(result).toMatchObject({ failure: "check-not-run", stopReason: null, report: expect.stringMatching(/attempt 1: could not run\. A command was not found/u), checkFailure: { code: process.platform === "win32" ? 1 : 127, output: expect.stringContaining("whipster-no-such-tool") } });
       expect(result.report).not.toContain("failed:");
       expect(readFileSync(join(result.place, "cart.txt"), "utf8")).toBe("new");
       expect(runs()).toBe("+");
@@ -762,6 +762,10 @@ describe("background jobs", () => {
 
   describe("a worktree after an error", GIT_TIMEOUT, () => {
     const worktrees = () => git("worktree", "list", "--porcelain").match(/^worktree /gmu)?.length;
+    const hideRegistration = async () => {
+      const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+      vi.mocked(existsSync).mockImplementation((path) => !/[\\/]\.git[\\/]worktrees[\\/][^\\/]+$/u.test(String(path)) && fs.existsSync(path));
+    };
 
     it("refuses an existing destination and preserves its files", async () => {
       const runs = join(home, "runs");
@@ -847,11 +851,11 @@ describe("background jobs", () => {
     it("reports the retained folder without failing the job when its contents cannot be listed after Git removal fails", async () => {
       fakeCodex('console.log("nothing to do");');
       const folder = join(home, "runs");
+      await hideRegistration();
       const result = await new Promise<JobResult>((resolve) => {
         start({ ...JOB, cwd: shop, check: "node --version" }, { folder, runners: {}, timeoutMs: 50_000 }, resolve, (next) => {
           if (next !== "") {
             git("worktree", "lock", next);
-            vi.mocked(existsSync).mockReturnValueOnce(false);
             vi.mocked(readdirSync).mockImplementationOnce(() => {
               writeFileSync(join(next, "late.txt"), "late work");
               throw new Error("EPERM");
@@ -869,12 +873,12 @@ describe("background jobs", () => {
       fakeCodex('console.log("nothing to do");');
       const folder = join(home, "runs");
       let copy = "";
+      await hideRegistration();
       const result = await new Promise<JobResult>((resolve) => {
         start({ ...JOB, cwd: shop, check: "node --version" }, { folder, runners: {}, timeoutMs: 50_000 }, resolve, (next) => {
           if (next !== "") {
             copy = next;
             git("worktree", "lock", next);
-            vi.mocked(existsSync).mockReturnValueOnce(false);
             vi.mocked(readdirSync).mockImplementationOnce(() => {
               renameSync(next, join(home, "checkout"));
               mkdirSync(next);
