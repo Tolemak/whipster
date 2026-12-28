@@ -84,6 +84,8 @@ export interface RouterTask {
   readonly to: string;
   readonly toSource: Source;
   readonly wanted: Source | null;
+  /** The agents that the approval named. Only they may take the task once it waits for a limit reset. */
+  readonly approved?: readonly Source[];
   readonly flow: string;
   readonly pool: string;
   readonly kind: string;
@@ -192,6 +194,7 @@ function parseTask(value: unknown): RouterTask | null {
     to: asString(raw.to),
     toSource,
     wanted: oneOf(SOURCES, raw.wanted),
+    ...(raw.approved === undefined ? {} : { approved: SOURCES.filter((source) => asArray(raw.approved).includes(source)) }),
     flow: asString(raw.flow),
     pool: asString(raw.pool),
     kind: asString(raw.kind),

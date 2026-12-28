@@ -36,6 +36,7 @@ let turbo: boolean;
 let askCommands: boolean;
 let opencode: boolean;
 let refreshLimits: RouterOptions["refreshLimits"];
+let onLimitsRead: () => void;
 let roles: Map<string, () => string>;
 const OWN = { read: ["own"], run: [], edit: ["own"], report: [] };
 let runners: Runners;
@@ -44,7 +45,11 @@ const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}) =
   new Router({
     routing: () => routing,
     turbo: () => turbo,
-    limits: () => currentLimits(Object.fromEntries(Object.entries(limits).map(([client, left]) => [client, typeof left === "number" ? typedReading(left, now) : left])), manual, now),
+    limits: () => {
+      const found = currentLimits(Object.fromEntries(Object.entries(limits).map(([client, left]) => [client, typeof left === "number" ? typedReading(left, now) : left])), manual, now);
+      onLimitsRead();
+      return found;
+    },
     sessions: () => sessions,
     repoOf: () => null,
     inScope: () => true,
@@ -87,6 +92,7 @@ beforeEach(() => {
   askCommands = true;
   opencode = false;
   refreshLimits = undefined;
+  onLimitsRead = () => {};
   roles = new Map();
   runners = { codex: OWN, grok: OWN };
   routing = flow();
@@ -872,6 +878,143 @@ describe("a task that its agent does not finish", () => {
     limits.codex = 90;
     router.dispatch();
     expect(clients()).toEqual(["codex"]);
+  });
+
+  describe("after an approval that named its agents", () => {
+    const reopened = (change: (key: string, value: unknown) => unknown = (_key, value) => value) => {
+      const saved: unknown = JSON.parse(JSON.stringify(router.saved(), change));
+      router.stopAll();
+      router = open(saved);
+      router.resume();
+    };
+    const resumeClaude = () => {
+      now += 1;
+      routing = { ...routing, paused: [] };
+      limits.claude = 90;
+      router.dispatch();
+    };
+    const approved = async (extra: object = {}) => {
+      routing = { ...flow({ ask: true, providers: ["claude-cli", "codex", "grok"] }), paused: ["claude"] };
+      limits = { codex: exhausted(now + 5000), grok: exhausted(now + 2000) };
+      await send(extra);
+      expect(router.snapshot()[0]).toMatchObject({ state: "queued", waitUntil: now + 2000 });
+    };
+
+    afterEach(() => {
+      router.stopAll();
+    });
+
+    it("never gives the waiting task to an agent resumed later, also across a restart", async () => {
+      await approved();
+      expect(confirm.mock.calls[0]?.[1].title).toBe("→ grok / codex (code)");
+      resumeClaude();
+      reopened();
+      expect(clients()).toEqual([]);
+      expect(router.snapshot()[0]).toMatchObject({ state: "queued", waitUntil: now + 1999 });
+      now += 1999;
+      router.dispatch();
+      expect(clients()).toEqual(["grok"]);
+    });
+
+    it("keeps the agents for the next wait of a change sent back", async () => {
+      await approved({ check: "npm test" });
+      now += 2000;
+      router.dispatch();
+      end(0, { place: "C:/runs/a" });
+      await decide("redo", "Add prices");
+      limits = { codex: exhausted(now + 5000), grok: exhausted(now + 2000) };
+      end(1, { failure: "limit" });
+      resumeClaude();
+      expect(clients()).toEqual(["grok", "grok"]);
+      expect(router.snapshot()[0]).toMatchObject({ state: "queued", waitUntil: now + 1999 });
+    });
+
+    it("waits only for a named agent when the task was approved before anyone had to wait", async () => {
+      routing = flow({ ask: true });
+      limits = { grok: exhausted(now + 1000) };
+      await send();
+      await send();
+      expect(confirm.mock.calls[1]?.[1].title).toBe("→ codex (code)");
+      limits = { ...limits, codex: exhausted(now + 5000) };
+      end(0);
+      expect(router.snapshot()[1]).toMatchObject({ state: "queued", waitUntil: now + 5000 });
+    });
+
+    it("lets a task that never waited move to an agent the approval did not name", async () => {
+      routing = { ...flow({ ask: true }), paused: ["grok"] };
+      await send();
+      expect(confirm.mock.calls[0]?.[1].title).toBe("→ codex (code)");
+      routing = { ...routing, paused: [] };
+      end(0, { failure: "agent" });
+      expect(clients()).toEqual(["codex", "grok"]);
+    });
+
+    it("loads a waiting task from an older ledger without the agents", async () => {
+      await approved();
+      reopened((key, value) => (key === "approved" ? undefined : value));
+      expect(router.snapshot()[0]).toMatchObject({ state: "queued", waitUntil: now + 2000 });
+      now += 2000;
+      router.dispatch();
+      expect(clients()).toEqual(["grok"]);
+    });
+
+    it("leaves the choice open in a pool that does not ask", async () => {
+      routing = { ...flow({ providers: ["claude-cli", "codex"] }), paused: ["claude"] };
+      limits = { codex: exhausted(now + 5000) };
+      await send();
+      resumeClaude();
+      expect(clients()).toEqual(["claude"]);
+    });
+  });
+
+  describe("when the reset passes between two readings of the limits", () => {
+    const readings = [1, 2, 3, 4];
+    const passAfter = (reading: number) => {
+      let left = reading;
+      onLimitsRead = () => {
+        left -= 1;
+        if (left === 0) {
+          now += 1000;
+        }
+      };
+    };
+    const lastAfterReset = () => {
+      onLimitsRead = () => {};
+      now += 1000;
+      router.dispatch();
+      return router.snapshot().at(-1);
+    };
+
+    afterEach(() => {
+      router.stopAll();
+    });
+
+    it.each(readings)("keeps a queued task, reading %i", async (reading) => {
+      await send({ to: "codex" });
+      await send({ to: "codex" });
+      limits = { codex: exhausted(now + 1000) };
+      passAfter(reading);
+      end(0);
+      expect(lastAfterReset()).toMatchObject({ id: "2", state: "working" });
+      expect(clients()).toEqual(["codex", "codex"]);
+    });
+
+    it.each(readings)("accepts a new task, reading %i", async (reading) => {
+      limits = { codex: exhausted(now + 1000) };
+      passAfter(reading);
+      expect((await send({ to: "codex" })).error).toBe(false);
+      expect(lastAfterReset()).toMatchObject({ id: "1", state: "working" });
+      expect(clients()).toEqual(["codex"]);
+    });
+
+    it.each(readings)("keeps a task whose agent ran out of its limit, reading %i", async (reading) => {
+      await send({ to: "codex" });
+      limits = { codex: exhausted(now + 1000) };
+      passAfter(reading);
+      end(0, { failure: "limit" });
+      expect(lastAfterReset()).toMatchObject({ id: "1", state: "working" });
+      expect(clients()).toEqual(["codex", "codex"]);
+    });
   });
 
   it("wakes the queue at once, and only once, when the reset passes while other tasks start", async () => {
