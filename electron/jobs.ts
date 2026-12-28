@@ -1,7 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { lstat, readdir, readlink, rm, rmdir, stat, symlink, unlink } from "node:fs/promises";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, type Dirent } from "node:fs";
+import { lstat, opendir, readlink, rm, rmdir, stat, symlink, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as schedule } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
@@ -32,6 +32,7 @@ const LISTED = 40;
 const NAMED = 10;
 const ROUNDS = 2;
 const CHECKS_AT_ONCE = 2;
+const FILES_AT_ONCE = 16;
 const GIT_LIMIT_MS = 60_000;
 const KILL_GRACE_MS = 1000;
 const CLOSE_GRACE_MS = 2000;
@@ -39,6 +40,7 @@ const TASKKILL_LIMIT_MS = 5000;
 const PRIVATE = 0o700;
 const REMOVAL = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 } as const;
 const checks = { running: 0, waiting: new Set<() => void>() };
+const files = { running: 0, waiting: [] as (() => void)[] };
 const applying = new Map<string, Promise<string>>();
 const noHooks = { folder: "" };
 const IS_WINDOWS = process.platform === "win32";
@@ -46,8 +48,10 @@ const LIMIT_WORDS = /rate[ _-]?limit|usage limit|hit your limit|quota exceeded|t
 const TOKENS = /tokens used:?\s+(\d[\d\s.,]*)/giu;
 const SHARED_FILE = "whipster-shared";
 const REBUILT_FOLDER =
-  /^(?:node_modules|vendor|\.?venv|dist(?:-[\w-]+)?|build|target|coverage|\.next|\.nuxt|\.output|\.svelte-kit|\.turbo|\.vite|\.gradle|\.tox|\.nox|\.npm|\.pnpm-store|.+\.egg-info|(?:.*[._-])?(?:py)?caches?_*)$/iu;
-const REBUILT_FILE = /^(?:.+\.(?:pyc|pyo|tsbuildinfo)|\.\w*lintcache|.*[._-]cache|\.DS_Store|Thumbs\.db)$/iu;
+  /^(?:node_modules|vendor|\.?venv|dist|build|target|coverage|__pycache__|\.cache|\.(?:pytest|mypy|ruff)_cache|\.next|\.nuxt|\.output|\.svelte-kit|\.turbo|\.vite|\.gradle|\.tox|\.nox|\.npm|\.pnpm-store)$/u;
+const REBUILT_FILE = /^(?:.+\.(?:pyc|pyo|tsbuildinfo)|\.(?:es|style)lintcache|\.DS_Store|Thumbs\.db)$/u;
+const NO_REPOSITORY = /not a git repository \(or any/u;
+const STAYS: Removal = { isGone: false, note: "" };
 const UNVERIFIED = " Could not verify the files.";
 const DROPPED = /^(?:(?:CLAUDECODE|CLAUDE_CODE_|CLAUDE_PID|CODEX_THREAD_ID)|WHIPSTER_(?:RUN_TOKEN|DELEGATE)$)/iu;
 
@@ -55,6 +59,7 @@ export interface JobOptions {
   readonly folder: string;
   readonly runners: Runners;
   readonly timeoutMs: number;
+  readonly platform?: NodeJS.Platform;
 }
 
 interface Outcome extends Ended {
@@ -76,6 +81,11 @@ interface Link {
 interface Removal {
   readonly isGone: boolean;
   readonly note: string;
+}
+
+interface Ignored {
+  readonly names: readonly string[];
+  readonly count: number;
 }
 
 interface Run {
@@ -119,11 +129,22 @@ function makePrivate(folder: string): void {
   }
 }
 
+function isEmptyFolder(path: string): boolean {
+  try {
+    return readdirSync(path).length === 0;
+  } catch {
+    return false;
+  }
+}
+
 function prepare(folder: string): void {
   makePrivate(folder);
-  noHooks.folder = join(dirname(folder), "no-hooks");
-  rmSync(noHooks.folder, { recursive: true, force: true });
-  makePrivate(noHooks.folder);
+  const usual = join(dirname(folder), "no-hooks");
+  if (dirname(noHooks.folder) === dirname(usual) && isEmptyFolder(noHooks.folder)) {
+    return;
+  }
+  makePrivate(usual);
+  noHooks.folder = isEmptyFolder(usual) ? usual : mkdtempSync(`${usual}-`);
 }
 
 function environment(temp?: string): NodeJS.ProcessEnv {
@@ -212,6 +233,31 @@ async function inTurn(signal: AbortSignal, check: () => Promise<Outcome>): Promi
     checks.running -= 1;
     checks.waiting.values().next().value?.();
   }
+}
+
+async function limited<T>(work: () => Promise<T>): Promise<T> {
+  if (files.running < FILES_AT_ONCE) {
+    files.running += 1;
+  } else {
+    await new Promise<void>((resolve) => {
+      files.waiting.push(resolve);
+    });
+  }
+  try {
+    return await work();
+  } finally {
+    const next = files.waiting.shift();
+    if (next === undefined) {
+      files.running -= 1;
+    } else {
+      next();
+    }
+  }
+}
+
+async function allOf<T>(work: readonly Promise<T>[]): Promise<readonly T[]> {
+  await Promise.allSettled(work);
+  return Promise.all(work);
 }
 
 function notStarted(step: string) {
@@ -417,18 +463,24 @@ function ownResult(outcome: Outcome, fields: readonly string[], check: string): 
   };
 }
 
-async function git(cwd: string, args: readonly string[], extra: NodeJS.ProcessEnv = {}, input = ""): Promise<string> {
+async function git(
+  cwd: string,
+  args: readonly string[],
+  extra: NodeJS.ProcessEnv = {},
+  input = "",
+  onOutput?: (part: string) => void,
+): Promise<string> {
   const command = ["git", "-c", `core.hooksPath=${noHooks.folder}`, "-c", "core.fsmonitor=false", "-C", cwd, ...args];
   const limit = AbortSignal.timeout(GIT_LIMIT_MS);
   const output: string[] = [];
-  const { ok, stderr } = await execute(command, cwd, input, limit, undefined, { ...ONLY_FROM_PATH, ...extra }, (part) => output.push(part));
+  const { ok, stderr } = await execute(command, cwd, input, limit, undefined, { ...ONLY_FROM_PATH, ...extra }, onOutput ?? ((part) => output.push(part)));
   if (!ok) {
     throw new Error(stderr.trim());
   }
   return output.join("").trim();
 }
 
-const rootOf = (folder: string) => git(folder, ["rev-parse", "--show-toplevel"]);
+const rootOf = (folder: string) => git(folder, ["rev-parse", "--show-toplevel"], { LC_ALL: "C" });
 const headOf = (folder: string) => git(folder, ["rev-parse", "HEAD"]);
 
 const sharedOf = async (folder: string) => canonical(await git(folder, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
@@ -483,13 +535,9 @@ async function linkShared(job: Job, copy: string, inside: string): Promise<void>
   }
 }
 
-async function unlinkShared(copy: string): Promise<void> {
-  for (const path of await sharedIn(copy)) {
-    const target = join(copy, path);
-    if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink() === true) {
-      rmSync(target);
-    }
-  }
+async function sharedLinks(copy: string): Promise<readonly string[]> {
+  const paths = (await sharedIn(copy)).map((path) => join(copy, path));
+  return paths.filter((path) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() === true);
 }
 
 async function baseOf(root: string, copy: string): Promise<string> {
@@ -554,11 +602,29 @@ async function removeEmptyFolders(place: string, attempt = 0): Promise<boolean> 
   }
 }
 
+async function walk(folder: string, goesInto: (entry: Dirent, path: string) => boolean): Promise<void> {
+  const deeper = await limited(async () => {
+    const found: string[] = [];
+    for await (const entry of await opendir(folder)) {
+      const path = join(folder, entry.name);
+      if (goesInto(entry, path)) {
+        found.push(path);
+      }
+    }
+    return found;
+  });
+  await allOf(deeper.map((path) => walk(path, goesInto)));
+}
+
 async function linksIn(folder: string): Promise<readonly string[]> {
-  const entries = await readdir(folder, { withFileTypes: true });
-  const own = entries.filter((entry) => entry.isSymbolicLink()).map(({ name }) => join(folder, name));
-  const deeper = await Promise.all(entries.filter((entry) => entry.isDirectory()).map(({ name }) => linksIn(join(folder, name))));
-  return [...own, ...deeper.flat()];
+  const links: string[] = [];
+  await walk(folder, (entry, path) => {
+    if (entry.isSymbolicLink()) {
+      links.push(path);
+    }
+    return entry.isDirectory();
+  });
+  return links;
 }
 
 async function linkAt(path: string): Promise<Link> {
@@ -568,48 +634,70 @@ async function linkAt(path: string): Promise<Link> {
   return { path, target, type: isFolder ? folderType : "file" };
 }
 
-async function unlinkEvery(paths: readonly string[]): Promise<void> {
-  const results = await Promise.allSettled(paths.map((path) => unlink(path)));
-  const failed = results.find((result) => result.status === "rejected");
-  if (failed !== undefined) {
-    throw new Error(String(failed.reason));
-  }
+const recordLinks = (paths: readonly string[]) => allOf(paths.map((path) => limited(() => linkAt(path))));
+
+async function unlinkEvery(links: readonly Link[]): Promise<void> {
+  let hasFailed = false;
+  const remove = async ({ path }: Link) => {
+    if (hasFailed) {
+      return;
+    }
+    try {
+      await unlink(path);
+    } catch (error) {
+      hasFailed = true;
+      throw error;
+    }
+  };
+  await allOf(links.map((link) => limited(() => remove(link))));
 }
 
-async function deleteCopy(root: string, place: string, ...flags: readonly string[]): Promise<boolean> {
+async function putBack(place: string, links: readonly Link[]): Promise<string> {
+  const restore = async ({ path, target, type }: Link) => {
+    await symlink(target, path, type).catch(() => {});
+    const isBack = await lstat(path).then((found) => found.isSymbolicLink(), () => false);
+    return isBack ? [] : [path.slice(place.length + 1).replaceAll("\\", "/")];
+  };
+  const lost = (await allOf(links.map((link) => limited(() => restore(link))))).flat();
+  return lost.length === 0 ? "" : ` Links that could not be put back in the worktree: ${firstOf(lost, NAMED).join(", ")}.`;
+}
+
+async function deleteCopy(root: string, place: string, platform: NodeJS.Platform, ...flags: readonly string[]): Promise<Removal> {
   const record = await git(place, ["rev-parse", "--absolute-git-dir"]).catch(() => "");
   if (record === "") {
-    return false;
+    return STAYS;
   }
   let links: readonly Link[] = [];
   let hidden = "";
   try {
-    await unlinkShared(place);
-    links = await Promise.all((await linksIn(place)).map(linkAt));
-    const mustBeClean = links.length > 0 && flags.length === 0;
+    const shared = await sharedLinks(place);
+    const others = platform === "win32" ? (await linksIn(place)).filter((path) => !shared.includes(path)) : [];
+    links = await recordLinks([...shared, ...others]);
+    await unlinkEvery(links.slice(0, shared.length));
+    const mustBeClean = others.length > 0 && flags.length === 0;
     if (mustBeClean && (await git(place, ["status", "--porcelain", "--ignore-submodules=none"])) !== "") {
-      return false;
+      throw new Error(`${place} has changes`);
     }
-    await unlinkEvery(links.map(({ path }) => path));
+    await unlinkEvery(links.slice(shared.length));
     if (mustBeClean) {
       hidden = await git(place, ["ls-files", "--deleted", "-z"]);
       await git(place, ["update-index", "-z", "--skip-worktree", "--stdin"], {}, hidden);
     }
     await git(root, ["worktree", "remove", ...flags, place]);
-    return true;
+    return { isGone: true, note: "" };
   } catch {
     if (!existsSync(record)) {
-      return removeEmptyFolders(place);
+      return { isGone: await removeEmptyFolders(place), note: "" };
     }
-    await Promise.allSettled(links.map(({ path, target, type }) => symlink(target, path, type)));
+    const note = await putBack(place, links);
     if (hidden !== "") {
       await git(place, ["update-index", "-z", "--no-skip-worktree", "--stdin"], {}, hidden).catch(() => "");
     }
-    return false;
+    return { isGone: false, note };
   }
 }
 
-async function makeCopy(root: string, copy: string): Promise<void> {
+async function makeCopy(root: string, copy: string, platform = process.platform): Promise<void> {
   if (existsSync(copy)) {
     throw new Error(`${copy} already exists`);
   }
@@ -617,7 +705,13 @@ async function makeCopy(root: string, copy: string): Promise<void> {
     await git(root, ["worktree", "add", "--detach", copy, "HEAD"]);
   } catch (error) {
     const remove = () => git(root, ["worktree", "remove", "--force", copy]);
-    await linksIn(copy).then(unlinkEvery).catch(() => {});
+    let links: readonly Link[] = [];
+    try {
+      links = platform === "win32" && existsSync(copy) ? await recordLinks(await linksIn(copy)) : [];
+      await unlinkEvery(links);
+    } catch {
+      throw new Error(`${error instanceof Error ? error.message : String(error)}${await putBack(copy, links)}${kept(copy)}`, { cause: error });
+    }
     try {
       await remove();
     } catch {
@@ -628,43 +722,72 @@ async function makeCopy(root: string, copy: string): Promise<void> {
   }
 }
 
-async function dataAt(place: string, path: string): Promise<readonly string[]> {
-  const found = await lstat(join(place, path));
-  const parts = path.split("/");
-  const isFolder = found.isDirectory();
-  const isRebuilt = parts.slice(0, isFolder ? undefined : -1).some((part) => REBUILT_FOLDER.test(part));
-  if (isRebuilt || found.isSymbolicLink()) {
-    return [];
+function isLink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink();
+  } catch {
+    return false;
   }
-  if (!isFolder) {
-    return REBUILT_FILE.test(parts.at(-1) ?? "") ? [] : [path];
-  }
-  const names = await readdir(join(place, path));
-  return (await Promise.all(names.map((name) => dataAt(place, `${path}/${name}`)))).flat();
 }
 
-async function ignoredIn(place: string): Promise<readonly string[]> {
-  const status = await git(place, ["status", "--porcelain", "-z", "--no-renames", "--ignored=matching", "--untracked-files=all"]);
-  const ignored = status.split("\0").filter((line) => line.startsWith("!! "));
-  const paths = ignored.map((line) => line.slice(3).replace(/\/$/u, ""));
-  return (await Promise.all(paths.map((path) => dataAt(place, path)))).flat().toSorted();
+async function ignoredIn(place: string): Promise<Ignored> {
+  const names: string[] = [];
+  const folders: string[] = [];
+  let count = 0;
+  let pending = "";
+  const add = (path: string) => {
+    count += 1;
+    names.push(path);
+    names.sort();
+    names.splice(NAMED);
+  };
+  const read = (part: string) => {
+    const lines = (pending + part).split("\0");
+    pending = lines.pop() ?? "";
+    for (const line of lines.filter((text) => text.startsWith("!! "))) {
+      const path = line.slice(3);
+      const parents = path.split("/");
+      const name = parents.pop() ?? "";
+      if (parents.some((parent) => REBUILT_FOLDER.test(parent)) || REBUILT_FILE.test(name)) {
+        continue;
+      }
+      if (name === "") {
+        folders.push(join(place, path));
+      } else if (!isLink(join(place, path))) {
+        add(path);
+      }
+    }
+  };
+  await git(place, ["status", "--porcelain", "-z", "--no-renames", "--ignored=matching", "--untracked-files=all"], {}, "", read);
+  const goesInto = (entry: Dirent, path: string) => {
+    if (entry.isDirectory()) {
+      return !REBUILT_FOLDER.test(entry.name);
+    }
+    if (!entry.isSymbolicLink() && !REBUILT_FILE.test(entry.name)) {
+      add(path.slice(place.length + 1).replaceAll("\\", "/"));
+    }
+    return false;
+  };
+  await allOf(folders.map((folder) => walk(folder, goesInto)));
+  return { names, count };
 }
 
 const kept = (path: string) => ` The worktree stays in ${path}`;
 
-const ignoredNote = (files: readonly string[]) =>
-  files.length === 0 ? "" : ` Files that Git ignores are only in the worktree: ${firstOf(files, NAMED).join(", ")}.`;
+const ignoredNote = ({ names, count }: Ignored) =>
+  count === 0 ? "" : ` Files that Git ignores are only in the worktree: ${firstOf(names, NAMED, count).join(", ")}.`;
 
-async function removeCopy(folder: string, root: string, place: string): Promise<Removal> {
+async function removeCopy(folder: string, root: string, place: string, platform = process.platform): Promise<Removal> {
   if (!isInside(place, folder)) {
-    return { isGone: false, note: "" };
+    return STAYS;
   }
-  const files = await ignoredIn(place).catch(() => null);
-  const warning = files === null ? UNVERIFIED : ignoredNote(files);
-  return warning === "" ? { isGone: await deleteCopy(root, place), note: "" } : { isGone: false, note: warning + kept(place) };
+  const ignored = await ignoredIn(place).catch(() => null);
+  const warning = ignored === null ? UNVERIFIED : ignoredNote(ignored);
+  const { isGone, note } = warning === "" ? await deleteCopy(root, place, platform) : { isGone: false, note: warning };
+  return { isGone, note: note === "" ? "" : note + kept(place) };
 }
 
-async function retireCopy(folder: string, root: string, place: string, file: string, tree: string): Promise<string> {
+async function retireCopy(folder: string, root: string, place: string, file: string, tree: string, platform = process.platform): Promise<string> {
   if (!isInside(place, folder)) {
     return kept(place);
   }
@@ -675,11 +798,12 @@ async function retireCopy(folder: string, root: string, place: string, file: str
     return kept(place);
   }
   const current = await snapshot(moved, file).catch(() => null);
-  const files = await ignoredIn(moved).catch(() => null);
+  const ignored = await ignoredIn(moved).catch(() => null);
   const changed = current === tree ? "" : " Files changed after the patch was taken or outside the task folder.";
-  const warning = current === null || files === null ? UNVERIFIED : changed + ignoredNote(files);
+  const warning = current === null || ignored === null ? UNVERIFIED : changed + ignoredNote(ignored);
   if (warning === "") {
-    return (await deleteCopy(root, moved, "--force")) ? "" : kept(moved);
+    const { isGone, note } = await deleteCopy(root, moved, platform, "--force");
+    return isGone ? "" : note + kept(moved);
   }
   const path = await git(root, ["worktree", "move", moved, place]).then(() => place, () => moved);
   return warning + kept(path);
@@ -707,6 +831,7 @@ export async function settleChange(
   place: string,
   verdict: "accept" | "reject",
   seal?: string,
+  platform?: NodeJS.Platform,
 ): Promise<string> {
   prepare(folder);
   const root = await rootOf(cwd);
@@ -726,14 +851,14 @@ export async function settleChange(
       rmSync(file, { force: true });
     }
   }
-  const left = await retireCopy(folder, root, place, file, found);
+  const left = await retireCopy(folder, root, place, file, found, platform);
   return verdict === "accept"
     ? `The change is now in ${root}, not committed.${left}`
     : `The change was put aside. You can bring it back with: git apply "${file}"${left}`;
 }
 
-function firstOf(all: readonly string[], limit: number): readonly string[] {
-  return [...all.slice(0, limit), ...(all.length > limit ? [`and ${all.length - limit} more`] : [])];
+function firstOf(all: readonly string[], limit: number, count = all.length): readonly string[] {
+  return [...all.slice(0, limit), ...(count > limit ? [`and ${count - limit} more`] : [])];
 }
 
 function listed(lines: string): string {
@@ -749,13 +874,13 @@ async function change(run: Run): Promise<JobResult> {
     return changeIn(job.place, root, true, run);
   }
   const copy = join(options.folder, name);
-  await makeCopy(root, copy);
+  await makeCopy(root, copy, options.platform);
   onPlace(copy);
   try {
     return await changeIn(copy, root, false, run);
   } catch (error) {
     const isUntouched = await baseOf(root, copy).then(async (base) => base === (await headOf(copy)), () => false);
-    const { isGone, note } = isUntouched ? await removeCopy(options.folder, root, copy) : { isGone: false, note: "" };
+    const { isGone, note } = isUntouched ? await removeCopy(options.folder, root, copy, options.platform) : STAYS;
     if (isGone) {
       onPlace("");
     }
@@ -818,7 +943,7 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
   const head = await headOf(copy);
   const { tracked, added } = await changes();
   if (head === base && tracked === "" && added === "") {
-    const { isGone, note } = isAgain && failure !== null ? { isGone: false, note: "" } : await removeCopy(options.folder, root, copy);
+    const { isGone, note } = isAgain && failure !== null ? STAYS : await removeCopy(options.folder, root, copy, options.platform);
     return { failure, stopReason, checkFailure, tokens, report: `${report}\n\nNo files were changed.${note}`, place: isGone ? "" : copy };
   }
   const commits = head === base ? [] : [`The agent committed its work in the worktree, up to ${head.slice(0, 12)}.`];
@@ -859,13 +984,17 @@ function filesIn(folder: string): string {
 async function runHere(run: Run): Promise<FiledResult> {
   const { job } = run;
   const output = join(job.cwd, job.output ?? "");
-  const root = await rootOf(job.cwd).catch(() => "");
+  let isUnknown = false;
+  const root = await rootOf(job.cwd).catch((error: unknown) => {
+    isUnknown = !NO_REPOSITORY.test(String(error));
+    return "";
+  });
   const isGit = root !== "";
   if (isGit && !(await isIgnored(job.cwd, `${(job.output ?? "").replace(/[\\/]+$/u, "")}/`))) {
     throw new Error(`output: ${job.output} must be a folder that Git ignores, so results never mix with the project's files`);
   }
   mkdirSync(output, { recursive: true });
-  const state = (tag: string) => (isGit ? snapshot(root, join(run.options.folder, `${run.name}-${tag}`)).catch(() => null) : Promise.resolve(""));
+  const state = (tag: string) => (isGit ? snapshot(root, join(run.options.folder, `${run.name}-${tag}`)).catch(() => null) : Promise.resolve(isUnknown ? null : ""));
   const compare = (from: string, to: string) => (from === to ? "" : git(root, ["diff", "--name-only", from, to]).catch(() => null));
   const before = await state("before");
   const result = await read(run, briefOf({ ...job, output }));

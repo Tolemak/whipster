@@ -96,7 +96,7 @@ const KNOWN_TOOL =
 const PACKAGE_OPTION = /^(?:-p|--package|--from|--with|--spec)$/u;
 const VALUE_OPTIONS: readonly (readonly [RegExp, RegExp])[] = [
   [/^(?:npm|npx)$/u, /^(?:-C|-w|--prefix|--workspace|--cache|--registry|--loglevel|--omit|--include)$/u],
-  [/^pnpm$/u, /^(?:-C|-F|--dir|--filter|--reporter)$/u],
+  [/^pnpm$/u, /^(?:-C|-F|--dir|--filter|--reporter|--loglevel|--workspace-concurrency)$/u],
   [/^(?:yarn|bun)$/u, /^--cwd$/u],
   [/^(?:uv|uvx|pipx)$/u, /^(?:-p|--python|--directory|--project|--group|--extra)$/u],
   [
@@ -105,7 +105,9 @@ const VALUE_OPTIONS: readonly (readonly [RegExp, RegExp])[] = [
   ],
 ];
 const SCRIPT = /^(?:run|run-script|test|t)$/u;
-const PACKAGE_RUNNER = /^(?:npx|bunx|uvx|dlx|pnx)$/u;
+const SHORT_RUN = /^(?:yarn|bun|pnpm)$/u;
+const ACTS_ALONE = /^vercel(?:@.*)?$/u;
+const PACKAGE_RUNNER =/^(?:npx|bunx|uvx|dlx|pnx)$/u;
 const NODE_PACKAGES = /^(?:npm|pnpm|yarn|bun)$/u;
 const PIP = /^pip[\d.]*$/u;
 const INSTALL = /^(?:i|in|ins|inst\w*|isnt\w*|isntall|install-\w+|it|cit|a|add|up|update|upgrade|udpate|link|ln|pack)$/iu;
@@ -343,7 +345,14 @@ function isLocalUse(program: string, args: readonly string[]): boolean {
 function isScriptName(words: readonly string[], at: number): boolean {
   return words.slice(0, at).some((word, before) => {
     const program = programOf(word);
-    return /^p?npm$/u.test(program) && /^run(?:-script)?$/u.test(commandOf(withoutValues(program, words.slice(before + 1))));
+    const args = withoutValues(program, words.slice(before + 1));
+    const isRun = /^run(?:-script)?$/u.test(commandOf(args));
+    if (isRun && /^p?npm$/u.test(program)) {
+      return true;
+    }
+    const named = args.filter((arg) => !isOption(arg)).slice(isRun ? 1 : 0);
+    const [script = ""] = named;
+    return SHORT_RUN.test(program) && named.length === 1 && args.at(-1) === script && !ACTS_ALONE.test(programOf(script));
   });
 }
 

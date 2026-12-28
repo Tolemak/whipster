@@ -15,7 +15,7 @@
 - On macOS and Linux only you can open the `~/.whipster` folder. Whipster also corrects a folder that already exists.
 - The OpenCode plugin of a connected OpenCode is brought up to date when Whipster starts, like the hooks of the other tools.
 - When a background agent leaves files that Git ignores, such as `results.csv`, Whipster keeps its worktree and names the files in the report. Until now they were deleted without a word. Dependencies, caches and build output still go.
-- Background runs are safer: programs come only from `PATH` on Windows, Whipster's own Git commands skip repository hooks, links are taken out before a worktree is deleted, and the time limit always ends a task.
+- Background runs are safer: programs come only from `PATH` on Windows, Whipster's own Git commands skip repository hooks, links are taken out before a worktree is deleted on Windows, and the time limit always ends a task.
 - A report says when Whipster could not compare the project files before and after a run.
 - The README and the guide lead to a first session step by step and say what was tried with real tools.
 

@@ -11,6 +11,7 @@ import { tomlPaths } from "./toml.ts";
 const MCP_FILE = "whipster-mcp.mjs";
 const PLUGIN_FILE = "whipster-opencode.js";
 const COMMAND_TIMEOUT_MS = 30_000;
+const OUTPUT_LIMIT = 1024 * 1024;
 export const NO_NODE = "Node.js was not found. Whipster's hooks need it: install it from https://nodejs.org and connect again.";
 export type RouterClient = Exclude<Client, "opencode">;
 
@@ -126,13 +127,15 @@ export function runCommand(command: string, cwd: string, timeoutMs = COMMAND_TIM
     let stderr = "";
     const timer = setTimeout(() => {
       killTree(child);
+      child.stdout.destroy();
+      child.stderr.destroy();
       reject(new Error(stderr.trim() || `Command timed out: ${command}`));
     }, timeoutMs);
     child.stdout.setEncoding("utf8").on("data", (part: string) => {
-      stdout += part;
+      stdout = (stdout + part).slice(-OUTPUT_LIMIT);
     });
     child.stderr.setEncoding("utf8").on("data", (part: string) => {
-      stderr += part;
+      stderr = (stderr + part).slice(-OUTPUT_LIMIT);
     });
     child.on("error", (error) => {
       clearTimeout(timer);

@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { opendir, readlink, symlink, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,6 +27,17 @@ vi.mock("node:fs", async (importOriginal) => {
     ...fs,
     existsSync: vi.fn<typeof fs.existsSync>(fs.existsSync),
     readdirSync: vi.fn<typeof fs.readdirSync>(fs.readdirSync),
+  };
+});
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    opendir: vi.fn<typeof fs.opendir>(fs.opendir),
+    readlink: vi.fn<typeof fs.readlink>(fs.readlink),
+    symlink: vi.fn<typeof fs.symlink>(fs.symlink),
+    unlink: vi.fn<typeof fs.unlink>(fs.unlink),
   };
 });
 
@@ -99,10 +111,27 @@ async function stopAll(): Promise<void> {
   await Promise.all(ended);
 }
 
-function perform(job: Partial<Job>, runners: Runners = {}, timeoutMs = 50_000): Promise<JobResult> {
+function perform(job: Partial<Job>, runners: Runners = {}, timeoutMs = 50_000, platform = process.platform): Promise<JobResult> {
   return new Promise((resolve) => {
-    start({ ...JOB, cwd: shop, ...job }, { folder: join(home, "runs"), runners, timeoutMs }, resolve);
+    start({ ...JOB, cwd: shop, ...job }, { folder: join(home, "runs"), runners, timeoutMs, platform }, resolve);
   });
+}
+
+const performOnWindows = (job: Partial<Job>) => perform(job, {}, 50_000, "win32");
+
+function mostAtOnce<Args extends readonly unknown[], Result>(work: (...args: Args) => Promise<Result>) {
+  const seen = { now: 0, most: 0 };
+  const watched = async (...args: Args): Promise<Result> => {
+    seen.now += 1;
+    seen.most = Math.max(seen.most, seen.now);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    try {
+      return await work(...args);
+    } finally {
+      seen.now -= 1;
+    }
+  };
+  return { seen, watched };
 }
 
 beforeAll(() => {
@@ -126,6 +155,7 @@ afterEach(async () => {
   vi.mocked(existsSync).mockReset();
   vi.mocked(readdirSync).mockReset();
   vi.mocked(spawn).mockReset();
+  [opendir, readlink, symlink, unlink].forEach((mocked) => vi.mocked(mocked).mockReset());
   await stopAll();
   vi.unstubAllEnvs();
   await removeHome(home);
@@ -601,7 +631,17 @@ describe("background jobs", () => {
     const fresh = await Promise.all(["results", "results/"].map((output) => perform({ output })));
     expect(fresh.map(({ failure: reason }) => reason)).toEqual([null, null]);
     expect(await perform({ output: "src" })).toMatchObject({ failure: "setup", report: expect.stringContaining("output: src must be") });
-    expect((await perform({ output: "res", cwd: home })).report).toMatch(/calm\n\nResults are in .+res:\n\(no files\)/su);
+    expect((await perform({ output: "res", cwd: home })).report).toMatch(/calm\n\nResults are in .+res:\n\(no files\)$/su);
+  });
+
+  it("says that files could not be compared when Git fails for another reason than a missing repository", GIT_TIMEOUT, async () => {
+    const cwd = join(home, "broken");
+    mkdirSync(cwd);
+    writeFileSync(join(cwd, ".git"), `gitdir: ${join(home, "nowhere")}\n`);
+    fakeCodex('console.log("calm");');
+    const { failure, report } = await perform({ output: "res", cwd });
+    expect(failure).toBeNull();
+    expect(report).toContain("Could not compare the project files before and after the run");
   });
 
   it("fails clearly when the agent fails or the folder is not a repository", GIT_TIMEOUT, async () => {
@@ -843,6 +883,21 @@ describe("background jobs", () => {
       expect(await perform({ check: "npm test" })).toMatchObject({ failure: "setup", place: "" });
       expect(readdirSync(join(home, "runs"))).toEqual([]);
       expect(worktrees()).toBe(1);
+    });
+
+    it("stays on Windows when a link in the unfinished checkout cannot be taken out", async () => {
+      await breakCheckout(`
+        const { symlinkSync } = await import("node:fs");
+        symlinkSync(${JSON.stringify(shop)}, "linked", "junction");
+        console.error("broken checkout");
+      `);
+      vi.mocked(unlink).mockRejectedValueOnce(new Error("EBUSY"));
+      const { failure, report } = await performOnWindows({ check: "npm test" });
+      const [copy = ""] = readdirSync(join(home, "runs"));
+      expect(failure).toBe("setup");
+      expect(report).toContain(`broken checkout The worktree stays in ${join(home, "runs", copy)}`);
+      expect(lstatSync(join(home, "runs", copy, "linked")).isSymbolicLink()).toBe(true);
+      expect(worktrees()).toBe(2);
     });
 
     it("is removed when the agent could not be started in it", async () => {
@@ -1225,13 +1280,32 @@ describe("background jobs", () => {
       await perform({ judges: true, place });
       expect(await settle(place, "accept")).toContain("not committed");
       expect(existsSync(mark)).toBe(false);
-      expect(readdirSync(join(home, "no-hooks"))).toEqual([]);
+      expect(readdirSync(join(home, "no-hooks"))).toEqual(["post-checkout"]);
+      expect(readdirSync(home).filter((name) => name.startsWith("no-hooks-"))).toHaveLength(1);
       git("status");
       expect(readFileSync(mark, "utf8")).toContain("ran");
       vi.stubEnv("GIT_CONFIG_VALUE_2", "false");
       removeNow(mark);
       git("checkout", "-q", "--detach");
       expect(readFileSync(mark, "utf8")).toContain("ran");
+    });
+
+    it("leaves the empty hooks folder alone while two jobs use it at the same time", async () => {
+      const mark = join(home, "hooked");
+      const folder = join(home, "no-hooks");
+      const second = 1_700_000_000;
+      mkdirSync(join(shop, ".git", "hooks"), { recursive: true });
+      writeFileSync(join(shop, ".git", "hooks", "post-checkout"), `#!/bin/sh\necho ran >> "${mark.replaceAll("\\", "/")}"\n`, { mode: 0o755 });
+      mkdirSync(folder);
+      utimesSync(folder, second, second);
+      const made = statSync(folder);
+      fakeCodex('import { writeFileSync } from "node:fs";writeFileSync("cart.txt", "new");');
+      const results = await Promise.all([perform({ check }), perform({ check })]);
+      expect(results.map(({ failure }) => failure)).toEqual([null, null]);
+      expect(new Set(results.map(({ place }) => place)).size).toBe(2);
+      expect([statSync(folder).ino, statSync(folder).mtimeMs]).toEqual([made.ino, made.mtimeMs]);
+      expect(readdirSync(home).filter((name) => name.startsWith("no-hooks"))).toEqual(["no-hooks"]);
+      expect(existsSync(mark)).toBe(false);
     });
 
     it("ends at the time limit when a detached child still holds the output", async () => {
@@ -1297,10 +1371,54 @@ describe("background jobs", () => {
         ${more}
       `;
 
-      it.each(["none", "accept", "reject"] as const)("unlinks them before Git removes it, with verdict %s", async (verdict) => {
+      it.skipIf(process.platform === "win32")("leaves them to Git outside Windows, without a walk, and Git does not follow them", async () => {
+        fakeCodex(linking(""));
+        expect(await perform({ check })).toMatchObject({ failure: null, place: "" });
+        expect(linksAtRemoval).toEqual([true]);
+        expect(opendir).not.toHaveBeenCalled();
+        expect(readFileSync(join(outside(), "photo.txt"), "utf8")).toBe("photo");
+      });
+
+      it("records all of them, shared ones too, before it takes out the first, a few at once", async () => {
+        writeFileSync(join(shop, ".gitignore"), "node_modules/\nvar/\n");
+        commit("share");
+        mkdirSync(join(shop, "var"));
+        const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+        const { seen, watched } = mostAtOnce(fs.unlink);
+        vi.mocked(unlink).mockImplementation(watched);
+        fakeCodex(linking(`
+          for (let at = 0; at < 40; at += 1) symlinkSync(${JSON.stringify(outside())}, "node_modules/deep/more" + at, "${linkType}");
+        `));
+        expect(await performOnWindows({ check, share: ["var"] })).toMatchObject({ failure: null, place: "" });
+        expect(readlink).toHaveBeenCalledTimes(42);
+        expect(unlink).toHaveBeenCalledTimes(42);
+        expect(Math.max(...vi.mocked(readlink).mock.invocationCallOrder)).toBeLessThan(Math.min(...vi.mocked(unlink).mock.invocationCallOrder));
+        expect(String(vi.mocked(unlink).mock.calls[0]?.[0])).toMatch(/var$/u);
+        expect(seen.most).toBe(16);
+        expect(readdirSync(outside())).toEqual(["photo.txt"]);
+      });
+
+      it.each([true, false])("stops and keeps the worktree when one cannot be taken out, and the others can be put back: %s", async (canRestore) => {
+        const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+        vi.mocked(unlink).mockImplementationOnce(fs.unlink).mockRejectedValueOnce(new Error("EBUSY"));
+        if (!canRestore) {
+          vi.mocked(symlink).mockRejectedValue(new Error("EPERM"));
+        }
+        fakeCodex(linking(`symlinkSync(${JSON.stringify(outside())}, "node_modules/deep/other", "${linkType}");`));
+        const { failure, report, place } = await performOnWindows({ check });
+        const left = readdirSync(join(place, "node_modules", "deep"));
+        expect(failure).toBeNull();
+        expect(linksAtRemoval).toEqual([]);
+        expect(left).toHaveLength(canRestore ? 2 : 1);
+        const lost = ["linked", "other"].find((name) => !left.includes(name));
+        const note = ` Links that could not be put back in the worktree: node_modules/deep/${lost}. The worktree stays in ${place}`;
+        expect(report.endsWith(`No files were changed.${canRestore ? "" : note}`)).toBe(true);
+      });
+
+      it.each(["none", "accept", "reject"] as const)("unlinks them on Windows before Git removes it, with verdict %s", async (verdict) => {
         fakeCodex(linking(verdict === "none" ? "" : 'writeFileSync("cart.txt", "new");'));
-        const { place } = await perform({ check });
-        const message = verdict === "none" ? "" : await settle(place, verdict);
+        const { place } = await performOnWindows({ check });
+        const message = verdict === "none" ? "" : await settleChange(runs(), shop, place, verdict, undefined, "win32");
         expect(message).not.toContain("The worktree stays");
         expect(linksAtRemoval).toEqual([false]);
         expect(readdirSync(runs()).filter((name) => !name.endsWith(".patch"))).toEqual([]);
@@ -1311,9 +1429,9 @@ describe("background jobs", () => {
         symlinkSync("cart.txt", join(shop, "latest"));
         commit("link");
         fakeCodex(linking(""));
-        expect(await perform({ check })).toMatchObject({ failure: null, place: "" });
+        expect(await performOnWindows({ check })).toMatchObject({ failure: null, place: "" });
         const locked = await new Promise<JobResult>((resolve) => {
-          start({ ...JOB, cwd: shop, check }, { folder: runs(), runners: {}, timeoutMs: 50_000 }, resolve, (next) => {
+          start({ ...JOB, cwd: shop, check }, { folder: runs(), runners: {}, timeoutMs: 50_000, platform: "win32" }, resolve, (next) => {
             if (next !== "") {
               git("worktree", "lock", next);
             }
@@ -1360,6 +1478,25 @@ describe("background jobs", () => {
         const text = verdict === "none" ? report : await settle(place, verdict);
         expect(text).not.toContain("worktree stays");
         expect(readdirSync(runs()).filter((name) => !name.endsWith(".patch"))).toEqual([]);
+      });
+
+      it("keeps results in folders and files whose names only resemble build output and caches", async () => {
+        const results = ["dist-data/results.csv", "http.cache", "price-cache/a.csv", "shop.egg-info/b.txt"];
+        writeFileSync(join(shop, ".gitignore"), "dist-data/\n*.cache\nprice-cache/\nshop.egg-info/\n");
+        commit("results");
+        fakeCodex(writing(results));
+        const { report, place } = await perform({ check });
+        expect(report).toContain(`only in the worktree: ${results.join(", ")}. The worktree stays in ${place}`);
+      });
+
+      it("reads a few folders at once and counts the files it does not name", async () => {
+        const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+        const { seen, watched } = mostAtOnce(fs.opendir);
+        vi.mocked(opendir).mockImplementation(watched);
+        const results = Array.from({ length: 40 }, (_, at) => `var/${String(at + 10)}/a.csv`);
+        fakeCodex(writing(results));
+        expect((await perform({ check })).report).toContain(`${results.slice(0, 10).join(", ")}, and 30 more.`);
+        expect(seen.most).toBe(16);
       });
 
       it("names them also when the agent could not start", async () => {
