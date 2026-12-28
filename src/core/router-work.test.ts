@@ -1147,6 +1147,172 @@ describe("a decision about a change", () => {
   });
 });
 
+describe("the rating of a task", () => {
+  const ASKS = "call rate_task with id 1";
+  const VERDICT_OUTCOMES = [["accept", "accepted"], ["redo", "rework"], ["reject", "rejected"]] as const;
+  const work = async () => {
+    await send({ check: "npm test" });
+    end(0, { place: "C:/runs/a" });
+  };
+  const rate = (outcome: string, extra: object = {}) => router.call(lead, "rate_task", { id: "1", outcome, cause: "agent", ...extra });
+  const rating = () => router.snapshot()[0]?.rating;
+
+  it.each(VERDICT_OUTCOMES)("follows the lead's %s as %s without a made-up cause, also after a restart", async (verdict, outcome) => {
+    await work();
+    await decide(verdict, "Add prices");
+    expect(rating()).toEqual({ outcome });
+    router = open(JSON.parse(JSON.stringify(router.saved())));
+    expect(rating()).toEqual({ outcome });
+  });
+
+  it.each(VERDICT_OUTCOMES)("follows the user's %s as %s", async (verdict, outcome) => {
+    routing = flow({ decider: "user" });
+    await work();
+    await router.decideByUser("1", verdict, "Add prices");
+    expect(rating()).toEqual({ outcome });
+  });
+
+  it.each(VERDICT_OUTCOMES)("follows the %s of a deciding agent as %s", async (verdict, outcome) => {
+    routing = flow({ decider: "grok" });
+    await work();
+    end(1, { report: `VERDICT: ${verdict}` });
+    await vi.waitFor(() => expect(rating()).toEqual({ outcome }));
+  });
+
+  it("stays empty after a decision that failed, until one succeeds", async () => {
+    await work();
+    settle.mockRejectedValueOnce(new Error("patch does not apply"));
+    expect((await decide("accept")).error).toBe(true);
+    expect(rating()).toBeNull();
+    limits = { codex: 1, grok: 1 };
+    expect((await decide("redo", "Add prices")).error).toBe(true);
+    expect(rating()).toBeNull();
+    await decide("accept");
+    expect(rating()).toEqual({ outcome: "accepted" });
+  });
+
+  it.each([
+    ["accept", { outcome: "rework", cause: "card", note: "Prices were not in the task" }],
+    ["reject", { outcome: "rejected" }],
+  ])("of a change once sent back keeps the cause the lead gave only while it stays rework, after a later %s", async (verdict, expected) => {
+    await work();
+    await decide("redo", "Add prices");
+    await rate("rework", { cause: "card", note: "Prices were not in the task" });
+    end(1, { place: "C:/runs/a" });
+    await decide(verdict);
+    expect(rating()).toEqual(expected);
+  });
+
+  it.each([
+    ["accepted", "accept", "accepted"],
+    ["accepted", "redo", "rework"],
+    ["accepted", "reject", "rejected"],
+    ["rework", "accept", "rework"],
+    ["rework", "redo", "rework"],
+    ["rework", "reject", "rejected"],
+    ["rejected", "accept", "rejected"],
+    ["rejected", "redo", "rejected"],
+    ["rejected", "reject", "rejected"],
+    ["abandoned", "accept", "accepted"],
+    ["abandoned", "redo", "rework"],
+    ["abandoned", "reject", "rejected"],
+  ])("given as %s before the decision %s ends as %s, with the cause and note only if it did not change", async (given, verdict, outcome) => {
+    await work();
+    await rate(given, { note: "Prices are missing" });
+    await decide(verdict, "Add prices");
+    expect(rating()).toEqual(given === outcome ? { outcome, cause: "agent", note: "Prices are missing" } : { outcome });
+  });
+
+  it.each([
+    ["accept", "accepted", "accepted"],
+    ["accept", "rework", "rework"],
+    ["accept", "rejected", "rejected"],
+    ["accept", "abandoned", "abandoned"],
+    ["redo", "accepted", "rework"],
+    ["redo", "rework", "rework"],
+    ["redo", "rejected", "rejected"],
+    ["redo", "abandoned", "abandoned"],
+    ["reject", "accepted", "rejected"],
+    ["reject", "rework", "rejected"],
+    ["reject", "rejected", "rejected"],
+    ["reject", "abandoned", "abandoned"],
+  ])("after the decision %s, given as %s, ends as %s with the cause and note", async (verdict, given, outcome) => {
+    await work();
+    await decide(verdict, "Add prices");
+    await rate(given, { note: "Prices are missing" });
+    expect(rating()).toEqual({ outcome, cause: "agent", note: "Prices are missing" });
+  });
+
+  it("loses the cause and note of an early accepted when the change is then rejected", async () => {
+    await work();
+    await rate("accepted", { cause: "none", note: "Looks good" });
+    await decide("reject");
+    expect(rating()).toEqual({ outcome: "rejected" });
+  });
+
+  it("stays rejected against a later accepted or rework, takes the cause and note, and says so", async () => {
+    await work();
+    await decide("reject");
+    expect(await rate("accepted", { note: "Wrong file" })).toEqual({
+      error: false, text: "Task 1 stays rated rejected, because its change was rejected. The cause and note were saved.",
+    });
+    expect(rating()).toEqual({ outcome: "rejected", cause: "agent", note: "Wrong file" });
+    await rate("rework");
+    expect(rating()).toEqual({ outcome: "rejected", cause: "agent" });
+  });
+
+  it("can become abandoned after a correction, but not accepted", async () => {
+    await work();
+    await decide("redo", "Add prices");
+    expect((await rate("abandoned")).text).toBe("Task 1 rated abandoned.");
+    expect(rating()).toEqual({ outcome: "abandoned", cause: "agent" });
+    expect((await rate("accepted")).text).toContain("stays rated rework, because its change was sent back");
+    expect(rating()).toEqual({ outcome: "rework", cause: "agent" });
+  });
+
+  it("takes the cause of an accepted change from the lead, who has to name one", async () => {
+    await work();
+    await decide("accept");
+    expect(await rate("accepted", { cause: undefined })).toEqual({ error: true, text: "Give a valid outcome, cause and optional text note." });
+    expect(rating()).toEqual({ outcome: "accepted" });
+    expect((await rate("accepted", { cause: "none" })).text).toBe("Task 1 rated accepted.");
+    expect(rating()).toEqual({ outcome: "accepted", cause: "none" });
+  });
+
+  it("loads from an older file as it was, where a change sent back still cannot become accepted", async () => {
+    const old = { from: lead.id, fromSource: "claude-desktop", toSource: "codex", state: "done", decision: "accept" };
+    const given = { outcome: "accepted", cause: "none", note: "Fine" };
+    router = open({ last: 2, tasks: [{ ...old, id: "1", rounds: 1, rating: null }, { ...old, id: "2", rating: given }] });
+    expect(router.snapshot().map((task) => task.rating)).toEqual([null, given]);
+    await rate("accepted");
+    expect(rating()).toEqual({ outcome: "rework", cause: "agent" });
+  });
+
+  it("is asked for in the report of a task without a change until the lead gives it", async () => {
+    await send();
+    end(0, { report: "Two findings" });
+    expect(await read()).toContain(ASKS);
+    await rate("accepted", { cause: "none" });
+    expect(await read()).not.toContain(ASKS);
+  });
+
+  it("is not asked for while a change waits for a decision, nor after it", async () => {
+    await work();
+    expect(await read()).not.toContain(ASKS);
+    await decide("accept");
+    expect(await read()).not.toContain(ASKS);
+  });
+
+  it("is not asked of a sender that no longer leads the flow", async () => {
+    await send();
+    end(0);
+    routing = parseRouting({ active: "f", flows: [{ id: "f", main: "grok", pools: [{ name: "code", providers: ["codex"], background: true }] }] });
+    const text = await read();
+    expect(text).toContain("finished task 1");
+    expect(text).not.toContain(ASKS);
+  });
+});
+
 describe("history", () => {
   const run = { at: 1, source: "codex", pool: "code", failure: null, moved: false, ms: 10, tokens: 4 };
 

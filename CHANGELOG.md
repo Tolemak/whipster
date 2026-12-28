@@ -18,6 +18,8 @@
 - Background runs are safer: programs come only from `PATH` on Windows, Whipster's own Git commands skip repository hooks, links are taken out before a worktree is deleted on Windows, and the time limit always ends a task.
 - A report says when Whipster could not compare the project files before and after a run.
 - The README and the guide lead to a first session step by step and say what was tried with real tools.
+- A decision about a change now rates the task by itself: accepted, rework or rejected. A task that was sent back stays rework after a later accept, and `rate_task` can no longer turn rework or rejected into accepted. It still adds the cause and a note. The report asks for a rating only where one is missing.
+- `list_agents` names the folder a session may send work from and the length limits of a task and a check. When one is too long, the refusal gives its real length.
 
 ## 0.2.0 - 2026-12-24
 

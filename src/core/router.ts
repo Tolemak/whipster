@@ -24,7 +24,7 @@ import {
 } from "./flow.ts";
 import { oneOf, parseHistory, recent, trustIn, VERDICTS, type Answer, type DecisionRecord, type Failure, type History, type Verdict } from "./history.ts";
 import { asArray, asObject, asString, type JsonObject } from "./json.ts";
-import { canOverride, describeCheck, isOpen, parseRating, parseTasks, shorten, TITLE_LIMIT, trimmed, type RouterTask } from "./ledger.ts";
+import { canOverride, decidedOutcome, describeCheck, isOpen, parseRating, parseTasks, ratedByDecision, shorten, TITLE_LIMIT, trimmed, type RouterTask } from "./ledger.ts";
 import { clientOf, remainingOf, type Limits } from "./limits.ts";
 import { isInside } from "./policy.ts";
 import { canDelegate, modeOf, verdictIn, type Job, type JobResult, type Runners } from "./runners.ts";
@@ -119,8 +119,10 @@ const isRun = ({ id }: Pick<Session, "id">) => id.startsWith(RUN_SESSION);
 const isNested = ({ from }: RouterTask) => from.startsWith(RUN_SESSION);
 const isLead = (session: Session, flow: Flow) => flow.main === session.source && !isRun(session);
 const openedIn = ({ root, cwd }: Session) => root ?? cwd;
+const foldersOf = (session: Caller) => (session.home === undefined ? [openedIn(session)] : [openedIn(session), session.home]);
 const sameFolder = (a: string, b: string) => isInside(a, b) && isInside(b, a);
 const related = (a: string, b: string) => isInside(a, b) || isInside(b, a);
+const lengthOver = (length: number, limit: number) => (length > limit ? ` This one has ${length}.` : "");
 const joined = (...parts: readonly string[]) => parts.filter((part) => part !== "").join("\n");
 
 const newToken = () => Array.from(crypto.getRandomValues(new Uint8Array(TOKEN_BYTES)), (byte) => byte.toString(16).padStart(2, "0")).join("");
@@ -453,7 +455,7 @@ export class Router {
     return folders.find((cwd) => cwd !== undefined && this.options.inScope({ ...session, cwd }));
   }
 
-  private list(session: Session, flow: Flow): string {
+  private list(session: Caller, flow: Flow): string {
     const routing = this.options.routing();
     const limits = this.options.limits();
     const isMain = isLead(session, flow);
@@ -482,12 +484,22 @@ export class Router {
     const { running, open } = this.mode();
     const own = isRun(session) ? `${TREE_OPEN} open parts, ${TREE_TOTAL} in total, and none waits in a queue` : `${open} open tasks`;
     rows.push(`Mode: ${this.isTurbo() ? "Turbo" : "Normal"}. At most ${running} background agents work at once and you may have ${own}. The user switches the mode in Whipster.`);
+    rows.push(this.folderRule(session));
+    rows.push(`Length: at most ${TEXT_LIMIT} characters for a task and ${CHECK_LIMIT} for a check.`);
     const roles = this.options.roles?.() ?? null;
     if (roles !== null) {
       rows.push(roleList(roles));
     }
     const role = isMain ? "the lead of this flow" : "a worker in this flow";
     return [`You are ${session.source}, ${role}. Pools of work you may pass on and who takes them, the first choice first:`, ...rows].join("\n");
+  }
+
+  private folderRule(session: Caller): string {
+    const allowed = [session.cwd, ...foldersOf(session)].filter((folder) => this.allowedOf(session, folder, session.scope) !== undefined);
+    const widest = allowed.filter((folder, at) => !allowed.some((other, index) => index !== at && isInside(folder, other) && (!isInside(other, folder) || index < at)));
+    const limit = isRun(session) ? " that lies in the folder of the lead" : "";
+    const worktree = isRun(session) && session.scope === undefined ? "" : `, or from a Git worktree of a repository there${limit}`;
+    return `Folder: you may send work from ${widest.join(" or ")} and the folders inside${worktree}. Set folder to the full path when it is not your current folder.`;
   }
 
   private trust(pool: Pool): (source: Source) => number {
@@ -585,8 +597,14 @@ export class Router {
       throw new BadCall("Only the lead can rate a task it sent.");
     }
     const rating = parseRating(args);
-    if (rating === null) {
+    if (rating?.cause === undefined) {
       throw new BadCall("Give a valid outcome, cause and optional text note.");
+    }
+    const decided = decidedOutcome(task);
+    const isKept = (decided === "rejected" && rating.outcome === "rework") || (decided !== "accepted" && rating.outcome === "accepted");
+    if (decided !== null && isKept) {
+      this.replace({ ...task, rating: { ...rating, outcome: decided } });
+      return `Task ${task.id} stays rated ${decided}, because its change was ${decided === "rejected" ? "rejected" : "sent back"}. The cause and note were saved.`;
     }
     this.replace({ ...task, rating });
     return `Task ${task.id} rated ${rating.outcome}.`;
@@ -595,7 +613,7 @@ export class Router {
   private async send(session: Caller, flow: Flow, args: JsonObject, signal?: AbortSignal): Promise<string> {
     const text = asString(args.task).trim();
     if (text === "" || text.length > TEXT_LIMIT) {
-      throw new BadCall(`Give a task of at most ${TEXT_LIMIT} characters.`);
+      throw new BadCall(`Give a task of at most ${TEXT_LIMIT} characters.${lengthOver(text.length, TEXT_LIMIT)}`);
     }
     const title = asString(args.title).trim();
     if (title.length > TITLE_LIMIT || /[\r\n]/u.test(title)) {
@@ -605,7 +623,7 @@ export class Router {
     const prefix = args.role === undefined ? "" : this.prefix(role);
     const check = asString(args.check).trim();
     if (check.length > CHECK_LIMIT || /[\r\n]/u.test(check)) {
-      throw new BadCall(`Give a check command in one line of at most ${CHECK_LIMIT} characters.`);
+      throw new BadCall(`Give a check command in one line of at most ${CHECK_LIMIT} characters.${lengthOver(check.length, CHECK_LIMIT)}`);
     }
     const pool = routeFor(flow, asString(args.kind));
     if (pool === undefined) {
@@ -889,8 +907,7 @@ export class Router {
     const place = { ...session, cwd: folder };
     const { inScope, realPath, repoOf } = this.options;
     const real = realPath(folder);
-    const root = session.root ?? session.cwd;
-    const opened = session.home === undefined ? [root] : [root, session.home];
+    const opened = foldersOf(session);
     const bases = [session.cwd, ...opened];
     const isWithin = (path: string, base: string) => {
       const home = realPath(base);
@@ -1085,7 +1102,7 @@ export class Router {
       this.prefixes.delete(id);
       this.decided(task, verdict, isForced ? { override, acceptedBy: by } : {});
       const latest = this.find(id) ?? task;
-      this.replace({ ...latest, ...recorded, decision: verdict, place: "", earlier: joined(latest.earlier, text) });
+      this.replace(ratedByDecision({ ...latest, ...recorded, decision: verdict, place: "", earlier: joined(latest.earlier, text) }));
       return text;
     } catch (error) {
       const text = `The change was not ${verdict}ed: ${error instanceof Error ? error.message : String(error)}`;
@@ -1128,7 +1145,7 @@ export class Router {
     }
     this.decided(task, "redo");
     this.judges.delete(task.id);
-    const again: RouterTask = { ...task, checkFailure: undefined, state: "queued", failure: null, stopReason: null, decision: null, rounds: task.rounds + 1, notes, returned: false, startedAt: null, endedAt: null };
+    const again = ratedByDecision({ ...task, checkFailure: undefined, state: "queued", failure: null, stopReason: null, decision: null, rounds: task.rounds + 1, notes, returned: false, startedAt: null, endedAt: null });
     if (free === undefined) {
       this.replace(again);
       this.dispatch();
@@ -1340,9 +1357,15 @@ export class Router {
       task.checkFailure === undefined ? "" : `\n${describeCheck(task.checkFailure)}`,
       place,
       task.decision === "wait" ? next : "",
+      this.needsRating(task, readerId) ? `Rate this task: call rate_task with id ${task.id}, outcome and cause.` : "",
       parts,
       task.earlier === "" ? "" : `\nEarlier:\n${task.earlier}`,
     );
+  }
+
+  private needsRating(task: RouterTask, readerId: string): boolean {
+    const isRater = task.from === readerId && !isNested(task) && activeFlow(this.options.routing())?.main === task.fromSource;
+    return isRater && task.rating === null && task.decision !== "wait";
   }
 
   private finish(session: Session, text: string): string {

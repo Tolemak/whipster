@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { describeTiers, parseRouting, pickChoice, suggestFlow, type Routing } from "./flow.ts";
 import { currentLimits, typedReading, type Reading } from "./limits.ts";
 import type { Answer } from "./history.ts";
-import { Router, type Request, type RouterOptions } from "./router.ts";
+import { Router, type Caller, type Request, type RouterOptions } from "./router.ts";
 import type { JobResult } from "./runners.ts";
 import type { Client, Session, Source } from "./types.ts";
 
@@ -204,7 +204,7 @@ describe("roles and task ratings", () => {
     const task = "a".repeat(2000);
     router = new Router({ ...options(), roles: () => new Map([["tester", () => instructions]]) });
     expect(await send(lead, { role: "tester", task: task + "b" })).toEqual({
-      error: true, text: "Give a task of at most 2000 characters.",
+      error: true, text: "Give a task of at most 2000 characters. This one has 2001.",
     });
     await send(lead, { role: "tester", task });
     expect(launch.mock.calls[0]?.[0].text).toBe(`${instructions}\n\n${task}`);
@@ -452,6 +452,41 @@ describe("parseRouting", () => {
       { name: "code", providers: ["codex"], ask: false },
       { name: "tests", providers: ["codex", "grok"], ask: true },
     ]);
+  });
+});
+
+describe("the folder and length limits of a task", () => {
+  const listed = async (from: Caller) => (await router.call(from, "list_agents", {})).text;
+
+  it("are named in list_agents, without the folders of other sessions", async () => {
+    sessions = [lead, person("codex", "C:/work/bank"), person("claude-desktop", "C:/work/other", "claude-desktop:2")];
+    const text = await listed(lead);
+    expect(text).toContain("you may send work from C:/work/shop and the folders inside, or from a Git worktree of a repository there.");
+    expect(text).toContain("at most 2000 characters for a task and 200 for a check");
+    expect(text).not.toMatch(/work\/(?:bank|other)/u);
+  });
+
+  it.each([
+    ["the opening folder after a move into a project", { cwd: `${FOLDER}/cart`, root: FOLDER }, "from C:/work/shop and"],
+    ["both folders after a move into a worktree from elsewhere", { cwd: "D:/trees/bank", home: FOLDER }, "from D:/trees/bank or C:/work/shop and"],
+    ["only the folder that is allowed", { cwd: FOLDER, home: "C:/secret" }, "from C:/work/shop and"],
+  ])("name %s", async (_name, place, words) => {
+    expect(await listed({ ...lead, ...place })).toContain(words);
+  });
+
+  it("give a background agent its own folder without the path of the lead's folder", async () => {
+    routing = using({ background: true });
+    const text = await listed({ ...person("codex", `${FOLDER}/api`, "background:1"), scope: FOLDER });
+    expect(text).toContain("from C:/work/shop/api and the folders inside, or from a Git worktree of a repository there that lies in the folder of the lead.");
+  });
+
+  it("refuse a check of 201 characters with its length and take one of 200", async () => {
+    routing = using({ background: true });
+    const check = `npm test ${"a".repeat(191)}`;
+    expect(await send(lead, { check: `${check}b` })).toEqual({ error: true, text: "Give a check command in one line of at most 200 characters. This one has 201." });
+    expect(await send(lead, { check: "a\nb" })).toEqual({ error: true, text: "Give a check command in one line of at most 200 characters." });
+    expect(router.snapshot()).toEqual([]);
+    expect((await send(lead, { check })).error).toBe(false);
   });
 });
 
@@ -815,6 +850,13 @@ describe("background work", () => {
       const { scope: _scope, ...delegate } = await start();
       expect((await send(delegate, { folder: tree })).text).toContain("Give the full path");
       expect(router.snapshot()).toHaveLength(1);
+    });
+
+    it("is not offered in list_agents when the run carries no scope from its lead", async () => {
+      const { scope: _scope, ...delegate } = await start();
+      const { text } = await router.call(delegate, "list_agents", {});
+      expect(text).toContain("you may send work from C:/work/shop/api and the folders inside. Set folder");
+      expect(text).not.toContain("worktree");
     });
   });
 

@@ -35,6 +35,8 @@ In the **Router** tab you make pools of work, such as tests, reviews or your own
 
 Agents reach the router over MCP with `list_agents`, `send_task`, `wait_for_result`, `decide_change`, `wait_for_task` and `finish_task`. Press **Connect router** next to a tool and start a new session in it. If a reply says the bridge is a different version than Whipster, start a new session; it loads the current one.
 
+`list_agents` also names the folder the session may send work from, and the limits: 2000 characters for a task and 200 for a check. A longer task or check is refused with its real length. A background agent without an allowed folder from its lead is not offered Git worktrees, because it may not use them.
+
 The subagent check uses the `PreToolUse` hook of Claude Code, Codex and Grok. OpenCode does not have it in Whipster yet. Whipster brings the hooks of connected tools up to date when it starts. In Codex a subagent's own subagents are checked too, because its hook does not say who asks.
 
 Checked with real tools: Claude Code passing a task to Codex in the background, with approval, a separate worktree, the check and the report. Handing a task to an open session was checked with a real Claude Code and a simulated Codex. Grok, OpenCode and Claude Code as background workers have not been tried yet.
@@ -140,7 +142,9 @@ If the file has a mistake, the previous settings stay in use and the app shows w
 
 Set `settings.rolesDir` in `~/.whipster/config.json` to a folder such as `C:/example/roles`. Put instructions in `example-role.md`. Names use 1–40 lowercase ASCII letters, digits or hyphens. `list_agents` lists the names. With `"role": "example-role"` in `send_task`, Whipster reads the file on the host and puts its contents before the task. The agent receives the text even in a sandbox. A role may have at most 20000 characters, apart from the limit of the task; a longer one is refused with its size. The approval shows the start of the role, and **Full role text** opens all of it.
 
-The lead can call `rate_task` with `{"id":"1","outcome":"accepted","cause":"none"}` and an optional `note`. The latest rating replaces the previous one in `tasks.json`. Use `decide_change` separately to apply a change.
+A decision about a change rates the task by itself, whoever makes it: accept gives `accepted`, redo `rework` and reject `rejected`. A decision that fails records nothing. A task that was sent back once stays `rework` after a later accept, and `rejected` always wins. This also holds for a `rework` or `rejected` the lead gave before the decision: a decision keeps the outcome or makes it stronger, never weaker. An `abandoned` given before the decision gives way to its outcome. The cause and note stay only if the outcome stays the same. A new outcome from a decision has no `cause` until the lead gives one.
+
+The lead can call `rate_task` with `{"id":"1","outcome":"accepted","cause":"none"}` and an optional `note`, to add the cause and note or to rate a task without a change, such as a review. The latest rating replaces the previous one in `tasks.json`. It cannot turn `rework` or `rejected` from a decision into `accepted`: Whipster then keeps the outcome, saves the cause and note, and says so. `abandoned` is always possible. The report asks the lead for a rating only when there is none and no change waits for a decision. Use `decide_change` separately to apply a change.
 
 ## When the whip stops
 
