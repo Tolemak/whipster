@@ -120,6 +120,8 @@ export interface RouterTask {
   readonly workdir?: string;
   readonly scope?: string;
   readonly fromFolder?: string;
+  readonly waitSince?: number | undefined;
+  readonly waitUntil?: number | undefined;
   readonly sentAt: number;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
@@ -225,6 +227,8 @@ function parseTask(value: unknown): RouterTask | null {
     ...(asString(raw.workdir) === "" ? {} : { workdir: asString(raw.workdir) }),
     ...(asString(raw.scope) === "" ? {} : { scope: asString(raw.scope) }),
     ...(asString(raw.fromFolder) === "" ? {} : { fromFolder: asString(raw.fromFolder) }),
+    waitSince: amount(raw.waitSince) ?? undefined,
+    waitUntil: amount(raw.waitUntil) ?? undefined,
     sentAt: amount(raw.sentAt) ?? 0,
     startedAt: amount(raw.startedAt),
     endedAt: amount(raw.endedAt),

@@ -125,7 +125,7 @@ function Task({ task, text, lang, decides = false, children }: TaskProps) {
   const preset = PRESETS.find((name) => name === task.kind);
   return (
     <li className={task.state}>
-      <b>{text.taskStates[task.state]}</b>
+      <b>{task.waitUntil === undefined ? text.taskStates[task.state] : `${text.limitWait} ${new Date(task.waitUntil).toLocaleString(lang)}`}</b>
       {title !== "" && <strong>{title}</strong>}
       <span title={task.cwd}>
         {task.parentId !== null && `${text.partFrom} `}
