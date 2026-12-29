@@ -20,6 +20,10 @@
 
 - Zbiera w jednym panelu sesje z Claude Code, Codexa, Groka i OpenCode.
 - Zatwierdza polecenia z listy, np. `npm test` i `git status`, oraz odczyty w projekcie. Inne prośby czekają w panelu na kliknięcie, a gdy panel jest schowany, pojawia się powiadomienie systemowe. Gdy panel jest w tle, Whipster powiadamia też raz o każdej zmianie czekającej na Twoją decyzję, czekającej sesji, wyczerpaniu limitu, błędzie sesji i raporcie nieodebranym przez bezczynnego prowadzącego. Przy starcie pomija wcześniejsze zdarzenia.
+- Pokazuje, że otwarta sesja Claude Code stanęła na limicie i kiedy limit się odnowi, jeśli Claude Code poda ten czas (jeszcze nie w 0.2.0).
+  - Jedno powiadomienie mówi, że limit się odnowił, także po restarcie Whipstera. Gdy panel jest na wierzchu, pokazuje to tylko panel. Whipster nigdy nie wznawia sesji; robisz to Ty.
+  - Po restarcie zna tylko sesje, których proces nadal widzi. Jeśli jakiś hook zadziałał, gdy Whipster był zamknięty, zapomina zapisane sesje.
+  - Codex, Grok i OpenCode nie mówią Whipsterowi, że sesja stanęła na limicie, więc dla nich tego nie pokazuje.
 - Strzela z bicza, gdy agent kończy turę, a w planie zostały otwarte kroki, i odsyła go do pracy. Ciosy z patrolu są tylko na pokaz.
 - Wypuszcza kotodziewczynkę na pulpit, jeśli włączysz to w **Ustawieniach**. Pokazuje, ile zgód czeka. Kliknij ją, żeby otworzyć panel, albo złap i rzuć (Windows; macOS niesprawdzony, nie na Linuksie).
 - Liczy każdą zmianę (zgody, strzały, zadania skończone po strzale) i oznacza agenta, który milczy od dziesięciu minut.

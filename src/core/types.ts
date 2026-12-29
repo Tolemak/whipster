@@ -1,7 +1,7 @@
 import type { Routing } from "./flow.ts";
 import type { History } from "./history.ts";
 import type { RouterTask } from "./ledger.ts";
-import type { Limits } from "./limits.ts";
+import type { Limits, LimitWait } from "./limits.ts";
 import type { Shift } from "./shift.ts";
 
 export const CLIENTS = ["claude", "codex", "grok", "opencode"] as const;
@@ -47,6 +47,7 @@ export interface Session {
   readonly root?: string;
   readonly state: SessionState;
   readonly failure?: "limit" | "error" | undefined;
+  readonly limit?: LimitWait | undefined;
   readonly tasks: readonly Task[];
   readonly whips: number;
   readonly whippedAt?: number | null;

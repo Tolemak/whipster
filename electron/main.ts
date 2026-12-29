@@ -1,4 +1,4 @@
-import { notices } from "./notices.ts";
+import { limitNotices, notices, type Notice } from "./notices.ts";
 import { initialLang, isLang, type Lang } from "../src/i18n.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
@@ -33,7 +33,7 @@ import { CatWindow } from "./cat-window.ts";
 import { ConfigFile } from "./config.ts";
 import { settleChange, startJob } from "./jobs.ts";
 import { ProjectNames } from "./projects.ts";
-import { createBridgeServer, dropSession, forgetClosed, listen, screenSpawn } from "./server.ts";
+import { createBridgeServer, dropSession, forgetClosed, listen, screenSpawn, settleLimits } from "./server.ts";
 import { keeper, readJson, writeJson } from "./store.ts";
 import { foreignRows, parseLedger, parsePrices, recordUsage, reportOf, type Prices, type UsageReport } from "../src/core/usage.ts";
 import { readCcSwitch, readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs, type LoggedClient } from "./usage.ts";
@@ -68,6 +68,7 @@ const places: Places = {
 const usageFile = join(places.data, "usage.json");
 const shiftFile = join(places.data, "shift.json");
 const tasksFile = join(places.data, "tasks.json");
+const sessionsFile = join(places.data, "sessions.json");
 const runsFolder = join(places.data, "runs");
 
 const config = new ConfigFile(places.data, places.bridge);
@@ -177,6 +178,11 @@ function onTurnEnd(_client: Client, outOfLimit: boolean): void {
   }
 }
 
+function checkLimits(): void {
+  const back = settleLimits({ bindings: sessionsFile, windows, supervisor }, readings);
+  notify(limitNotices(projects.label(back), currentLanguage()));
+}
+
 async function refreshLimits(): Promise<void> {
   const readers = { claude: readClaudeLimit, codex: readCodexLimit, grok: readGrokLimit };
   const wanted = (["claude", "codex", "grok"] as const).filter((client) => connected[client]);
@@ -184,6 +190,7 @@ async function refreshLimits(): Promise<void> {
     wanted.map(async (client) => [client, await readers[client](places.data).catch(() => null)] as const),
   );
   readings = retainReadings(readings, found);
+  checkLimits();
   router.dispatch();
   broadcast();
 }
@@ -260,11 +267,17 @@ function broadcast(): void {
   for (const window of BrowserWindow.getAllWindows()) {
     window.webContents.send("state", current);
   }
-  if (headless) {
-    return;
+  if (!headless) {
+    notify(newNotices(current, currentLanguage()));
   }
-  const fresh = newNotices(current, language ?? initialLang(null, app.getPreferredSystemLanguages()));
-  if (fresh.length === 0 || (panel?.isVisible() === true && panel.isFocused())) {
+}
+
+function currentLanguage(): Lang {
+  return language ?? initialLang(null, app.getPreferredSystemLanguages());
+}
+
+function notify(fresh: readonly Notice[]): void {
+  if (headless || fresh.length === 0 || (panel?.isVisible() === true && panel.isFocused())) {
     return;
   }
   panel?.flashFrame(true);
@@ -459,7 +472,7 @@ async function start(): Promise<void> {
   upgradeHooks(places);
   const token = randomBytes(32).toString("hex");
   const bridgeHash = createHash("sha256").update(readFileSync(join(places.bridge, "whipster-mcp.mjs"))).digest("hex");
-  const port = await listen(createBridgeServer({ bindings: join(places.data, "sessions.json"), supervisor, windows, router, token, bridgeHash, onTurnEnd }));
+  const port = await listen(createBridgeServer({ bindings: sessionsFile, supervisor, windows, router, token, bridgeHash, onTurnEnd }));
   writeJson(join(places.data, "bridge.json"), { port, token });
   registerIpc();
   if (!headless) {
@@ -474,6 +487,7 @@ async function start(): Promise<void> {
   setInterval(() => {
     forgetClosed({ supervisor, windows, router });
     supervisor.refresh(activityAt);
+    checkLimits();
   }, REFRESH_MS);
   setInterval(() => void refreshLimits(), LIMITS_EVERY_MS);
   setInterval(() => void usage().catch(() => {}), USAGE_EVERY_MS);

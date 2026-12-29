@@ -1,8 +1,49 @@
 import { describe, expect, it } from "vitest";
-import { claudeReading, clientOf, codexReading, currentLimits, grokReading, percent, retainReadings, typedReading } from "./limits.ts";
+import { claudeReading, clientOf, codexReading, currentLimits, grokReading, percent, parseWait, retainReadings, typedReading, updateWait, waitFrom, type LimitWindow } from "./limits.ts";
 
 const NOW = new Date(2026, 11, 16, 15, 0).getTime();
 const HOUR = 3_600_000;
+
+describe("updateWait", () => {
+  const wait = waitFrom(NOW);
+  const read = (windows: readonly LimitWindow[], at = NOW + 1) => ({ remaining: 0, at, windows });
+  const spent = (resetsAt: number | null, label = "session") => ({ label, remaining: 0, resetsAt });
+  const free = { label: "week", remaining: 40, resetsAt: NOW + 50 * HOUR };
+
+  it("takes the reset of the used-up window and ends once at that time", () => {
+    const known = updateWait(wait, read([spent(NOW + HOUR), free]), NOW + 1);
+    expect(known).toMatchObject({ until: NOW + HOUR, isBack: false });
+    expect(updateWait(known, read([spent(NOW + HOUR), free]), NOW + HOUR - 1)).toBe(known);
+    const back = updateWait(known, undefined, NOW + HOUR);
+    expect(back.isBack).toBe(true);
+    expect(updateWait(back, read([spent(NOW + 9 * HOUR)], NOW + 2 * HOUR), NOW + 2 * HOUR)).toBe(back);
+  });
+
+  it("waits for the last reset when two windows are used up", () => {
+    expect(updateWait(wait, read([spent(NOW + HOUR), spent(NOW + 9 * HOUR, "week")]), NOW + 1).until).toBe(NOW + 9 * HOUR);
+    expect(updateWait(wait, read([spent(NOW + HOUR), spent(null, "week")]), NOW + 1).until).toBeNull();
+  });
+
+  it.each([
+    ["there is no reading", undefined],
+    ["the reading is older than the stop", read([spent(NOW + HOUR)], NOW - 1)],
+    ["no shared window is used up", read([free, spent(NOW + HOUR, "Fable")])],
+  ])("does not guess when %s", (_name, reading) => {
+    expect(updateWait(wait, reading, NOW + 20 * HOUR)).toBe(wait);
+  });
+
+  it("without a reset time ends only when a later reading shows quota again", () => {
+    const unknown = updateWait(wait, read([spent(null), free]), NOW + 1);
+    expect(unknown).toMatchObject({ until: null, isBack: false });
+    expect(updateWait(unknown, read([spent(null), free]), NOW + 6 * HOUR)).toBe(unknown);
+    expect(updateWait(unknown, read([{ ...spent(null), remaining: 100 }, free], NOW + 6 * HOUR), NOW + 6 * HOUR).isBack).toBe(true);
+  });
+
+  it("ignores a damaged saved wait", () => {
+    expect([undefined, {}, { since: NOW }, { since: "x", until: null }].map(parseWait)).toEqual([undefined, undefined, undefined, undefined]);
+    expect(parseWait(wait)).toEqual({ ...wait, isRestored: true });
+  });
+});
 
 describe("claudeReading", () => {
   it("reads every window and its reset", () => {

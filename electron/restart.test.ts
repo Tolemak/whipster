@@ -4,10 +4,15 @@ import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { expect, it, vi, type Mock } from "vitest";
+import { parseRouting } from "../src/core/flow.ts";
+import type { Readings } from "../src/core/limits.ts";
 import type { Router } from "../src/core/router.ts";
 import { parseSettings } from "../src/core/settings.ts";
 import { Supervisor } from "../src/core/supervisor.ts";
-import { createBridgeServer } from "./server.ts";
+import type { AppState } from "../src/core/types.ts";
+import { MESSAGES } from "../src/i18n.ts";
+import { limitNotices, notices } from "./notices.ts";
+import { createBridgeServer, settleLimits } from "./server.ts";
 import { makeHome, removeHome } from "./test-home.ts";
 import { SessionWindows, type Run } from "./windows.ts";
 
@@ -16,16 +21,16 @@ const reused = processes.replace("@123", "@456");
 const moved = `${processes}\n11 5 node.exe\n20 7 node.exe\n7 3 @456 claude.exe`;
 const id = "claude-other:old";
 
-function restart(home: string, run: Run = () => Promise.resolve(processes)) {
+function restart(home: string, run: Run = () => Promise.resolve(processes), now = Date.now) {
   const bindings = join(home, "sessions.json");
   const windows = new SessionWindows("win32", run, () => true);
   const supervisor = new Supervisor({
     settings: () => parseSettings({ folders: [home] }),
-    onChange: () => {}, onCount: () => {}, now: Date.now, waitMs: 5000,
+    onChange: () => {}, onCount: () => {}, now, waitMs: 5000,
   });
   const drop = vi.fn<Router["drop"]>();
   const call = vi.fn<Router["call"]>().mockResolvedValue({ text: "", error: false });
-  const router = { drop, renew: vi.fn<Router["renew"]>(), call } as unknown as Router;
+  const router = { drop, limitHit: vi.fn<Router["limitHit"]>(), renew: vi.fn<Router["renew"]>(), call } as unknown as Router;
   const server = createBridgeServer({ bindings, supervisor, windows, router, token: "test", bridgeHash: "", onTurnEnd: () => {} });
   function post(session: string, disconnect = false, extra: object = {}) {
     const body = session ? { hook_event_name: "UserPromptSubmit", session_id: session } : { tool: "list_agents" };
@@ -224,6 +229,36 @@ it.each([
   } finally {
     await removeHome(home);
   }
+});
+
+it("tells once after a restart that a limit is back", async ({ onTestFinished }) => {
+  const home = makeHome("restart");
+  onTestFinished(() => removeHome(home));
+  const at = Date.now() + 60_000;
+  const readings: Readings = { claude: { remaining: 0, at, windows: [{ label: "session", remaining: 0, resetsAt: at + 1000 }] } };
+  const first = restart(home);
+  await first.post("old", false, { hook_event_name: "StopFailure", error: "rate_limit" });
+  expect(settleLimits(first, readings)).toEqual([]);
+
+  const early = restart(home);
+  await early.post("");
+  expect(early.supervisor.snapshot().sessions).toMatchObject([{ id, state: "waiting", failure: "limit", limit: { until: at + 1000, isBack: false } }]);
+  const next = notices();
+  const empty = { sessions: [], approvals: [], tasks: [], routing: parseRouting({}) } as unknown as AppState;
+  next(empty, "en");
+  expect(next({ ...empty, ...early.supervisor.snapshot() }, "en")).toEqual([]);
+
+  const later = () => at + 1000;
+  const second = restart(home, undefined, later);
+  await second.post("");
+  const back = settleLimits(second, {});
+  expect(limitNotices(back, "en")).toEqual([{ title: "Whipster · claude-other", body: MESSAGES.en.alerts.limitBack }]);
+  expect(settleLimits(second, {})).toEqual([]);
+
+  const third = restart(home, undefined, later);
+  await third.post("");
+  expect(settleLimits(third, {})).toEqual([]);
+  expect(third.supervisor.snapshot().sessions[0]?.limit?.isBack).toBe(true);
 });
 
 it("restores the parent window on Windows", async () => {

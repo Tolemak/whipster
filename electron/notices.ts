@@ -1,11 +1,15 @@
 import { isOpen } from "../src/core/ledger.ts";
 import { waitsForUser } from "../src/core/live.ts";
-import type { AppState } from "../src/core/types.ts";
+import type { AppState, Session } from "../src/core/types.ts";
 import { MESSAGES, type Lang } from "../src/i18n.ts";
 
-interface Notice {
+export interface Notice {
   readonly title: string;
   readonly body: string;
+}
+
+export function limitNotices(sessions: readonly Session[], lang: Lang): Notice[] {
+  return sessions.map(({ project, source }) => ({ title: `Whipster · ${project ?? source}`, body: MESSAGES[lang].alerts.limitBack }));
 }
 
 export function notices() {
@@ -32,7 +36,7 @@ export function notices() {
       if (session.state === "waiting") {
         const reason = session.failure ?? "waiting";
         const key = `${reason}:${session.id}`;
-        if (reason === "waiting" && asked.has(session.id)) {
+        if ((reason === "waiting" && asked.has(session.id)) || session.limit?.isRestored === true) {
           active.add(key);
         } else {
           add(key, session.project ?? session.source, text.alerts[reason]);

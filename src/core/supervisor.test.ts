@@ -579,6 +579,48 @@ describe("inactivity", () => {
   });
 });
 
+describe("a session out of its limit", () => {
+  const spent = (resetsAt: number) => ({ claude: { remaining: 0, at: 1000, windows: [{ label: "session", remaining: 0, resetsAt }] } });
+
+  it("waits until the reset, and a late event of a subagent changes nothing", async () => {
+    await fire("StopFailure", { error: "rate_limit" });
+    await fire("Stop", { agent_id: "child" });
+    expect(supervisor.checkLimits(spent(5000))).toHaveLength(1);
+    expect(supervisor.checkLimits(spent(5000))).toEqual([]);
+    expect(session()).toMatchObject({ state: "waiting", failure: "limit", limit: { until: 5000, isBack: false } });
+    now = 5000;
+    expect(supervisor.checkLimits({}).map(({ limit }) => limit?.isBack)).toEqual([true]);
+    expect(supervisor.checkLimits({})).toEqual([]);
+  });
+
+  it("is forgotten once the user resumes before the reset", async () => {
+    await fire("StopFailure", { error: "rate_limit" });
+    supervisor.checkLimits(spent(5000));
+    await fire("UserPromptSubmit");
+    now = 6000;
+    expect(supervisor.checkLimits(spent(5000))).toEqual([]);
+    expect(session()?.limit).toBeUndefined();
+  });
+
+  it("follows two sessions on their own", async () => {
+    await fire("StopFailure", { error: "rate_limit" });
+    await fire("StopFailure", { error: "rate_limit", session_id: "s2" });
+    expect(supervisor.checkLimits(spent(5000))).toHaveLength(2);
+    await fire("UserPromptSubmit");
+    now = 5000;
+    expect(supervisor.checkLimits({}).map(({ id }) => id)).toEqual(["claude-desktop:s2"]);
+  });
+
+  it("stays among the active sessions until the limit is back", async () => {
+    await fire("StopFailure", { error: "rate_limit" });
+    supervisor.checkLimits(spent(4 * 3_600_000));
+    supervisor.refresh(() => 0);
+    now = 3 * 3_600_000;
+    supervisor.refresh(() => 0);
+    expect(session()?.inactive).toBe(false);
+  });
+});
+
 it.each([["server_error", "error"], ["rate_limit", "limit"]])("waits after %s until the next prompt", async (error, failure) => {
   await fire("StopFailure", { error });
   expect(session()).toMatchObject({ state: "waiting", failure });

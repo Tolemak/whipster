@@ -1,5 +1,6 @@
 import type { Answer } from "./history.ts";
 import { asString } from "./json.ts";
+import { clientOf, updateWait, waitFrom, type Readings } from "./limits.ts";
 import { isInside, isSafeCall } from "./policy.ts";
 import type { Counter } from "./shift.ts";
 import { applyTasks, openTasks } from "./tasks.ts";
@@ -204,7 +205,7 @@ export class Supervisor {
         return NONE;
       case "error":
       case "limit":
-        this.save({ ...session, state: "waiting", failure: event.kind, armed: false });
+        this.save({ ...session, state: "waiting", failure: event.kind, limit: event.kind === "limit" ? waitFrom(session.lastSeen) : undefined, armed: false });
         return NONE;
       case "permission":
         return this.permission(this.seen(session, event), event, signal);
@@ -302,6 +303,20 @@ export class Supervisor {
     return seen;
   }
 
+  /** Updates the sessions that wait for their limit and returns those that changed. */
+  checkLimits(readings: Readings): readonly Session[] {
+    const now = this.options.now();
+    const changed = [...this.sessions.values()].flatMap((session) => {
+      const limit = session.limit && updateWait(session.limit, readings[clientOf(session.source)], now);
+      return limit === session.limit ? [] : [{ ...session, limit }];
+    });
+    changed.forEach((session) => this.sessions.set(session.id, session));
+    if (changed.length > 0) {
+      this.options.onChange();
+    }
+    return changed;
+  }
+
   refresh(activityAt: (path: string) => number): void {
     const now = this.options.now();
     const elapsed = now - (this.checkedAt ?? now);
@@ -329,7 +344,8 @@ export class Supervisor {
       }
       const minutes = Math.floor(quiet / MINUTE_MS);
       const quietMinutes = watched && minutes >= QUIET_AFTER_MINUTES ? minutes : 0;
-      const isBusy = isAsked || hasTask || (alive && session.state !== "idle");
+      const isLimited = session.limit?.isBack === false;
+      const isBusy = isAsked || hasTask || isLimited || (alive && session.state !== "idle");
       const inactive = quiet >= INACTIVE_AFTER_MS && !isBusy;
       if (quietMinutes !== session.quietMinutes || inactive !== (session.inactive ?? false) || lastSeen !== session.lastSeen) {
         this.sessions.set(session.id, { ...session, lastSeen, quietMinutes, inactive });
@@ -371,6 +387,7 @@ export class Supervisor {
       transcript: "",
       quietMinutes: 0,
     };
+    const isStillLimited = event.fromSubagent && base.limit !== undefined;
     return {
       ...base,
       cwd: event.cwd || base.cwd,
@@ -378,12 +395,13 @@ export class Supervisor {
       lastSeen: this.options.now(),
       quietMinutes: 0,
       inactive: false,
-      failure: undefined,
+      failure: isStillLimited ? base.failure : undefined,
+      limit: isStillLimited ? base.limit : undefined,
     };
   }
 
   private save(session: Session): void {
-    this.sessions.set(session.id, session.failure !== undefined && session.state !== "waiting" ? { ...session, failure: undefined } : session);
+    this.sessions.set(session.id, session.failure !== undefined && session.state !== "waiting" ? { ...session, failure: undefined, limit: undefined } : session);
     this.options.onChange();
   }
 
