@@ -280,7 +280,7 @@ const pl = {
   limitUnknown: "limit wyczerpany, czas odnowienia nieznany",
   limitBack: "limit odnowiony, czeka na Ciebie",
   taskStates: TASK_STATES_PL,
-  alerts: { waiting: "Sesja czeka na Ciebie", limit: "Wyczerpano limit", limitBack: "Limit odnowiony, sesja czeka na Ciebie", error: "Błąd sesji", report: "Prowadzący nie odebrał raportu" },
+  alerts: { waiting: "Sesja czeka na Ciebie", overdue: "Sesja nadal czeka na Ciebie", silent: "Sesja pracuje, ale milczy od co najmniej 10 minut", limit: "Wyczerpano limit", limitBack: "Limit odnowiony, sesja czeka na Ciebie", error: "Błąd sesji", report: "Prowadzący nie odebrał raportu" },
   states: STATES_PL,
 };
 
@@ -508,7 +508,7 @@ const en: Messages = {
   limitUnknown: "out of limit, reset time unknown",
   limitBack: "limit is back, waiting for you",
   taskStates: { queued: "queued", working: "in progress", done: "done", failed: "stopped" },
-  alerts: { waiting: "Session waiting for you", limit: "Limit reached", limitBack: "The limit is back, the session waits for you", error: "Session error", report: "The lead has not picked up the report" },
+  alerts: { waiting: "Session waiting for you", overdue: "Session still waiting for you", silent: "Session at work, but silent for at least 10 minutes", limit: "Limit reached", limitBack: "The limit is back, the session waits for you", error: "Session error", report: "The lead has not picked up the report" },
   states: { working: "working", waiting: "waiting for you", idle: "finished" },
 };
 

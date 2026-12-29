@@ -33,13 +33,20 @@ export function notices() {
       if (session.state === "idle") {
         idle.add(session.id);
       }
+      const name = session.project ?? session.source;
+      if (session.state === "working" && session.quietMinutes > 0) {
+        add(`silent:${session.id}`, name, text.alerts.silent);
+      }
       if (session.state === "waiting") {
         const reason = session.failure ?? "waiting";
         const key = `${reason}:${session.id}`;
         if ((reason === "waiting" && asked.has(session.id)) || session.limit?.isRestored === true) {
           active.add(key);
         } else {
-          add(key, session.project ?? session.source, text.alerts[reason]);
+          add(key, name, text.alerts[reason]);
+        }
+        if (session.overdue === true && reason !== "limit") {
+          add(`overdue:${session.id}`, name, text.alerts.overdue);
         }
       }
     }

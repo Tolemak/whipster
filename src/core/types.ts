@@ -56,6 +56,8 @@ export interface Session {
   readonly transcript: string;
   readonly quietMinutes: number;
   readonly inactive?: boolean;
+  /** Has waited for the user long enough for a reminder. */
+  readonly overdue?: boolean;
 }
 
 export interface RoleText {

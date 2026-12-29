@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { parseRouting } from "../src/core/flow.ts";
 import { normalize } from "../src/core/normalize.ts";
 import { parseSettings } from "../src/core/settings.ts";
@@ -83,4 +83,162 @@ it("follows a session through a failure, a refresh, new work and a plain wait", 
   expect(await fire("StopFailure", "server_error")).toEqual([error]);
   expect(await fire("Notification")).toEqual([waiting]);
   expect(await fire("Notification")).toEqual([]);
+});
+
+describe("silence and long waits", () => {
+  const MINUTE = 60_000;
+  const { silent, waiting, overdue, error, limit } = MESSAGES.en.alerts;
+
+  function desk() {
+    const settings = parseSettings({});
+    const written = new Map<string, number>();
+    const seen: string[] = [];
+    let now = 1000;
+    let next = notices();
+    const read = () => {
+      const state = { ...supervisor.snapshot(), routing: parseRouting({}), tasks: [] } as unknown as AppState;
+      seen.push(...next(state, "en").map(({ body }) => body));
+    };
+    const supervisor: Supervisor = new Supervisor({ settings: () => settings, onChange: read, onCount: () => undefined, now: () => now, waitMs: 50 });
+    const skip = (minutes: number) => {
+      now += minutes * MINUTE;
+      supervisor.refresh((path) => written.get(path) ?? 0);
+    };
+    read();
+    return {
+      supervisor,
+      skip,
+      fire: async (name: string, id = "s", error = "") => {
+        const event = normalize("claude", "claude-desktop", { hook_event_name: name, session_id: id, cwd: "C:/work", transcript_path: `/${id}`, error });
+        if (event === null) {
+          throw new Error("event not recognised");
+        }
+        await supervisor.handle(event);
+      },
+      pass: (minutes: number) => {
+        for (let passed = 0; passed < minutes; passed += 1) {
+          skip(1);
+        }
+      },
+      write: () => written.set("/s", now),
+      restart: () => {
+        next = notices();
+        read();
+      },
+      take: () => seen.splice(0),
+    };
+  }
+
+  it("tells once about each period of silence", async () => {
+    const { fire, pass, write, take } = desk();
+    await fire("UserPromptSubmit");
+    pass(9);
+    expect(take()).toEqual([]);
+    pass(1);
+    expect(take()).toEqual([silent]);
+    pass(60);
+    expect(take()).toEqual([]);
+    write();
+    pass(9);
+    expect(take()).toEqual([]);
+    pass(1);
+    expect(take()).toEqual([silent]);
+    await fire("UserPromptSubmit");
+    pass(10);
+    expect(take()).toEqual([silent]);
+  });
+
+  it("does not take a long command that writes progress for silence", async () => {
+    const { fire, pass, write, take } = desk();
+    await fire("UserPromptSubmit");
+    for (let round = 0; round < 10; round += 1) {
+      pass(8);
+      write();
+    }
+    expect(take()).toEqual([]);
+  });
+
+  it("reminds once about a session that waits, and again only after new activity", async () => {
+    const { fire, pass, take } = desk();
+    await fire("Notification");
+    pass(14);
+    expect(take()).toEqual([waiting]);
+    pass(1);
+    expect(take()).toEqual([overdue]);
+    pass(60);
+    expect(take()).toEqual([]);
+    await fire("UserPromptSubmit");
+    await fire("Notification");
+    pass(14);
+    expect(take()).toEqual([waiting]);
+    pass(1);
+    expect(take()).toEqual([overdue]);
+  });
+
+  it("does not remind while the transcript of a waiting session grows", async () => {
+    const { fire, pass, write, take } = desk();
+    await fire("Notification");
+    pass(10);
+    write();
+    pass(14);
+    expect(take()).toEqual([waiting]);
+    pass(1);
+    expect(take()).toEqual([overdue]);
+  });
+
+  it("reminds about an error, but not about a limit", async () => {
+    const { fire, pass, take } = desk();
+    await fire("StopFailure", "a", "server_error");
+    await fire("StopFailure", "b", "rate_limit");
+    pass(30);
+    expect(take()).toEqual([error, limit, overdue]);
+  });
+
+  it("sends nothing old at the start of the program", async () => {
+    const { fire, pass, restart, take } = desk();
+    await fire("UserPromptSubmit", "a");
+    await fire("Notification", "b");
+    pass(20);
+    take();
+    restart();
+    pass(20);
+    expect(take()).toEqual([]);
+    await fire("UserPromptSubmit", "a");
+    pass(10);
+    expect(take()).toEqual([silent]);
+  });
+
+  it("sends nothing about a session that ended, was closed or finished", async () => {
+    const { supervisor, fire, pass, take } = desk();
+    await Promise.all(["ended", "closed", "finished"].map((id) => fire("UserPromptSubmit", id)));
+    await fire("Notification", "asked");
+    pass(9);
+    expect(take()).toEqual([waiting]);
+    await fire("SessionEnd", "ended");
+    await fire("SessionEnd", "asked");
+    await fire("Stop", "finished");
+    supervisor.forget("claude-desktop:closed");
+    pass(60);
+    expect(take()).toEqual([]);
+  });
+
+  it("sends one notification per session when several go quiet at once", async () => {
+    const { fire, pass, take } = desk();
+    await Promise.all(["a", "b", "c"].map((id) => fire("UserPromptSubmit", id)));
+    pass(60);
+    expect(take()).toEqual([silent, silent, silent]);
+  });
+
+  it("does not count the time the computer slept", async () => {
+    const { fire, pass, skip, take } = desk();
+    await fire("UserPromptSubmit", "a");
+    await fire("Notification", "b");
+    pass(5);
+    skip(600);
+    expect(take()).toEqual([waiting]);
+    pass(5);
+    expect(take()).toEqual([silent]);
+    pass(5);
+    expect(take()).toEqual([overdue]);
+  });
 });

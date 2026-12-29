@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- One notification says that a session at work has been silent for 10 minutes, and one reminder that a session has waited for you for 15 minutes. New activity starts both counts again, also a new line in the transcript of a waiting session.
 - **Waiting for you** holds and counts only what you decide: approvals and changes of pools where you decide. Changes left to an agent are in a closed list, **Undecided changes of agents**, where you can still decide about each one or reject all.
 - A task shows a short title, which agents now give in `send_task`. The full text opens on a click.
 - Sessions, tasks and the figures next to the catgirl are named after the Git repository, also in a worktree. The full path is in the tooltip.

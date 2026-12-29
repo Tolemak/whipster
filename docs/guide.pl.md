@@ -20,6 +20,8 @@
 
 - Zbiera w jednym panelu sesje z Claude Code, Codexa, Groka i OpenCode.
 - Zatwierdza polecenia z listy, np. `npm test` i `git status`, oraz odczyty w projekcie. Inne prośby czekają w panelu na kliknięcie, a gdy panel jest schowany, pojawia się powiadomienie systemowe. Gdy panel jest w tle, Whipster powiadamia też raz o każdej zmianie czekającej na Twoją decyzję, czekającej sesji, wyczerpaniu limitu, błędzie sesji i raporcie nieodebranym przez bezczynnego prowadzącego. Przy starcie pomija wcześniejsze zdarzenia.
+  - Jedno powiadomienie przychodzi też, gdy pracująca sesja milczy od 10 minut, i jedno przypomnienie, gdy sesja czeka na Ciebie od 15 minut. Nowa aktywność zaczyna oba odliczania od nowa; czas uśpienia komputera się nie liczy. Sesja zatrzymana na limicie nie dostaje przypomnienia.
+  - Aktywność to zdarzenie z hooka, wywołanie routera albo nowy wpis w zapisie rozmowy sesji. Długie polecenie, które nic tam nie zapisuje, liczy się jako cisza, podobnie może być z długo pracującym subagentem, który ma własny zapis. Ciszy nie sprawdza się dla narzędzia, które nie podaje Whipsterowi zapisu rozmowy.
 - Pokazuje, że otwarta sesja Claude Code stanęła na limicie i kiedy limit się odnowi, jeśli Claude Code poda ten czas (jeszcze nie w 0.2.0).
   - Jedno powiadomienie mówi, że limit się odnowił, także po restarcie Whipstera. Gdy panel jest na wierzchu, pokazuje to tylko panel. Whipster nigdy nie wznawia sesji; robisz to Ty.
   - Po restarcie zna tylko sesje, których proces nadal widzi. Jeśli jakiś hook zadziałał, gdy Whipster był zamknięty, zapomina zapisane sesje.
