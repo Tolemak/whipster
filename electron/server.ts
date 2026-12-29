@@ -1,4 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
+import { lstatSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { normalize } from "../src/core/normalize.ts";
 import { asObject, asString } from "../src/core/json.ts";
@@ -68,6 +70,13 @@ async function restoreBindings({ bindings, windows, supervisor }: Bridge): Promi
       return { id, source, cwd, folder, isSettled, pid, birth, lastSeen };
     });
     await windows.restore(rows);
+    const missed = join(dirname(bindings), "sessions.missed");
+    if (lstatSync(missed, { throwIfNoEntry: false })) {
+      rows.forEach(({ id }) => windows.forget(id));
+      writeJson(bindings, { version: 1, sessions: [] });
+      unlinkSync(missed);
+      return;
+    }
     for (const { id, source, cwd, folder, isSettled, lastSeen } of rows) {
       if (windows.isTracked(id)) {
         supervisor.restore({ id, source, cwd, lastSeen, state: "idle", inactive: true, tasks: [], whips: 0, armed: false, transcript: "", quietMinutes: 0 }, { folder, isSettled });
@@ -175,6 +184,7 @@ async function answer(
   request: IncomingMessage,
   bridge: Bridge,
   signal: AbortSignal,
+  ready: Promise<void>,
 ): Promise<{ status: number; body: string }> {
   const { supervisor, windows, router, token } = bridge;
   const client = CLIENTS.find((name) => request.url === `/hook/${name}` || request.url === `/router/${name}`);
@@ -185,6 +195,7 @@ async function answer(
     return { status: 404, body: "" };
   }
   const payload: unknown = JSON.parse(await readBody(request));
+  await ready;
   if (request.url === `/router/${client}`) {
     const reply = await route(client, payload, bridge, signal);
     return { status: 200, body: JSON.stringify(withWarning(reply, client, payload, bridge.bridgeHash)) };
@@ -192,6 +203,10 @@ async function answer(
   const event = normalize(client, String(request.headers["x-entrypoint"] ?? ""), payload);
   if (event !== null) {
     await windows.remember(keyOf(event), event.pid, event.kind === "start");
+    for (const id of windows.confirm(keyOf(event))) {
+      windows.forget(id);
+      supervisor.forget(id);
+    }
     if (event.kind === "stop" || event.kind === "limit" || event.kind === "error") {
       bridge.onTurnEnd(client, event.kind === "limit");
     }
@@ -219,7 +234,7 @@ export function createBridgeServer(bridge: Bridge): Server {
   return createServer((request, response) => {
     const gone = new AbortController();
     response.on("close", () => gone.abort());
-    ready.then(() => answer(request, bridge, gone.signal)).then(
+    answer(request, bridge, gone.signal, ready).then(
       ({ status, body }) => response.writeHead(status, { "content-type": "application/json" }).end(body),
       () => response.writeHead(400).end(),
     );

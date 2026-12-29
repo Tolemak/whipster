@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -28,7 +28,7 @@ function slimOf(payload) {
   return payload.subagentType ? { agent_id: payload.subagentType, ...slim } : slim;
 }
 
-function post(target, client, body) {
+function post(target, client, body, event) {
   return new Promise((resolve, reject) => {
     const req = request(
       {
@@ -43,10 +43,15 @@ function post(target, client, body) {
         },
       },
       (res) => {
-        text(res).then((value) => resolve(res.statusCode === 200 ? value : ""), reject);
+        text(res).then((value) => res.statusCode === 200 ? resolve(value) : reject(new Error("Hook rejected")), reject);
       },
     );
     req.on("error", reject);
+    if (event !== "PermissionRequest") {
+      const timeout = event === "SessionEnd" ? 600 : event === "PreToolUse" ? 9500 : 4500;
+      const timer = setTimeout(() => req.destroy(new Error("Hook timeout")), timeout);
+      req.once("close", () => clearTimeout(timer));
+    }
     req.end(body);
   });
 }
@@ -58,11 +63,23 @@ async function main() {
   }
   const payload = JSON.parse(await text(process.stdin));
   const home = process.env.WHIPSTER_HOME ?? join(homedir(), ".whipster");
-  const target = JSON.parse(readFileSync(join(home, "bridge.json"), "utf8"));
   const slim = slimOf(payload);
   slim.from_whipster = String(payload.prompt ?? "").startsWith("Whipster:");
   slim.pid = Number((client === "claude" && process.env.CLAUDE_PID) || process.ppid);
-  const reply = await post(target, client, JSON.stringify(slim));
+  let reply;
+  try {
+    const target = JSON.parse(readFileSync(join(home, "bridge.json"), "utf8"));
+    reply = await post(target, client, JSON.stringify(slim), slim.hook_event_name);
+  } catch {
+    try {
+      writeFileSync(join(home, "sessions.missed"), String(slim.pid), { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      if (error.code !== "EEXIST") {
+        writeFileSync(join(home, "sessions.json"), "", { mode: 0o600 });
+      }
+    }
+    return;
+  }
   if (reply !== "") {
     process.stdout.write(reply);
   }

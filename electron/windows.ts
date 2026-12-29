@@ -95,6 +95,14 @@ export class SessionWindows {
     this.alive = alive;
   }
 
+  private readonly unconfirmed = new Set<string>();
+
+  confirm(id: string): string[] {
+    this.unconfirmed.delete(id);
+    const pid = agentOf(id, this.owners.get(id) ?? []);
+    return pid === undefined ? [] : [...this.unconfirmed].filter((other) => this.identity(other)?.pid === pid);
+  }
+
   isClosed(id: string): boolean {
     const agent = agentOf(id, this.owners.get(id) ?? []);
     return agent !== undefined && !this.alive(agent);
@@ -106,6 +114,7 @@ export class SessionWindows {
   }
 
   forget(id: string): void {
+    this.unconfirmed.delete(id);
     this.owners.delete(id);
     this.births.delete(id);
   }
@@ -137,7 +146,8 @@ export class SessionWindows {
     for (const { id, pid, birth } of rows) {
       const chain = ancestors(processes, pid);
       if (agentOf(id, chain) === pid && this.alive(pid) && birth === this.birth(pid, processes)) {
-        this.owners.set(id, chain.slice(0, 1));
+        this.owners.set(id, chain);
+        this.unconfirmed.add(id);
         this.births.set(id, birth);
       }
     }
