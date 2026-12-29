@@ -109,7 +109,9 @@ const router: Router = new Router({
   turbo: () => config.settings.turbo,
   runners: () => config.commands,
   roles: () => config.roles(),
+  hash: (text) => createHash("sha256").update(text).digest("hex"),
   limits,
+  refreshLimits,
   sessions: () => supervisor.snapshot().sessions,
   inScope: (session) => supervisor.inScope(session),
   realPath,
@@ -131,7 +133,9 @@ const router: Router = new Router({
       (result) => {
         judges.delete(job.id);
         finish(result);
-        void refreshLimits();
+        if (job.judges || result.failure !== "limit") {
+          void refreshLimits();
+        }
       },
       onPlace,
     );
@@ -486,7 +490,7 @@ async function start(): Promise<void> {
   if (listed.length > 0) {
     await connectListed(listed);
   }
-  void refreshLimits();
+  void refreshLimits().finally(() => router.resume());
   void usage().catch(() => {});
 }
 

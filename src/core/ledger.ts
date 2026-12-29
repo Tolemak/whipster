@@ -84,10 +84,13 @@ export interface RouterTask {
   readonly to: string;
   readonly toSource: Source;
   readonly wanted: Source | null;
+  /** The agents that the approval named. Only they may take the task once it waits for a limit reset. */
+  readonly approved?: readonly Source[];
   readonly flow: string;
   readonly pool: string;
   readonly kind: string;
   readonly role: string;
+  readonly roleHash?: string | undefined;
   readonly rating: Rating | null;
   readonly title?: string;
   readonly text: string;
@@ -120,6 +123,8 @@ export interface RouterTask {
   readonly workdir?: string;
   readonly scope?: string;
   readonly fromFolder?: string;
+  readonly waitSince?: number | undefined;
+  readonly waitUntil?: number | undefined;
   readonly sentAt: number;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
@@ -189,10 +194,12 @@ function parseTask(value: unknown): RouterTask | null {
     to: asString(raw.to),
     toSource,
     wanted: oneOf(SOURCES, raw.wanted),
+    ...(raw.approved === undefined ? {} : { approved: SOURCES.filter((source) => asArray(raw.approved).includes(source)) }),
     flow: asString(raw.flow),
     pool: asString(raw.pool),
     kind: asString(raw.kind),
     role: asString(raw.role),
+    ...(asString(raw.roleHash) === "" ? {} : { roleHash: asString(raw.roleHash) }),
     rating: parseRating(raw.rating),
     ...(asString(raw.title) === "" ? {} : { title: asString(raw.title) }),
     text: asString(raw.text),
@@ -225,6 +232,8 @@ function parseTask(value: unknown): RouterTask | null {
     ...(asString(raw.workdir) === "" ? {} : { workdir: asString(raw.workdir) }),
     ...(asString(raw.scope) === "" ? {} : { scope: asString(raw.scope) }),
     ...(asString(raw.fromFolder) === "" ? {} : { fromFolder: asString(raw.fromFolder) }),
+    waitSince: amount(raw.waitSince) ?? undefined,
+    waitUntil: amount(raw.waitUntil) ?? undefined,
     sentAt: amount(raw.sentAt) ?? 0,
     startedAt: amount(raw.startedAt),
     endedAt: amount(raw.endedAt),

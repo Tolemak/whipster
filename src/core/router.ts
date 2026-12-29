@@ -25,7 +25,7 @@ import {
 import { oneOf, parseHistory, recent, trustIn, VERDICTS, type Answer, type DecisionRecord, type Failure, type History, type Verdict } from "./history.ts";
 import { asArray, asObject, asString, type JsonObject } from "./json.ts";
 import { canOverride, decidedOutcome, describeCheck, isOpen, parseRating, parseTasks, ratedByDecision, shorten, TITLE_LIMIT, trimmed, type RouterTask } from "./ledger.ts";
-import { clientOf, remainingOf, type Limits } from "./limits.ts";
+import { clientOf, currentLimits, limitsAfter, remainingOf, type Limits } from "./limits.ts";
 import { isInside } from "./policy.ts";
 import { canDelegate, modeOf, verdictIn, type Job, type JobResult, type Runners } from "./runners.ts";
 import type { Client, RoleText, Session, Source } from "./types.ts";
@@ -45,10 +45,12 @@ export interface Caller extends Session {
 
 export interface RouterOptions {
   readonly roles?: () => ReadonlyMap<string, () => string> | null;
+  readonly hash?: (text: string) => string;
   readonly routing: () => Routing;
   readonly turbo?: () => boolean;
   readonly runners?: () => Runners;
   readonly limits: () => Limits;
+  readonly refreshLimits?: () => Promise<void>;
   readonly sessions: () => readonly Session[];
   readonly inScope: (session: Session) => boolean;
   readonly realPath: (path: string) => string | null;
@@ -67,8 +69,8 @@ export interface RouterOptions {
 
 const MAX_HOPS = 3;
 const MODES = {
-  normal: { running: 4, open: 8 },
-  turbo: { running: 12, open: 40 },
+  normal: { running: 4, open: 8, waiting: 16 },
+  turbo: { running: 12, open: 40, waiting: 80 },
 } as const;
 const MAX_ROUNDS = 2;
 const TEXT_LIMIT = 2000;
@@ -77,7 +79,9 @@ const EARLIER_LIMIT = 600;
 const ROLE_LIMIT = 600;
 const ROLE_TEXT_LIMIT = 20_000;
 const MINUTE_MS = 60_000;
+const DAY_MS = 24 * 60 * MINUTE_MS;
 const ADOPTION_MS = 10 * MINUTE_MS;
+const REFRESH_LIMIT_MS = 40_000;
 const REASON_LIMIT = 300;
 const PATH_LIMIT = 200;
 const SHARE_LIMIT = 8;
@@ -95,6 +99,7 @@ const NONE_FREE = "No agent is free to take this now. Nested work does not wait 
 const TOKEN_BYTES = 32;
 const NOBODY_ASKED = "A command needed an approval, and a background run has no window where anyone could give it. The user was not asked.";
 const NOBODY = "Nobody can take this now: the providers are paused, out of limit or not in this pool. Call list_agents for details.";
+const OVERDUE = "This task waited for a limit reset for more than 24 hours, so it was not started. Send it again if it is still needed.";
 const NO_WINDOW = "Whipster runs without a window, so nobody can approve this here and the task was not sent. The user has not refused it.";
 const OTHER_WAY = "Send it again with a pool and options that need no approval. Do the work yourself only when there are none.";
 const CORRECT_CHECK = "Correct the check and send the task again. Do the work yourself only when no such check can prove it.";
@@ -104,6 +109,15 @@ const WITHDRAWN =
   "The request was withdrawn before the user answered, because its sender stopped waiting, so the task was not sent. The user has not refused it and the time to answer had not run out.";
 const SENDER_CLOSED = "The session that sent this task was closed.";
 const GONE = "The folder you work in is gone, so a part cannot read it.";
+const ROLE_CHANGED = "The role of this task was changed or removed while it waited, or Whipster cannot confirm that it is the approved one, so the task was not started. Send it again if it is still needed.";
+
+type Requirements = Pick<RouterTask, "share" | "delegate" | "check" | "output">;
+
+/** The limits and the time just before they were read, so a reset in between never hides from both. */
+interface Moment {
+  readonly now: number;
+  readonly limits: Limits;
+}
 
 interface Say {
   readonly by: string;
@@ -117,6 +131,7 @@ class BadCall extends RouterError {}
 
 const isRun = ({ id }: Pick<Session, "id">) => id.startsWith(RUN_SESSION);
 const isNested = ({ from }: RouterTask) => from.startsWith(RUN_SESSION);
+const isWaiting = ({ state, waitSince }: RouterTask) => state === "queued" && waitSince !== undefined;
 const isLead = (session: Session, flow: Flow) => flow.main === session.source && !isRun(session);
 const openedIn = ({ root, cwd }: Session) => root ?? cwd;
 const foldersOf = (session: Caller) => (session.home === undefined ? [openedIn(session)] : [openedIn(session), session.home]);
@@ -133,6 +148,22 @@ function isSame(known: string, given: string): boolean {
     difference |= known.charCodeAt(at) ^ given.charCodeAt(at);
   }
   return difference === 0;
+}
+
+function settledWithin(work: Promise<void>, ms: number, signal: AbortSignal): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const settle = () => {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", settle);
+    resolve();
+  };
+  const timer = setTimeout(settle, ms);
+  signal.addEventListener("abort", settle, { once: true });
+  work.then(settle, settle);
+  if (signal.aborted) {
+    settle();
+  }
+  return promise;
 }
 
 function unproven({ failure }: RouterTask): string {
@@ -235,7 +266,9 @@ export class Router {
   private stopping = false;
   private readonly released = new Set<string>();
   private readonly asking = new Set<string>();
+  private wake?: ReturnType<typeof setTimeout> | undefined;
   private held = false;
+  private asleep: boolean;
   private readonly options: RouterOptions;
 
   constructor(options: RouterOptions) {
@@ -244,10 +277,21 @@ export class Router {
     const found = parseTasks(tasks);
     this.sequence = Math.max(Number.isSafeInteger(last) ? Number(last) : 0, ...found.map(({ id }) => Number(id) || 0));
     this.history = parseHistory(history, options.now());
-    this.tasks = found.map((task) => this.pending(isOpen(task) ? this.interrupted(task) : task));
+    this.tasks = found.map((task) => {
+      const waiting = task.background && task.state === "queued" && !isNested(task) &&
+        task.waitSince !== undefined && (task.waitUntil ?? task.waitSince) <= task.waitSince + DAY_MS;
+      return this.pending(isOpen(task) && !waiting ? this.interrupted(task) : task);
+    });
+    this.asleep = this.tasks.some(isWaiting);
     if (found.some(isOpen)) {
       queueMicrotask(options.onChange);
     }
+  }
+
+  /** Lets tasks kept from the last run start. Call it once agents can be launched and the limits have been read. */
+  resume(): void {
+    this.asleep = false;
+    this.dispatch();
   }
 
   snapshot(): readonly RouterTask[] {
@@ -289,7 +333,7 @@ export class Router {
       return null;
     }
     const open = routesOf(flow).flatMap((pool) => {
-      const ready = this.recipients(pool, session.source).filter((source) => this.isReady(session, source, pool));
+      const ready = this.recipients(pool, session.source, this.moment()).filter((source) => this.isReady(session, source, pool));
       return ready.length === 0 ? [] : [`- ${pool.name}: ${ready.join(", ")}`];
     });
     if (open.length === 0) {
@@ -387,6 +431,7 @@ export class Router {
 
   stopAll(): void {
     this.stopping = true;
+    clearTimeout(this.wake);
     this.closing.abort();
     this.leaving.forEach((timer) => clearTimeout(timer));
     this.leaving.clear();
@@ -395,22 +440,81 @@ export class Router {
     Array.from(new Set([...this.tokens.keys(), ...this.approvals.keys()])).forEach((id) => this.revoke(id));
   }
 
+  private scheduleWake(now: number): void {
+    clearTimeout(this.wake);
+    const next = Math.min(...this.tasks.filter(isWaiting).map(({ waitUntil, waitSince }) =>
+      waitUntil !== undefined && waitUntil > now ? waitUntil : (waitSince ?? Infinity) + DAY_MS + 1));
+    if (!this.asleep && Number.isFinite(next)) {
+      this.wake = setTimeout(() => this.dispatch(), Math.max(0, next - this.options.now()));
+    }
+  }
+
+  private moment(): Moment {
+    const now = this.options.now();
+    return { now, limits: this.options.limits() };
+  }
+
+  private resetFor(task: RouterTask, moment: Moment): number | undefined {
+    const waiting = { ...task, waitSince: task.waitSince ?? moment.now };
+    return this.nextReset(waiting.waitSince, moment, (limits) => this.heirs(waiting, { ...moment, limits }))?.at;
+  }
+
+  private nextReset(since: number, { now, limits }: Moment, eligible: (limits: Limits) => readonly Source[]) {
+    const deadline = since + DAY_MS;
+    const times = Object.values(limits).flatMap((limit) => limit?.windows.flatMap(({ resetsAt }) =>
+      resetsAt !== null && resetsAt > now && resetsAt <= deadline ? [resetsAt] : []) ?? []);
+    for (const at of times.sort((a, b) => a - b)) {
+      const sources = eligible(limitsAfter(limits, at));
+      if (sources.length > 0) {
+        return { at, sources };
+      }
+    }
+    return undefined;
+  }
+
+  private isReadSince(source: Source, since: number, limits: Limits): boolean {
+    const client = clientOf(source);
+    return client === "opencode" || (limits[client]?.at ?? 0) > since;
+  }
+
   dispatch(): void {
     if (this.stopping || this.held) {
       return;
     }
+    const now = this.options.now();
     for (const { id } of this.tasks.filter((task) => task.background && task.state === "queued")) {
       const task = this.find(id);
-      if (task?.state === "queued") {
-        const able = this.heirs(task);
-        const same = task.notes === "" ? [] : able.filter((source) => source === task.toSource);
-        const free = [...same, ...this.spared(able)].find((source) => !this.isBusy(clientOf(source), task.cwd, task.output));
-        if (able.length === 0) {
-          this.close(task, "nobody", NOBODY);
-        } else if (free !== undefined && !this.isFull()) {
-          this.start(task, free);
-        }
+      if (task?.state === "queued" && !(this.asleep && isWaiting(task))) {
+        this.dispatchTask(task, this.moment());
       }
+    }
+    this.scheduleWake(now);
+  }
+
+  private dispatchTask(task: RouterTask, moment: Moment): void {
+    const { now, limits } = moment;
+    const { waitSince, waitUntil } = task;
+    if (waitSince !== undefined && now > waitSince + DAY_MS) {
+      this.close(task, "nobody", OVERDUE);
+      return;
+    }
+    const heirs = this.heirs(task, moment);
+    if (heirs.length === 0) {
+      const reset = this.resetFor(task, moment);
+      if (reset === undefined) {
+        this.close(task, "nobody", NOBODY);
+      } else if (reset !== waitUntil) {
+        const roleHash = task.role === "" || waitSince !== undefined ? task.roleHash : this.options.hash?.(this.roleText(task));
+        this.replace({ ...task, roleHash, waitSince: waitSince ?? now, waitUntil: reset });
+      }
+      return;
+    }
+    const early = waitSince !== undefined && waitUntil !== undefined && waitUntil > now;
+    const able = early ? heirs.filter((source) => this.isReadSince(source, waitSince, limits)) : heirs;
+    const same = task.notes === "" ? [] : able.filter((source) => source === task.toSource);
+    const free = [...same, ...this.spared(able, limits)].find((source) => !this.isBusy(clientOf(source), task.cwd, task.output));
+    if (free !== undefined && !this.isFull()) {
+      this.start(task, free);
     }
   }
 
@@ -457,7 +561,8 @@ export class Router {
 
   private list(session: Caller, flow: Flow): string {
     const routing = this.options.routing();
-    const limits = this.options.limits();
+    const moment = this.moment();
+    const { now, limits } = moment;
     const isMain = isLead(session, flow);
     const describe = (source: Source, pool: Pool) => {
       const left = remainingOf(limits, clientOf(source));
@@ -468,21 +573,21 @@ export class Router {
         ...(tiers === "" ? [] : [tiers]),
         ...(isUsable(source, routing, limits) ? [] : ["skipped now"]),
         ...(isReserved(source, routing, limits) ? ["below weekly reserve"] : []),
-        ...(this.isExpiring(pool, source) ? ["limit resets soon"] : []),
+        ...(this.isExpiring(pool, source, moment) ? ["limit resets soon"] : []),
       ];
       return `${source} (${notes.join(", ")})`;
     };
     const rows = routesOf(flow)
       .filter(({ shared, background }) => (isRun(session) ? background : isMain || shared))
       .map((pool) => {
-        const ranked = preferred(pool, routing, limits, this.trust(pool), this.options.now());
-        const order = this.spread(pool, ranked.filter((source) => source !== session.source));
+        const ranked = preferred(pool, routing, limits, this.trust(pool), now);
+        const order = this.spread(pool, ranked.filter((source) => source !== session.source), moment);
         const name = isNamed(pool, DEFAULT_POOL) ? `${pool.name} (default route: any work, and every kind no other pool fits)` : pool.name;
         const passing = isMain && pool.background && pool.delegate ? " (accepts delegate: true)" : "";
         return `- ${name}${passing}: ${order.map((source) => describe(source, pool)).join("; ") || "nobody"}`;
       });
     const { running, open } = this.mode();
-    const own = isRun(session) ? `${TREE_OPEN} open parts, ${TREE_TOTAL} in total, and none waits in a queue` : `${open} open tasks`;
+    const own = isRun(session) ? `${TREE_OPEN} open parts, ${TREE_TOTAL} in total, and none waits in a queue` : `${open} open tasks, not counting those that wait for a limit reset`;
     rows.push(`Mode: ${this.isTurbo() ? "Turbo" : "Normal"}. At most ${running} background agents work at once and you may have ${own}. The user switches the mode in Whipster.`);
     rows.push(this.folderRule(session));
     rows.push(`Length: at most ${TEXT_LIMIT} characters for a task and ${CHECK_LIMIT} for a check.`);
@@ -506,29 +611,29 @@ export class Router {
     return (source) => trustIn(this.history, pool.name, source);
   }
 
-  private recipients(pool: Pool, from: Source): readonly Source[] {
-    return this.spread(pool, recipients(pool, from, this.options.routing(), this.options.limits(), this.trust(pool), this.options.now()));
+  private recipients(pool: Pool, from: Source, moment: Moment): readonly Source[] {
+    return this.spread(pool, recipients(pool, from, this.options.routing(), moment.limits, this.trust(pool), moment.now), moment);
   }
 
-  private isExpiring(pool: Pool, source: Source): boolean {
-    return isExpiring(pool, source, this.options.routing(), this.options.limits(), this.options.now());
+  private isExpiring(pool: Pool, source: Source, { now, limits }: Moment): boolean {
+    return isExpiring(pool, source, this.options.routing(), limits, now);
   }
 
-  private spared(able: readonly Source[]): readonly Source[] {
-    const above = able.filter((source) => !isReserved(source, this.options.routing(), this.options.limits()));
+  private spared(able: readonly Source[], limits: Limits): readonly Source[] {
+    const above = able.filter((source) => !isReserved(source, this.options.routing(), limits));
     return above.length > 0 ? above : able;
   }
 
-  private spread(pool: Pool, order: readonly Source[]): readonly Source[] {
+  private spread(pool: Pool, order: readonly Source[], moment: Moment): readonly Source[] {
     if (!this.isTurbo() || !pool.background || pool.pick !== "smart") {
       return order;
     }
     const load = (source: Source) => this.atWork().filter((task) => this.workerOf(task) === clientOf(source)).length;
-    const usable = order.filter((source) => isUsable(source, this.options.routing(), this.options.limits()));
-    const first = usable.findIndex((source) => !this.isExpiring(pool, source));
+    const usable = order.filter((source) => isUsable(source, this.options.routing(), moment.limits));
+    const first = usable.findIndex((source) => !this.isExpiring(pool, source, moment));
     const lead = usable.slice(0, first === -1 ? usable.length : first);
     const rest = order.filter((source) => !lead.includes(source)).toSorted((a, b) => load(a) - load(b));
-    return reservedLast([...lead, ...rest], this.options.routing(), this.options.limits());
+    return reservedLast([...lead, ...rest], this.options.routing(), moment.limits);
   }
 
   private readiness(session: Session, source: Source, pool: Pool): string {
@@ -591,6 +696,11 @@ export class Router {
     }
   }
 
+  private isRoleKept(task: RouterTask): boolean {
+    return task.role === "" || this.prefixes.has(task.id) ||
+      (task.roleHash !== undefined && this.options.hash?.(this.roleText(task)) === task.roleHash);
+  }
+
   private rate(session: Session, flow: Flow, args: JsonObject): string {
     const task = this.find(asString(args.id));
     if (session.source !== flow.main || task?.from !== session.id) {
@@ -646,7 +756,8 @@ export class Router {
     const manager = isRun(session) ? parent : undefined;
     const token = manager === undefined ? "" : (this.tokens.get(manager.id) ?? "");
     const place = this.placeOf(session, asString(args.folder).trim());
-    const able = this.able(pool, session.source, asString(args.to));
+    const requirements = { delegate, check, output, share };
+    const able = this.able(pool, session, asString(args.to), requirements);
     const target = pool.background ? null : this.openSession(place, able);
     const connected = target === null ? this.launchable(able) : [target.source];
     const eligible = (sources: readonly Source[]) => {
@@ -658,6 +769,7 @@ export class Router {
       return available;
     };
     let takers = eligible(connected);
+    const approved = pool.ask ? takers : undefined;
     const free = () => {
       const source = manager === undefined ? undefined : this.freeNow(takers, place.cwd, output, manager.id);
       if (manager !== undefined && source === undefined) {
@@ -709,7 +821,7 @@ export class Router {
         if (!route?.background) {
           throw new RouterError("The pool of this part changed while waiting for the approval. Send it again.");
         }
-        takers = eligible(this.launchable(this.able(route, session.source, asString(args.to))));
+        takers = eligible(this.launchable(this.able(route, session, asString(args.to), requirements)));
       }
     }
     if (remembers) {
@@ -738,6 +850,7 @@ export class Router {
       to: target?.id ?? `${RUN_SESSION}${id}`,
       toSource: taker,
       wanted: asString(args.to) === "" ? null : taker,
+      ...(approved === undefined ? {} : { approved }),
       flow: flow.id,
       pool: pool.id,
       kind: pool.name,
@@ -791,8 +904,11 @@ export class Router {
     }
     this.dispatch();
     const sent = this.find(id);
+    if (sent?.waitUntil !== undefined) {
+      return this.progress(id);
+    }
     return sent?.state === "queued"
-      ? `Task ${id} is in the queue, because ${this.isFull() ? "the most agents allowed in this mode already work" : `these agents are busy in this folder: ${this.spared(takers).join(", ")}`}. It starts by itself when one of them is free. Call wait_for_result with id ${id} until the report arrives.`
+      ? `Task ${id} is in the queue, because ${this.isFull() ? "the most agents allowed in this mode already work" : `these agents are busy in this folder: ${this.spared(takers, this.options.limits()).join(", ")}`}. It starts by itself when one of them is free. Call wait_for_result with id ${id} until the report arrives.`
       : `Task ${id} was started in the background by ${sent?.toSource}. It may take many minutes. Call wait_for_result with id ${id} until the report arrives. Do not pass the same work on in another way while it runs.`;
   }
 
@@ -928,7 +1044,11 @@ export class Router {
       this.close(task, "setup", GONE);
       return;
     }
-    this.replace({ ...task, state: "working", toSource: source, startedAt: this.options.now() });
+    if (!this.isRoleKept(task)) {
+      this.close(task, "setup", ROLE_CHANGED);
+      return;
+    }
+    this.replace({ ...task, waitUntil: undefined, state: "working", toSource: source, startedAt: this.options.now() });
     const pool = this.poolOf(task);
     const choice = pool === undefined ? { model: "", effort: null } : choiceFor(pool, source, task.difficulty);
     const token = task.delegate && pool?.delegate === true ? newToken() : "";
@@ -957,7 +1077,24 @@ export class Router {
         this.replace({ ...current, place });
       }
     };
-    this.running.set(task.id, this.options.launch(job, (result) => this.finished(task.id, result), onPlace));
+    this.running.set(task.id, this.options.launch(job, (result) => this.ended(task.id, result), onPlace));
+  }
+
+  private ended(id: string, result: JobResult): void {
+    const { refreshLimits } = this.options;
+    const task = this.find(id);
+    if (result.failure !== "limit" || refreshLimits === undefined || task === undefined || !isOpen(task)) {
+      this.finished(id, result);
+      return;
+    }
+    this.running.delete(id);
+    this.endRun(id);
+    const { signal } = this.closing;
+    void settledWithin(refreshLimits(), REFRESH_LIMIT_MS, signal).then(() => {
+      if (!signal.aborted) {
+        this.finished(id, result);
+      }
+    });
   }
 
   private finished(id: string, { failure, stopReason, report: text, tokens, place: left, checkFailure }: JobResult): void {
@@ -976,8 +1113,11 @@ export class Router {
     }
     this.running.delete(id);
     this.endRun(id);
-    const failed = [...task.failed, task.toSource];
-    const mayMove = (failure === "agent" || failure === "limit") && this.heirs({ ...task, failed }).length > 0;
+    const moment = this.moment();
+    const limited = failure === "limit" && !isNested(task) && !isUsable(task.toSource, this.options.routing(), moment.limits);
+    const failed = limited ? task.failed : [...task.failed, task.toSource];
+    const mayMove = (failure === "agent" || failure === "limit") &&
+      (this.heirs({ ...task, failed }, moment).length > 0 || (failure === "limit" && !isNested(task) && this.resetFor({ ...task, failed }, moment) !== undefined));
     if (mayMove) {
       this.record(task, failure, tokens, true);
       const note = `${task.toSource} did not finish (${stopReason ?? failure}): ${shorten(text, EARLIER_LIMIT)}`;
@@ -988,7 +1128,7 @@ export class Router {
         this.dispatch();
         return;
       }
-      const next = this.freeAgain(moved, this.heirs(moved));
+      const next = this.freeAgain(moved, this.heirs(moved, moment));
       if (next === undefined) {
         const report = joined(text, "No agent is free to take it over now.");
         this.close({ ...task, startedAt: null, stopReason, earlier: task.earlier }, failure, report);
@@ -1119,7 +1259,7 @@ export class Router {
       throw new RouterError("Give notes: what is wrong and what done looks like.");
     }
     const isLast = task.rounds >= MAX_ROUNDS;
-    const heirs = isLast ? [] : this.heirs(task);
+    const heirs = isLast ? [] : this.heirs({ ...task, waitSince: undefined }, this.moment());
     const nested = isNested(task);
     const free = nested && this.openIn(task.rootId, task.id) < TREE_OPEN ? this.freeAgain({ ...task, notes }, heirs) : undefined;
     if (heirs.length === 0 || (nested && free === undefined)) {
@@ -1145,7 +1285,7 @@ export class Router {
     }
     this.decided(task, "redo");
     this.judges.delete(task.id);
-    const again = ratedByDecision({ ...task, checkFailure: undefined, state: "queued", failure: null, stopReason: null, decision: null, rounds: task.rounds + 1, notes, returned: false, startedAt: null, endedAt: null });
+    const again = ratedByDecision({ ...task, checkFailure: undefined, state: "queued", failure: null, stopReason: null, decision: null, rounds: task.rounds + 1, notes, returned: false, waitSince: undefined, waitUntil: undefined, startedAt: null, endedAt: null });
     if (free === undefined) {
       this.replace(again);
       this.dispatch();
@@ -1167,18 +1307,17 @@ export class Router {
     return isForUser(this.options.routing(), task);
   }
 
-  private heirs(task: RouterTask): readonly Source[] {
+  private heirs(task: RouterTask, moment: Moment): readonly Source[] {
     const pool = this.poolOf(task);
     if (pool === undefined) {
       return [];
     }
-    return this.recipients(pool, task.fromSource).filter(
+    return this.recipients(pool, task.fromSource, moment).filter(
       (source) =>
         (task.wanted === null || task.wanted === source) &&
+        (task.waitSince === undefined || task.approved === undefined || task.approved.includes(source)) &&
         !task.failed.includes(source) &&
-        this.options.canLaunch(clientOf(source)) &&
-        this.canShare(source, task.share) &&
-        (!task.delegate || this.canPassOn(source, task.check, task.output)),
+        this.canTake(source, task),
     );
   }
 
@@ -1230,17 +1369,40 @@ export class Router {
   }
 
   private checkOpen(session: Session): void {
-    if (this.tasks.filter((task) => task.from === session.id && isOpen(task)).length >= this.mode().open) {
+    const sent = this.tasks.filter((task) => task.from === session.id && isOpen(task));
+    const waiting = sent.filter(isWaiting).length;
+    const { open, waiting: most } = this.mode();
+    if (sent.length - waiting >= open) {
       throw new RouterError("Too many open tasks. Wait for a report first.");
+    }
+    if (waiting >= most) {
+      throw new RouterError(`Too many tasks wait for a limit reset: ${most} or more. Send more after some of them start, or do the work yourself.`);
     }
   }
 
-  private able(pool: Pool, from: Source, wanted: string): readonly Source[] {
-    const able = this.recipients(pool, from).filter((source) => wanted === "" || wanted === source);
+  private able(pool: Pool, session: Session, to: string, job: Requirements): readonly Source[] {
+    const wanted = (source: Source) => to === "" || to === source;
+    const moment = this.moment();
+    const { now } = moment;
+    const able = this.recipients(pool, session.source, moment).filter(wanted);
+    if (pool.background && !isRun(session) && !able.some((source) => this.canTake(source, job))) {
+      const takers = (limits: Limits) =>
+        recipients(pool, session.source, this.options.routing(), limits, this.trust(pool), now)
+          .filter((source) => wanted(source) && this.canTake(source, job));
+      const reset = this.nextReset(now, moment, takers);
+      if (reset !== undefined) {
+        return Array.from(new Set([...reset.sources, ...takers(currentLimits({}, {}, now))]));
+      }
+    }
     if (able.length === 0) {
       throw new RouterError(NOBODY);
     }
     return able;
+  }
+
+  private canTake(source: Source, job: Requirements): boolean {
+    return this.options.canLaunch(clientOf(source)) && this.canShare(source, job.share) &&
+      (!job.delegate || this.canPassOn(source, job.check, job.output));
   }
 
   private launchable(able: readonly Source[]): readonly Source[] {
@@ -1330,6 +1492,10 @@ export class Router {
 
   private progress(id: string): string {
     const task = this.find(id);
+    if (task?.waitUntil !== undefined && task.waitUntil > this.options.now()) {
+      const until = new Date(task.waitUntil).toISOString();
+      return `Task ${id} waits for a limit reset until ${until} and starts by itself then. Carry on with other work; there is no need to ask about it before that time.`;
+    }
     const minutes = Math.floor((this.options.now() - (task?.startedAt ?? task?.sentAt ?? 0)) / MINUTE_MS);
     const place = this.asking.has(id) ? `waits for the user in the ${task?.toSource} session` : `is in progress at ${task?.toSource}`;
     const where = task?.state === "queued" ? "waits in the queue" : place;
@@ -1479,7 +1645,7 @@ export class Router {
     this.running.delete(task.id);
     this.asking.delete(task.id);
     const state = failure === null ? "done" : "failed";
-    const closed = this.pending({ ...task, state, failure, decision: failure === null ? task.decision : null, result: shorten(result), endedAt: this.options.now() });
+    const closed = this.pending({ ...task, waitUntil: undefined, state, failure, decision: failure === null ? task.decision : null, result: shorten(result), endedAt: this.options.now() });
     if (closed.decision !== "wait") {
       this.prefixes.delete(task.id);
     }

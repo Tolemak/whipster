@@ -82,6 +82,19 @@ export function currentLimits(read: Readings, typed: Readings, now: number): Lim
   return Object.fromEntries(entries) as Limits;
 }
 
+/** The limits at a later time, where only a window with a known reset ends. */
+export function limitsAfter(limits: Limits, at: number): Limits {
+  const entries = CLIENTS.map((client) => {
+    const limit = limits[client];
+    if (limit === null || limit.windows.length === 0) {
+      return [client, limit];
+    }
+    const left = readingFrom(limit.windows.filter(({ resetsAt }) => resetsAt === null || resetsAt > at), limit.at);
+    return [client, left === null ? null : { ...left, typed: limit.typed }];
+  });
+  return Object.fromEntries(entries) as Limits;
+}
+
 function claudeTime(value: string, now: number): number | null {
   const [, month, day, hour, minute, half] = CLAUDE_TIME.exec(value.trim()) ?? [];
   if (hour === undefined) {
