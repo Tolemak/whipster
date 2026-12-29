@@ -122,13 +122,14 @@ export async function screenSpawn(session: Session, { windows, router }: Pick<Br
   return reason !== null && (await windows.hosts(session.id, ROUTER_PROGRAM)) ? reason : null;
 }
 
-async function sessionsOf(client: Client, pid: number, cwd: string, { supervisor, windows }: Bridge): Promise<readonly Session[]> {
-  const sessions = supervisor.snapshot().sessions.filter(({ source }) => clientOf(source) === client);
-  const ids = await windows.match(
-    pid,
-    sessions.map(({ id }) => id),
-  );
-  if (ids === null) {
+function sessionsOf(client: Client, { supervisor }: Bridge): readonly Session[] {
+  return supervisor.snapshot().sessions.filter(({ source }) => clientOf(source) === client);
+}
+
+function callersOf(ids: readonly string[] | null, owners: ReadonlyMap<string, string>, sessions: readonly Session[], cwd: string, windows: SessionWindows): readonly Session[] {
+  const same = new Set(sessions.map(({ id }) => id).filter((id) => owners.get(id) === windows.ownerOf(id)));
+  const isCurrent = ids?.length === 0 ? same.size === sessions.length : ids?.every((id) => same.has(id));
+  if (ids === null || !isCurrent) {
     return [];
   }
   const near = sessions.filter((session) =>
@@ -164,7 +165,10 @@ async function route(client: Client, payload: unknown, bridge: Bridge, signal: A
       : bridge.router.call({ ...runSession(task), workdir: copyOf(task.cwd, asString(raw.cwd), task.place) }, asString(raw.tool), asObject(raw.args), signal);
   }
   forgetClosed(bridge);
-  const found = await sessionsOf(client, Number(raw.pid), asString(raw.cwd), bridge);
+  const owners = new Map(sessionsOf(client, bridge).map(({ id }) => [id, bridge.windows.ownerOf(id)]));
+  const ids = await bridge.windows.match(Number(raw.pid), [...owners.keys()]);
+  forgetClosed(bridge);
+  const found = callersOf(ids, owners, sessionsOf(client, bridge), asString(raw.cwd), bridge.windows);
   const [match] = found;
   if (match === undefined || found.length > 1) {
     if (raw.tool === "send_task") {
@@ -202,7 +206,9 @@ async function answer(
   }
   const event = normalize(client, String(request.headers["x-entrypoint"] ?? ""), payload);
   if (event !== null) {
-    await windows.remember(keyOf(event), event.pid, event.kind === "start");
+    if (await windows.remember(keyOf(event), event.pid, event.kind === "start")) {
+      supervisor.reopen(keyOf(event));
+    }
     for (const id of windows.confirm(keyOf(event))) {
       windows.forget(id);
       supervisor.forget(id);
