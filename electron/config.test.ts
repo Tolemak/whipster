@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SOURCES } from "../src/core/types.ts";
 import { ConfigFile } from "./config.ts";
 import { readJson } from "./store.ts";
-import { makeHome, removeHome } from "./test-home.ts";
+import { makeHome, PRIVATE_MODE, removeHome } from "./test-home.ts";
+
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  return { ...fs, chmodSync: vi.fn<typeof fs.chmodSync>(fs.chmodSync) };
+});
 
 let home: string;
 const open = () => new ConfigFile(home, "bridge");
@@ -39,14 +44,15 @@ afterEach(async () => {
 });
 
 describe("config.json", () => {
-  it.skipIf(process.platform === "win32")("keeps its folder private, also one that is already open to others", () => {
+  it("keeps its folder private, also one that is already open to others", () => {
     const created = join(home, "new");
     const existing = join(home, "old");
     mkdirSync(existing);
     chmodSync(existing, 0o755);
     for (const folder of [created, existing]) {
-      expect(new ConfigFile(folder, "bridge").problem).toBeNull();
-      expect(statSync(folder).mode & 0o777).toBe(0o700);
+      expect(new ConfigFile(folder, "bridge", "linux").problem).toBeNull();
+      expect(chmodSync).toHaveBeenLastCalledWith(folder, 0o700);
+      expect(statSync(folder).mode & 0o777).toBe(PRIVATE_MODE);
     }
   });
 
