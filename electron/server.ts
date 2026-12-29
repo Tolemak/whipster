@@ -90,29 +90,47 @@ async function restoreBindings({ bindings, windows, supervisor }: Bridge): Promi
 
 type Saved = Pick<Bridge, "bindings" | "windows" | "supervisor">;
 
-function saveBindings({ bindings, windows, supervisor }: Saved): void {
+/** The supervisors whose last write failed, so the file holds an older state. */
+const unsaved = new WeakSet<Supervisor>();
+
+/** Stores the sessions, those in `told` as already notified, and says whether the write succeeded. */
+function saveBindings({ bindings, windows, supervisor }: Saved, told: ReadonlySet<string> = new Set()): boolean {
   if (!bindings) {
-    return;
+    return true;
   }
   const sessions = supervisor.snapshot().sessions.flatMap(({ id, cwd, lastSeen, limit }) => {
     const owner = windows.identity(id);
     const opening = supervisor.opening(id);
-    return owner && opening ? [{ id, cwd, lastSeen, limit, ...opening, ...owner }] : [];
+    const wait = limit && told.has(id) ? { ...limit, isTold: true } : limit;
+    return owner && opening ? [{ id, cwd, lastSeen, limit: wait, ...opening, ...owner }] : [];
   });
   try {
     writeJson(bindings, { version: 1, sessions });
+    unsaved.delete(supervisor);
+    return true;
   } catch {
-    return;
+    unsaved.add(supervisor);
+    return false;
   }
 }
 
-/** Returns the sessions whose limit has just come back. They are saved first, so a restart does not return them again. */
+/**
+ * Returns the sessions to notify that their limit is back. They are stored as notified first, so a restart does not
+ * return them again. After a failed write it returns none, and the next call tries again.
+ */
 export function settleLimits(saved: Saved, readings: Readings): readonly Session[] {
-  const changed = saved.supervisor.checkLimits(readings);
-  if (changed.length > 0) {
-    saveBindings(saved);
+  const { supervisor } = saved;
+  const changed = supervisor.checkLimits(readings);
+  const back = supervisor.snapshot().sessions.filter(({ limit }) => limit?.isBack === true && !limit.isTold);
+  if (changed.length === 0 && back.length === 0 && !unsaved.has(supervisor)) {
+    return [];
   }
-  return changed.filter(({ limit }) => limit?.isBack === true);
+  const told = new Set(back.map(({ id }) => id));
+  if (!saveBindings(saved, told)) {
+    return [];
+  }
+  supervisor.markTold(told);
+  return back;
 }
 
 export function dropSession(id: string, { windows, router }: Pick<Bridge, "windows" | "router">): void {

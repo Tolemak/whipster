@@ -189,7 +189,7 @@ describe("App", () => {
   it("says that a session waits for its limit, until when, and when it is back", () => {
     const [first] = STATE.sessions;
     const show = (until: number | null, isBack = false) => {
-      act(() => push({ ...STATE, sessions: [{ ...first!, failure: "limit", limit: { since: 0, until, isRead: true, isBack } }] }));
+      act(() => push({ ...STATE, sessions: [{ ...first!, failure: "limit", limit: { since: 0, until, spent: [], isBack, isTold: false } }] }));
       return textOf(".sessions .who em");
     };
     const until = Date.now() + 3_600_000;

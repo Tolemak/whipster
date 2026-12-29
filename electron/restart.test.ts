@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { expect, it, vi, type Mock } from "vitest";
@@ -259,6 +259,119 @@ it("tells once after a restart that a limit is back", async ({ onTestFinished })
   await third.post("");
   expect(settleLimits(third, {})).toEqual([]);
   expect(third.supervisor.snapshot().sessions[0]?.limit?.isBack).toBe(true);
+});
+
+async function limitedHome(resetsAt: number) {
+  const home = makeHome("restart");
+  let now = Date.now();
+  const app = restart(home, undefined, () => now);
+  const blocker = `${app.bindings}.whipster.tmp`;
+  await app.post("old", false, { hook_event_name: "StopFailure", error: "rate_limit" });
+  const reading = (at: number, reset = resetsAt): Readings => ({
+    claude: { remaining: 0, at, windows: [{ label: "session", remaining: 0, resetsAt: reset }] },
+  });
+  expect(settleLimits(app, reading(now))).toEqual([]);
+  return {
+    home,
+    app,
+    reading,
+    setNow: (value: number) => {
+      now = value;
+    },
+    breakDisk: () => mkdirSync(blocker),
+    fixDisk: () => rmdirSync(blocker),
+  };
+}
+
+async function reopened(home: string, now: number) {
+  const next = restart(home, undefined, () => now);
+  await next.post("");
+  return next;
+}
+
+it("tells that a limit is back only once the state is stored", async ({ onTestFinished }) => {
+  const reset = Date.now() + 60_000;
+  const { home, app, setNow, breakDisk, fixDisk } = await limitedHome(reset);
+  onTestFinished(() => removeHome(home));
+  setNow(reset);
+  breakDisk();
+  expect(settleLimits(app, {})).toEqual([]);
+  expect(settleLimits(app, {})).toEqual([]);
+  expect(app.supervisor.snapshot().sessions[0]?.limit?.isBack).toBe(true);
+  fixDisk();
+  expect(settleLimits(app, {}).map((session) => session.id)).toEqual([id]);
+  expect(settleLimits(app, {})).toEqual([]);
+  expect(settleLimits(await reopened(home, reset), {})).toEqual([]);
+});
+
+it.each([
+  ["nothing", [], false],
+  ["the hook of another session", ["second"], true],
+])("tells once after a restart that came before the retry, when %s was stored in between", async (_name, hooks, isStored) => {
+  const reset = Date.now() + 60_000;
+  const { home, app, setNow, breakDisk, fixDisk } = await limitedHome(reset);
+  try {
+    setNow(reset);
+    breakDisk();
+    expect(settleLimits(app, {})).toEqual([]);
+    fixDisk();
+    await Promise.all(hooks.map((session) => app.post(session)));
+    expect(readFileSync(app.bindings, "utf8").includes('"isBack": true')).toBe(isStored);
+    const next = await reopened(home, reset);
+    expect(settleLimits(next, {}).map((session) => session.id)).toEqual([id]);
+    expect(settleLimits(next, {})).toEqual([]);
+  } finally {
+    await removeHome(home);
+  }
+});
+
+it("stores a moved reset time after a failed write", async ({ onTestFinished }) => {
+  const reset = Date.now() + 60_000;
+  const { home, app, reading, setNow, breakDisk, fixDisk } = await limitedHome(reset);
+  onTestFinished(() => removeHome(home));
+  setNow(reset + 1);
+  breakDisk();
+  const moved = reading(reset + 1, reset + 60_000);
+  expect(settleLimits(app, moved)).toEqual([]);
+  fixDisk();
+  expect(settleLimits(app, moved)).toEqual([]);
+  const next = await reopened(home, reset + 2);
+  expect(settleLimits(next, {})).toEqual([]);
+  expect(next.supervisor.snapshot().sessions[0]?.limit?.until).toBe(reset + 60_000);
+});
+
+it("forgets an untold notice when the user resumes, also if that write fails", async ({ onTestFinished }) => {
+  const reset = Date.now() + 60_000;
+  const { home, app, setNow, breakDisk, fixDisk } = await limitedHome(reset);
+  onTestFinished(() => removeHome(home));
+  setNow(reset);
+  breakDisk();
+  expect(settleLimits(app, {})).toEqual([]);
+  await app.post("old");
+  fixDisk();
+  expect(settleLimits(app, {})).toEqual([]);
+  expect(settleLimits(await reopened(home, reset), {})).toEqual([]);
+});
+
+it.each([
+  ["the last release", undefined, "idle", 0],
+  ["the previous version before the reset", { isBack: false }, "waiting", 1],
+  ["the previous version after its notice", { isBack: true }, "waiting", 0],
+])("reads sessions saved by %s", async (_name, limit, state, told) => {
+  const home = await savedHome();
+  try {
+    const file = join(home, "sessions.json");
+    const { version, sessions } = JSON.parse(readFileSync(file, "utf8")) as { version: number; sessions: object[] };
+    const until = Date.now() + 1000;
+    const wait = limit && { since: 1, until, isRead: true, ...limit };
+    writeFileSync(file, JSON.stringify({ version, sessions: sessions.map((session) => Object.assign(session, { limit: wait })) }));
+    const next = await reopened(home, until);
+    expect(next.supervisor.snapshot().sessions).toMatchObject([{ id, state }]);
+    expect(settleLimits(next, {})).toHaveLength(told);
+    expect(settleLimits(next, {})).toEqual([]);
+  } finally {
+    await removeHome(home);
+  }
 });
 
 it("restores the parent window on Windows", async () => {

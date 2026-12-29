@@ -317,6 +317,15 @@ export class Supervisor {
     return changed;
   }
 
+  /** Marks the sessions whose notice about a renewed limit is stored. */
+  markTold(ids: ReadonlySet<string>): void {
+    for (const session of this.sessions.values()) {
+      if (session.limit !== undefined && ids.has(session.id)) {
+        this.sessions.set(session.id, { ...session, limit: { ...session.limit, isTold: true } });
+      }
+    }
+  }
+
   refresh(activityAt: (path: string) => number): void {
     const now = this.options.now();
     const elapsed = now - (this.checkedAt ?? now);
