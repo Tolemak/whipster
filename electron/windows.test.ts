@@ -132,20 +132,22 @@ describe("SessionWindows", () => {
     await expect(windows.hosts("claude-desktop:unknown", ROUTER_PROGRAM)).resolves.toBe(false);
   });
 
-  it.runIf(process.platform === "linux")("checks the Linux process start time before reconnecting", async () => {
-    const id = "codex:s";
-    const pid = process.pid;
-    const runner = vi.fn<Run>().mockResolvedValue(`${pid} 1 codex\n`);
-    const original = new SessionWindows("linux", runner);
-    await original.remember(id, pid);
-    const birth = original.identity(id)?.birth ?? "";
-    expect(birth).toMatch(/:\d+$/u);
-    const restarted = new SessionWindows("linux", runner);
-    await restarted.restore([{ id, pid, birth: birth + "0" }]);
-    expect(restarted.isTracked(id)).toBe(false);
-    await restarted.restore([{ id, pid, birth }]);
-    expect(restarted.isTracked(id)).toBe(true);
-  });
+  it.each([["S", 700, true], ["S", 701, false], ["Z", 700, false]] as const)(
+    "checks a Linux process in state %s started at %i before reconnecting",
+    async (state, started, isTracked) => {
+      const id = "codex:s";
+      const pid = 5;
+      const linux = (current: string, ticks: number) =>
+        new SessionWindows("linux", vi.fn<Run>().mockResolvedValue("5 1 codex\n"), () => true, (path) =>
+          path === "/proc/5/stat" ? `5 (co) dex) ${current} ${"0 ".repeat(18)}${ticks} 0` : "boot\n");
+      const original = linux("S", 700);
+      await original.remember(id, pid);
+      expect(original.identity(id)).toEqual({ pid, birth: "boot:700" });
+      const restarted = linux(state, started);
+      await restarted.restore([{ id, pid, birth: "boot:700" }]);
+      expect(restarted.isTracked(id)).toBe(isTracked);
+    },
+  );
 
   it("checks real processes", async ({ onTestFinished }) => {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);

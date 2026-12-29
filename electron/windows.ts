@@ -88,11 +88,18 @@ export class SessionWindows {
   private readonly platform: NodeJS.Platform;
   private readonly runner: Run;
   private readonly alive: (pid: number) => boolean;
+  private readonly readText: (path: string) => string;
 
-  constructor(platform: NodeJS.Platform, runner: Run = run, alive: (pid: number) => boolean = isRunning) {
+  constructor(
+    platform: NodeJS.Platform,
+    runner: Run = run,
+    alive: (pid: number) => boolean = isRunning,
+    readText: (path: string) => string = (path) => readFileSync(path, "utf8"),
+  ) {
     this.platform = platform;
     this.runner = runner;
     this.alive = alive;
+    this.readText = readText;
   }
 
   private readonly unconfirmed = new Set<string>();
@@ -130,9 +137,9 @@ export class SessionWindows {
       return processes.get(pid)?.birth ?? "";
     }
     try {
-      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const stat = this.readText(`/proc/${pid}/stat`);
       const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-      return fields[0] === "Z" ? "" : readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() + ":" + fields[19];
+      return fields[0] === "Z" ? "" : this.readText("/proc/sys/kernel/random/boot_id").trim() + ":" + fields[19];
     } catch {
       return "";
     }
