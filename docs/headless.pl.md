@@ -40,6 +40,7 @@ Description=Whipster
 ExecStart=/opt/Whipster.AppImage --headless --ozone-platform=headless --connect claude,codex
 Restart=on-failure
 RestartSec=10
+KillMode=mixed
 
 [Install]
 WantedBy=default.target
@@ -53,6 +54,8 @@ journalctl --user -u whipster
 ```
 
 Dzięki `enable-linger` usługa działa także wtedy, gdy nikt nie jest zalogowany. Ostatnia komenda pokazuje log.
+
+Dzięki `KillMode=mixed` sygnał zatrzymania dostaje tylko Whipster i sam zatrzymuje swoich agentów, więc [zadania w tle toczą się dalej po restarcie](router.pl.md#gdy-whipster-uruchamia-się-ponownie). Bez tej linii systemd zatrzymuje agentów w tej samej chwili, a Whipster może uznać to za ich błąd. Dodaj ją do usługi utworzonej wcześniej.
 
 ## Sandbox w Ubuntu
 

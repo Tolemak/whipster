@@ -20,6 +20,8 @@
 - The README and the guide lead to a first session step by step and say what was tried with real tools.
 - A decision about a change now rates the task by itself: accepted, rework or rejected. A task that was sent back stays rework after a later accept, and `rate_task` can no longer turn rework or rejected into accepted. It still adds the cause and a note. The report asks for a rating only where one is missing.
 - When a background task with a check stops at a usage limit, the next agent continues in the same worktree and is told to review the unfinished work first. Until now it started over and used the limit twice. If the worktree is gone or cannot be used, the task starts again from the last commit. After a timeout the changes can be sent back or rejected, but not accepted. Agents with their own command work as before.
+- Background tasks survive an update or a planned restart. On quitting, Whipster stops its agents and waits for them, at most 15 seconds. After the next start each interrupted task returns to the queue once, under the same id, and one with a check continues in the same worktree. Queued tasks keep their place. After a crash, and for parts passed on by another task, nothing changes. The [router guide](docs/router.md#when-whipster-restarts) lists the exceptions. A systemd service needs the new line `KillMode=mixed` from the [guide](docs/headless.md#run-as-a-service).
+- A stopped background run ends only when all processes in its group have ended, or after 2 seconds. Until now a helper that ignored the signal could go on for a moment.
 - `list_agents` names the folder a session may send work from and the length limits of a task and a check. When one is too long, the refusal gives its real length.
 
 ## 0.2.0 - 2026-12-24

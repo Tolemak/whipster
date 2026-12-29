@@ -751,6 +751,33 @@ describe("background jobs", () => {
     expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("old");
   });
 
+  it("does not take an own command that was stopped for a finished run, unless its check passed", async () => {
+    const tool = join(home, "own.mjs");
+    const command = [process.execPath, tool];
+    const runners = { codex: { read: command, run: [], edit: command, report: [] } };
+    const stopped = async (job: Partial<Job>, summary: object) => {
+      writeFileSync(tool, `
+        import { writeFileSync } from "node:fs";
+        process.on("SIGTERM", () => {
+          console.log(${JSON.stringify(JSON.stringify(summary))});
+          process.exit(0);
+        });
+        writeFileSync("ready", "waiting");
+        setTimeout(() => {}, 20000);
+      `);
+      const finished = Promise.withResolvers<JobResult>();
+      const stop = start({ ...JOB, cwd: shop, ...job }, { folder: join(home, "runs"), runners, timeoutMs: 20_000 }, finished.resolve);
+      await vi.waitFor(() => expect(readFileSync(join(shop, "ready"), "utf8")).toBe("waiting"), 15_000);
+      removeNow(join(shop, "ready"));
+      stop();
+      return (await finished.promise).failure;
+    };
+    expect(await stopped({}, {})).toBe("agent");
+    expect(await stopped({ check: "npm test" }, {})).toBe("agent");
+    const passed = await stopped({ check: "npm test" }, { worktree: "C:/copy", tests: "pass" });
+    expect(passed).toBe(process.platform === "win32" ? "agent" : null);
+  });
+
   it("does not start the agent when it is stopped while the worktree is made", GIT_TIMEOUT, async () => {
     const mark = join(home, "started");
     fakeCodex(`import { writeFileSync } from "node:fs";writeFileSync(${JSON.stringify(mark)}, "");`);

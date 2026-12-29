@@ -38,6 +38,7 @@ import { keeper, readJson, writeJson } from "./store.ts";
 import { foreignRows, parseLedger, parsePrices, recordUsage, reportOf, type Prices, type UsageReport } from "../src/core/usage.ts";
 import { readCcSwitch, readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs, type LoggedClient } from "./usage.ts";
 import { loginPath } from "./shell-path.ts";
+import { quitAfter } from "./shutdown.ts";
 import { SessionWindows } from "./windows.ts";
 import { repoOfWorktree } from "./worktree.ts";
 
@@ -45,6 +46,7 @@ const APPROVAL_WAIT_MS = 60_000;
 const ROUTER_WAIT_MS = 45_000;
 const LONG_WAIT_MS = 4 * 60_000;
 const JOB_LIMIT_MS = 90 * 60_000;
+const SHUTDOWN_LIMIT_MS = 15_000;
 const USAGE_EVERY_MS = 10 * 60_000;
 const LIMITS_EVERY_MS = 5 * 60_000;
 const USAGE_FOR_MS = 31 * 24 * 60 * 60_000;
@@ -57,7 +59,9 @@ if (headless) {
     console.error(`Whipster stopped: ${String(error)}`);
     app.exit(1);
   });
+  process.on("SIGTERM", () => app.quit());
 }
+const isOnlyOne = app.requestSingleInstanceLock();
 const root = app.getAppPath();
 const preload = join(root, "dist-electron", "preload.cjs");
 const places: Places = {
@@ -102,7 +106,7 @@ const supervisor = new Supervisor({
   onForget: (id) => dropSession(id, { windows, router }),
   headless,
 });
-const saveTasks = keeper(tasksFile, () => router.saved());
+const saveTasks = isOnlyOne ? keeper(tasksFile, () => router.saved()) : () => {};
 const judges = new Map<string, { client: Client; startedAt: number }>();
 const router: Router = new Router({
   routing: () => config.routing,
@@ -133,7 +137,7 @@ const router: Router = new Router({
       (result) => {
         judges.delete(job.id);
         finish(result);
-        if (job.judges || result.failure !== "limit") {
+        if (!quitting && (job.judges || result.failure !== "limit")) {
           void refreshLimits();
         }
       },
@@ -508,13 +512,19 @@ app.on("second-instance", (_event, argv) => {
     openPanel();
   }
 });
-app.on("before-quit", () => {
-  quitting = true;
-  router.stopAll();
-});
+app.on(
+  "before-quit",
+  quitAfter(
+    () => {
+      quitting = true;
+      return isOnlyOne ? router.shutdown(SHUTDOWN_LIMIT_MS) : Promise.resolve();
+    },
+    () => app.quit(),
+  ),
+);
 app.on("window-all-closed", () => {});
 
-if (app.requestSingleInstanceLock()) {
+if (isOnlyOne) {
   start().catch((error: unknown) => {
     if (headless) {
       console.error(`Whipster could not start: ${String(error)}`);

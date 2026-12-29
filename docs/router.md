@@ -39,7 +39,7 @@ In the **Router** tab you make pools of work, such as tests, reviews or your own
   - Several sessions of one process all reconnect, and a message in one or its end does not remove the others. When a session that was not reconnected reports from that process, or Whipster cannot tell its process, the reconnected sessions of the same tool that have sent nothing since the restart are dropped: from that process, or all of them when the process is unknown.
   - When another process continues a reconnected session, the session takes the folder which that process reports, not the one it was opened in before.
   - When the session ends or moves to another process while Whipster is matching a tool call to it, the call is refused.
-- Tasks and reports are kept in `~/.whipster/tasks.json`, so they outlive a restart. When the session of the lead ends, its tasks go on for 10 minutes and those still open are then closed. A new lead session of the same tool in the same folder takes a task over when it calls `wait_for_result` or `decide_change` with its id. A task that was running when Whipster closed is marked as not finished. Changes waiting for a decision stay until you decide, unread reports for 7 days, other tasks while they are among the last 30. Results count the last 31 days.
+- Tasks and reports are kept in `~/.whipster/tasks.json`, so they outlive a restart. When the session of the lead ends, its tasks go on for 10 minutes and those still open are then closed. A new lead session of the same tool in the same folder takes a task over when it calls `wait_for_result` or `decide_change` with its id. What happens to open tasks is described in [When Whipster restarts](#when-whipster-restarts). Changes waiting for a decision stay until you decide, unread reports for 7 days, other tasks while they are among the last 30. Results count the last 31 days.
 - The **Dashboard** tab starts with **Waiting for you**: approvals and the changes that you decide about. The tab and the bottom bar show their number. A change also lands there when nobody else can decide, because the router is off or its pool is gone. **At work** lists sessions with their running tasks below, then queued tasks. **Undecided changes of agents** is a closed list of finished changes that the lead or another agent has not decided about yet. You can accept, send back or reject them there, or reject all at once. **Finished sessions**, **Inactive sessions** and **Ended and inactive tasks** are closed sections with their number; the last one also holds tasks handed to a session that is now inactive. Each list shows 10 entries, those with the newest activity first, and **Show more** adds 10; changes to decide are always all shown.
 - A task is listed under its `title` from `send_task`: one line of at most 80 characters. Without one Whipster shows the first sentence of the task. **Full task text** opens the rest. A session and a task show the name of their Git repository, also in a worktree, or the folder name when there is none. The full path is in the tooltip.
 - A session becomes inactive after 2 hours without a hook event, a call to the router or, while it works, a new line in its transcript. It stays active when it waits for your answer in the panel, has a running task, or works or waits while Whipster sees its process. Time the computer slept does not count against a session at work or with a running task; the quiet time before and after the sleep adds up. The next event makes it active again. After 12 hours without a sign of life, and with no process that Whipster can see, the session is forgotten and its tasks are closed as when a session ends. A session with a running task gets 24 hours, so that long, quiet work is not cut off, yet a task held by a session that died still ends. A background task also has its own limit of 90 minutes. A session with a request waiting for your answer is not forgotten.
@@ -109,6 +109,24 @@ Whipster also removes some causes itself:
 
 With [your own command](runners.md) your program runs the check and reports the outcome, so the evidence above is not used.
 
+## When Whipster restarts
+
+Background tasks survive an update or a planned restart. When you choose **Quit** in the tray, or the service without a window gets `SIGTERM`, Whipster stops its agents, waits up to 15 seconds until they end and saves which ones did. After the next start, once the limits are read:
+
+- An interrupted task returns to the queue under the same id, with the same role, difficulty, check and shared folders, ahead of tasks sent later. The agent that began it goes first, and in a pool that asks only agents named in the approval can take it.
+- A task with a check continues in the same worktree, and one with `output` in the same folder. The agent is told that the work is unfinished and must be reviewed first. A task that only reads starts again, and so does one of an agent with its own command; the report then names the worktree it left.
+- Queued tasks keep their place. The interrupted run is in the results once, as **Whipster closed**, and uses up no round of corrections.
+- The lead calls `wait_for_result` with the same id. A lead that is waiting while Whipster closes is told to do so.
+
+A task ends as not finished instead when:
+
+- Whipster crashed, was killed or the agent did not end in time. The old agent may still be working, so nothing starts in its worktree. Queued tasks end too after a crash or a kill, except those that wait for a limit reset. Shutting down Windows, or an installer that closes Whipster by force, counts as a kill, so quit Whipster first.
+- it had already returned once and was interrupted again.
+- it is a part passed on by another task, or was handed to an open session.
+- its worktree or project folder is gone, or its role has changed. The report says which.
+
+After the first three, you can still send a change with a check back or reject it, as long as its worktree exists.
+
 ## Passing work on
 
 A background agent can be allowed to pass parts of its task to other background agents. It is off by default. Two things are needed: the pool allows it (`"delegate": true`), and the lead asks for it with `delegate: true` in `send_task`. The approval, when there is one, says so.
@@ -151,7 +169,7 @@ If the file has a mistake, the previous settings stay in use and the app shows w
 
 ## Roles and task ratings
 
-Set `settings.rolesDir` in `~/.whipster/config.json` to a folder such as `C:/example/roles`. Put instructions in `example-role.md`. Names use 1–40 lowercase ASCII letters, digits or hyphens. `list_agents` lists the names. With `"role": "example-role"` in `send_task`, Whipster reads the file on the host and puts its contents before the task. The agent receives the text even in a sandbox. A role may have at most 20000 characters, apart from the limit of the task; a longer one is refused with its size. The approval shows the start of the role, and **Full role text** opens all of it. If Whipster restarts while a task waits for a limit reset and its role has changed or is gone, the task is stopped instead of started with other instructions.
+Set `settings.rolesDir` in `~/.whipster/config.json` to a folder such as `C:/example/roles`. Put instructions in `example-role.md`. Names use 1–40 lowercase ASCII letters, digits or hyphens. `list_agents` lists the names. With `"role": "example-role"` in `send_task`, Whipster reads the file on the host and puts its contents before the task. The agent receives the text even in a sandbox. A role may have at most 20000 characters, apart from the limit of the task; a longer one is refused with its size. The approval shows the start of the role, and **Full role text** opens all of it. If Whipster restarts while a task is open and its role has changed or is gone, the task is stopped instead of started with other instructions.
 
 A decision about a change rates the task by itself, whoever makes it: accept gives `accepted`, redo `rework` and reject `rejected`. A decision that fails records nothing. A task that was sent back once stays `rework` after a later accept, and `rejected` always wins. This also holds for a `rework` or `rejected` the lead gave before the decision: a decision keeps the outcome or makes it stronger, never weaker. An `abandoned` given before the decision gives way to its outcome. The cause and note stay only if the outcome stays the same. A new outcome from a decision has no `cause` until the lead gives one.
 

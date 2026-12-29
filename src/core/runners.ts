@@ -13,7 +13,7 @@ export interface Job {
   readonly effort?: string;
   readonly place: string;
   readonly notes: string;
-  /** The worktree in `place` holds the work of a stopped run. */
+  /** The worktree in `place`, or the `output` folder, holds the work of a stopped run. */
   readonly unfinished?: boolean;
   readonly judges: boolean;
   readonly output?: string;
@@ -31,6 +31,8 @@ export interface JobResult {
   readonly place: string;
   readonly seal?: string;
   readonly checkFailure?: CheckFailure | undefined;
+  /** Set when the agent was stopped but some of its processes did not end in time. */
+  readonly isAlive?: boolean;
 }
 
 export interface Runner {
@@ -209,7 +211,10 @@ export function briefOf(job: Job, isHere = false, isOwn = false): string {
   const away = job.place === "" ? "is no longer available" : `is in ${job.place}; read it there and start from it`;
   const where = isHere ? "is already in this folder" : away;
   const notes = job.notes === "" ? "" : `\n\nAn earlier attempt ${where}. It was sent back with these notes:\n${job.notes}`;
-  const unfinished = isHere && job.unfinished === true ? `\n\n${UNFINISHED}` : "";
+  const remains = modeOf(job) === "run"
+    ? `The results in ${job.output} are unfinished. An earlier run of this task was stopped by a restart, so some steps may already be done. Review what is there first, then continue from it.`
+    : UNFINISHED;
+  const unfinished = job.unfinished === true && (isHere || modeOf(job) === "run") ? `\n\n${remains}` : "";
   const leading = job.token === undefined ? ALONE : LEADING;
   return `${job.text}${notes}${unfinished}\n\n${leading}\n\nWork only in the current folder. Never commit or change branches. ${rule}
 Run each shell command alone. Do not use cd or Set-Location or chain commands with ; or &&. Headless runs cannot ask for approval.

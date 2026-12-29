@@ -75,6 +75,18 @@ export function describeCheck(failure: CheckFailure): string {
   return `${where}\n${title}\n${output || "(no output)"}`;
 }
 
+/** When the agent of a task ended because Whipster was closing, and the tokens of that run. */
+export interface Stopped {
+  readonly at: number;
+  readonly tokens: number | null;
+}
+
+function parseStopped(value: unknown): Stopped | undefined {
+  const { at, tokens } = asObject(value);
+  const time = amount(at);
+  return time === null ? undefined : { at: time, tokens: amount(tokens) };
+}
+
 export interface RouterTask {
   readonly judge?: { readonly client: Client; readonly startedAt: number };
   readonly project?: string;
@@ -109,6 +121,10 @@ export interface RouterTask {
   readonly place: string;
   /** Set while `place` holds the work of a stopped run, which the next run continues there. */
   readonly unfinished?: boolean | undefined;
+  /** Set only in the state of a closed Whipster: no agent works on the open task any more, so the next start may go on with it. */
+  readonly stopped?: Stopped | undefined;
+  /** Set once the task returned to the queue after its run was interrupted. This happens only once. */
+  readonly resumed?: boolean;
   readonly decision: Verdict | "wait" | null;
   readonly override?: string;
   readonly checkFailure?: CheckFailure | undefined;
@@ -186,6 +202,7 @@ function parseTask(value: unknown): RouterTask | null {
   const [fromSource, toSource, state] = [oneOf(SOURCES, raw.fromSource), oneOf(SOURCES, raw.toSource), oneOf(TASK_STATES, raw.state)];
   const id = asString(raw.id);
   const checkFailure = parseCheckFailure(raw.checkFailure);
+  const stopped = parseStopped(raw.stopped);
   if (id === "" || fromSource === null || toSource === null || state === null) {
     return null;
   }
@@ -219,6 +236,8 @@ function parseTask(value: unknown): RouterTask | null {
     failed: SOURCES.filter((source) => asArray(raw.failed).includes(source)),
     place: asString(raw.place),
     ...(raw.unfinished === true ? { unfinished: true } : {}),
+    ...(stopped === undefined ? {} : { stopped }),
+    ...(raw.resumed === true ? { resumed: true } : {}),
     decision: oneOf([...VERDICTS, "wait"], raw.decision),
     ...(asString(raw.override) === "" ? {} : { override: asString(raw.override) }),
     ...(checkFailure === undefined ? {} : { checkFailure }),

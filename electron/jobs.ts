@@ -36,12 +36,14 @@ const FILES_AT_ONCE = 16;
 const GIT_LIMIT_MS = 60_000;
 const KILL_GRACE_MS = 1000;
 const CLOSE_GRACE_MS = 2000;
+const GONE_STEP_MS = 50;
 const TASKKILL_LIMIT_MS = 5000;
 const PRIVATE = 0o700;
 const REMOVAL = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 } as const;
 const checks = { running: 0, waiting: new Set<() => void>() };
 const files = { running: 0, waiting: [] as (() => void)[] };
 const applying = new Map<string, Promise<string>>();
+const survived = new WeakSet<AbortSignal>();
 const noHooks = { folder: "" };
 const IS_WINDOWS = process.platform === "win32";
 const LIMIT_WORDS = /rate[ _-]?limit|usage limit|hit your limit|quota exceeded|too many requests/iu;
@@ -122,6 +124,17 @@ export function killTree(child: ChildProcess): void {
   }, KILL_GRACE_MS).unref();
 }
 
+function isAlive({ pid, exitCode, signalCode }: ChildProcess): boolean {
+  if (pid === undefined || IS_WINDOWS) {
+    return pid !== undefined && exitCode === null && signalCode === null;
+  }
+  try {
+    return process.kill(-pid, 0);
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 function makePrivate(folder: string, platform = process.platform): void {
   mkdirSync(folder, { recursive: true, mode: PRIVATE });
   if (platform !== "win32") {
@@ -184,9 +197,13 @@ function execute(
     let stdout = "";
     let stderr = "";
     let closing: NodeJS.Timeout | undefined;
+    let isOver = false;
     const stop = () => {
       killTree(child);
       closing = schedule(() => {
+        if (isAlive(child)) {
+          survived.add(signal);
+        }
         child.stdin.destroy();
         child.stdout.destroy();
         child.stderr.destroy();
@@ -194,9 +211,20 @@ function execute(
       }, CLOSE_GRACE_MS);
     };
     const end = (code: number | null, ending: string | null, problem = "") => {
+      isOver = true;
       clearTimeout(closing);
       signal.removeEventListener("abort", stop);
       resolve({ ok: code === 0, code, signal: ending, problem, stdout, stderr: problem || stderr.slice(-TAIL), errors: stderr });
+    };
+    const endWithGroup = (code: number | null, ending: string | null) => {
+      if (isOver) {
+        return;
+      }
+      if (signal.aborted && isAlive(child)) {
+        schedule(() => endWithGroup(code, ending), GONE_STEP_MS);
+      } else {
+        end(code, ending);
+      }
     };
     signal.addEventListener("abort", stop, { once: true });
     child.stdout.setEncoding("utf8").on("data", (part: string) => {
@@ -207,7 +235,7 @@ function execute(
       stderr = (stderr + part).slice(-OUTPUT_LIMIT);
     });
     child.on("error", (error) => end(null, null, error.message));
-    child.on("close", (code, ending) => end(code, ending));
+    child.on("close", endWithGroup);
     child.stdin.on("error", () => {});
     child.stdin.end(input);
   });
@@ -995,7 +1023,8 @@ async function read(run: Run, text: string): Promise<FiledResult> {
   if (own !== undefined) {
     writeFileSync(brief, text, { mode: 0o600 });
     const result = ownResult(await execute(ownCommand(own, job, brief, name), job.cwd, "", signal, undefined, agentEnvironment(job)), own.report, job.check);
-    return signal.aborted ? { ...result, report: `${result.report}\n\nThe stopped run was called ${name}.` } : result;
+    const isCutOff = result.failure === null && (job.check === "" || result.place === "");
+    return signal.aborted ? { ...result, failure: isCutOff ? "agent" : result.failure, report: `${result.report}\n\nThe stopped run was called ${name}.` } : result;
   }
   return builtIn(run, job.cwd, text);
 }
@@ -1089,7 +1118,7 @@ export function startJob(
     const hide = (value: string) => (job.token === undefined ? value : value.replaceAll(job.token, "***"));
     const report = hide(full);
     const failed = result.checkFailure;
-    const safe = { ...result, report, ...(failed === undefined ? {} : { checkFailure: { ...failed, step: hide(failed.step), output: hide(failed.output) } }) };
+    const safe = { ...result, report, ...(survived.has(run.signal) ? { isAlive: true } : {}), ...(failed === undefined ? {} : { checkFailure: { ...failed, step: hide(failed.step), output: hide(failed.output) } }) };
     finish(late.aborted ? { ...safe, failure: "timeout", stopReason: "timeout" } : safe);
   };
   perform(run).then(

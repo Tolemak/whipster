@@ -24,7 +24,7 @@ import {
 } from "./flow.ts";
 import { oneOf, parseHistory, recent, trustIn, VERDICTS, type Answer, type DecisionRecord, type Failure, type History, type Verdict } from "./history.ts";
 import { asArray, asObject, asString, type JsonObject } from "./json.ts";
-import { canOverride, decidedOutcome, describeCheck, isOpen, parseRating, parseTasks, ratedByDecision, shorten, TITLE_LIMIT, trimmed, type RouterTask } from "./ledger.ts";
+import { canOverride, decidedOutcome, describeCheck, isOpen, parseRating, parseTasks, ratedByDecision, shorten, TITLE_LIMIT, trimmed, type RouterTask, type Stopped } from "./ledger.ts";
 import { clientOf, currentLimits, limitsAfter, remainingOf, type Limits } from "./limits.ts";
 import { isInside } from "./policy.ts";
 import { canDelegate, modeOf, verdictIn, type Job, type JobResult, type Runners } from "./runners.ts";
@@ -82,6 +82,7 @@ const MINUTE_MS = 60_000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
 const ADOPTION_MS = 10 * MINUTE_MS;
 const REFRESH_LIMIT_MS = 40_000;
+const QUIET_STEP_MS = 50;
 const REASON_LIMIT = 300;
 const PATH_LIMIT = 200;
 const SHARE_LIMIT = 8;
@@ -109,6 +110,7 @@ const WITHDRAWN =
   "The request was withdrawn before the user answered, because its sender stopped waiting, so the task was not sent. The user has not refused it and the time to answer had not run out.";
 const SENDER_CLOSED = "The session that sent this task was closed.";
 const GONE = "The folder you work in is gone, so a part cannot read it.";
+const RESTARTED = "Whipster was restarted during this task, so it went on in a new run.";
 const ROLE_CHANGED = "The role of this task was changed or removed while it waited, or Whipster cannot confirm that it is the approved one, so the task was not started. Send it again if it is still needed.";
 
 type Requirements = Pick<RouterTask, "share" | "delegate" | "check" | "output">;
@@ -132,6 +134,7 @@ class BadCall extends RouterError {}
 const isRun = ({ id }: Pick<Session, "id">) => id.startsWith(RUN_SESSION);
 const isNested = ({ from }: RouterTask) => from.startsWith(RUN_SESSION);
 const isWaiting = ({ state, waitSince }: RouterTask) => state === "queued" && waitSince !== undefined;
+const isInQueue = (task: RouterTask) => task.background && task.state === "queued" && !isNested(task);
 const isLead = (session: Session, flow: Flow) => flow.main === session.source && !isRun(session);
 const openedIn = ({ root, cwd }: Session) => root ?? cwd;
 const foldersOf = (session: Caller) => (session.home === undefined ? [openedIn(session)] : [openedIn(session), session.home]);
@@ -254,8 +257,10 @@ export class Router {
   private tasks: readonly RouterTask[];
   private history: History;
   private sequence: number;
-  private readonly waiters = new Set<() => void>();
+  private readonly waiters = new Map<() => void, () => void>();
   private readonly running = new Map<string, () => void>();
+  private readonly limited = new Map<string, JobResult>();
+  private readonly kept = new Set<string>();
   private readonly prefixes = new Map<string, string>();
   private readonly settling = new Set<string>();
   private readonly judges = new Map<string, Client>();
@@ -277,12 +282,9 @@ export class Router {
     const found = parseTasks(tasks);
     this.sequence = Math.max(Number.isSafeInteger(last) ? Number(last) : 0, ...found.map(({ id }) => Number(id) || 0));
     this.history = parseHistory(history, options.now());
-    this.tasks = found.map((task) => {
-      const waiting = task.background && task.state === "queued" && !isNested(task) &&
-        task.waitSince !== undefined && (task.waitUntil ?? task.waitSince) <= task.waitSince + DAY_MS;
-      return this.pending(isOpen(task) && !waiting ? this.interrupted(task) : task);
-    });
-    this.asleep = this.tasks.some(isWaiting);
+    this.tasks = found.map(({ stopped, ...task }) => this.pending(isOpen(task) ? this.reopened(task, stopped) : task));
+    this.tasks.filter(isInQueue).forEach(({ id }) => this.kept.add(id));
+    this.asleep = this.kept.size > 0;
     if (found.some(isOpen)) {
       queueMicrotask(options.onChange);
     }
@@ -303,7 +305,9 @@ export class Router {
   }
 
   saved(): object {
-    return { last: this.sequence, tasks: this.tasks, history: this.history };
+    const stopped = { at: this.options.now(), tokens: null };
+    const tasks = this.stopping ? this.tasks.map((task) => (isInQueue(task) ? { ...task, stopped } : task)) : this.tasks;
+    return { last: this.sequence, tasks, history: this.history };
   }
 
   async call(session: Caller, tool: string, args: JsonObject, signal?: AbortSignal): Promise<{ text: string; error: boolean }> {
@@ -436,8 +440,27 @@ export class Router {
     this.leaving.forEach((timer) => clearTimeout(timer));
     this.leaving.clear();
     this.running.forEach((stop) => stop());
-    this.running.clear();
     Array.from(new Set([...this.tokens.keys(), ...this.approvals.keys()])).forEach((id) => this.revoke(id));
+    this.limited.forEach((result, id) => this.endedLate(id, result));
+    this.limited.clear();
+  }
+
+  /** Stops all agents and waits, at most `limitMs`, until they end. A task whose agent ended in time goes on after the next start. */
+  async shutdown(limitMs: number): Promise<void> {
+    this.stopAll();
+    this.options.onChange();
+    await this.quiet(limitMs);
+    Array.from(this.waiters.values()).forEach((giveUp) => giveUp());
+  }
+
+  private async quiet(leftMs: number): Promise<void> {
+    if (leftMs <= 0 || (this.running.size === 0 && this.settling.size === 0)) {
+      return;
+    }
+    await new Promise((resolve) => {
+      setTimeout(resolve, QUIET_STEP_MS);
+    });
+    await this.quiet(leftMs - QUIET_STEP_MS);
   }
 
   private scheduleWake(now: number): void {
@@ -478,13 +501,13 @@ export class Router {
   }
 
   dispatch(): void {
-    if (this.stopping || this.held) {
+    if (this.stopping || this.held || this.asleep) {
       return;
     }
     const now = this.options.now();
     for (const { id } of this.tasks.filter((task) => task.background && task.state === "queued")) {
       const task = this.find(id);
-      if (task?.state === "queued" && !(this.asleep && isWaiting(task))) {
+      if (task?.state === "queued") {
         this.dispatchTask(task, this.moment());
       }
     }
@@ -494,6 +517,11 @@ export class Router {
   private dispatchTask(task: RouterTask, moment: Moment): void {
     const { now, limits } = moment;
     const { waitSince, waitUntil } = task;
+    const gone = this.goneFrom(task);
+    if (gone !== undefined) {
+      this.close(task, "setup", `Whipster was restarted before this task ended, and ${gone} is gone, so the task cannot go on. Send it again if it is still needed.`);
+      return;
+    }
     if (waitSince !== undefined && now > waitSince + DAY_MS) {
       this.close(task, "nobody", OVERDUE);
       return;
@@ -504,18 +532,35 @@ export class Router {
       if (reset === undefined) {
         this.close(task, "nobody", NOBODY);
       } else if (reset !== waitUntil) {
-        const roleHash = task.role === "" || waitSince !== undefined ? task.roleHash : this.options.hash?.(this.roleText(task));
-        this.replace({ ...task, roleHash, waitSince: waitSince ?? now, waitUntil: reset });
+        this.replace({ ...task, waitSince: waitSince ?? now, waitUntil: reset });
       }
       return;
     }
     const early = waitSince !== undefined && waitUntil !== undefined && waitUntil > now;
     const able = early ? heirs.filter((source) => this.isReadSince(source, waitSince, limits)) : heirs;
-    const same = task.notes === "" ? [] : able.filter((source) => source === task.toSource);
+    const same = task.notes === "" && task.resumed !== true ? [] : able.filter((source) => source === task.toSource);
     const free = [...same, ...this.spared(able, limits)].find((source) => !this.isBusy(clientOf(source), task.cwd, task.output));
     if (free !== undefined && !this.isFull()) {
       this.start(task, free);
     }
+  }
+
+  private goneFrom({ id, cwd, place, resumed }: RouterTask): string | undefined {
+    const needed = this.kept.has(id) ? [cwd, ...(resumed === true && place !== "" ? [place] : [])] : [];
+    return needed.find((path) => this.options.realPath(path) === null);
+  }
+
+  private whyQueued(takers: readonly Source[]): string {
+    if (this.stopping) {
+      return "Whipster is closing. It starts by itself after the next start of Whipster";
+    }
+    if (this.asleep) {
+      return "Whipster has just started and reads the limits first. It starts by itself after that";
+    }
+    const reason = this.isFull()
+      ? "the most agents allowed in this mode already work"
+      : `these agents are busy in this folder: ${this.spared(takers, this.options.limits()).join(", ")}`;
+    return `${reason}. It starts by itself when one of them is free`;
   }
 
   private run(session: Caller, tool: string, args: JsonObject, signal?: AbortSignal): Promise<string> | string {
@@ -855,6 +900,7 @@ export class Router {
       pool: pool.id,
       kind: pool.name,
       role,
+      ...(role === "" ? {} : { roleHash: this.options.hash?.(prefix) }),
       rating: null,
       ...(title === "" ? {} : { title }),
       text: detail,
@@ -908,7 +954,7 @@ export class Router {
       return this.progress(id);
     }
     return sent?.state === "queued"
-      ? `Task ${id} is in the queue, because ${this.isFull() ? "the most agents allowed in this mode already work" : `these agents are busy in this folder: ${this.spared(takers, this.options.limits()).join(", ")}`}. It starts by itself when one of them is free. Call wait_for_result with id ${id} until the report arrives.`
+      ? `Task ${id} is in the queue, because ${this.whyQueued(takers)}. Call wait_for_result with id ${id} until the report arrives.`
       : `Task ${id} was started in the background by ${sent?.toSource}. It may take many minutes. Call wait_for_result with id ${id} until the report arrives. Do not pass the same work on in another way while it runs.`;
   }
 
@@ -1040,6 +1086,7 @@ export class Router {
   }
 
   private start(task: RouterTask, source: Source): void {
+    this.kept.delete(task.id);
     if (task.workdir !== undefined && this.options.realPath(task.workdir) === null) {
       this.close(task, "setup", GONE);
       return;
@@ -1048,7 +1095,8 @@ export class Router {
       this.close(task, "setup", ROLE_CHANGED);
       return;
     }
-    const continues = task.unfinished === true && !this.hasOwnCommand(source) && this.options.realPath(task.place) !== null;
+    const isReachable = task.output !== "" || (!this.hasOwnCommand(source) && this.options.realPath(task.place) !== null);
+    const continues = task.unfinished === true && isReachable;
     const isLeft = task.unfinished === true && !continues;
     const place = isLeft ? "" : task.place;
     const earlier = isLeft ? this.withPlace(task.earlier, task.place) : task.earlier;
@@ -1095,17 +1143,42 @@ export class Router {
   private ended(id: string, result: JobResult): void {
     const { refreshLimits } = this.options;
     const task = this.find(id);
+    if (this.stopping) {
+      this.running.delete(id);
+      this.endedLate(id, result);
+      return;
+    }
     if (result.failure !== "limit" || refreshLimits === undefined || task === undefined || !isOpen(task)) {
       this.finished(id, result);
       return;
     }
     this.running.delete(id);
     this.endRun(id);
+    this.limited.set(id, result);
     const { signal } = this.closing;
     void settledWithin(refreshLimits(), REFRESH_LIMIT_MS, signal).then(() => {
       if (!signal.aborted) {
+        this.limited.delete(id);
         this.finished(id, result);
       }
+    });
+  }
+
+  private endedLate(id: string, result: JobResult): void {
+    const task = this.find(id);
+    if (task === undefined || !isOpen(task) || result.failure === null || result.failure === "timeout") {
+      this.finished(id, result);
+      return;
+    }
+    const { tokens, place: left, isAlive } = result;
+    const isOwn = this.hasOwnCommand(task.toSource);
+    const mayReturn = !isNested(task) && task.resumed !== true && isAlive !== true;
+    this.replace({
+      ...task,
+      place: isOwn || (left === "" && task.notes !== "") ? task.place : left,
+      earlier: isOwn ? this.withPlace(task.earlier, left) : task.earlier,
+      tokens: tokens === null ? task.tokens : (task.tokens ?? 0) + tokens,
+      ...(mayReturn ? { stopped: { at: this.options.now(), tokens } } : {}),
     });
   }
 
@@ -1169,6 +1242,7 @@ export class Router {
     const isAgent = decider !== "lead" && decider !== "user" && decider !== task.fromSource;
     const isAble =
       isAgent &&
+      !this.stopping &&
       isUsable(decider, this.options.routing(), this.options.limits()) &&
       this.options.canLaunch(clientOf(decider)) &&
       (!isNested(task) || (decider !== this.find(task.rootId)?.fromSource && this.freeNow([decider], task.cwd, "", task.parentId ?? "", task.id) !== undefined));
@@ -1304,7 +1378,8 @@ export class Router {
     this.judges.delete(task.id);
     const isCutOff = task.failure === "restart" && task.startedAt !== null && !this.hasOwnCommand(task.toSource);
     const unfinished = task.unfinished === true || task.failure === "timeout" || isCutOff || undefined;
-    const again = ratedByDecision({ ...task, checkFailure: undefined, state: "queued", failure: null, stopReason: null, decision: null, unfinished, rounds: task.rounds + 1, notes, returned: false, waitSince: undefined, waitUntil: undefined, startedAt: null, endedAt: null });
+    const roleHash = task.role === "" ? undefined : this.options.hash?.(this.roleText(task));
+    const again = ratedByDecision({ ...task, roleHash, checkFailure: undefined, state: "queued", failure: null, stopReason: null, decision: null, unfinished, rounds: task.rounds + 1, notes, returned: false, waitSince: undefined, waitUntil: undefined, startedAt: null, endedAt: null });
     if (free === undefined) {
       this.replace(again);
       this.dispatch();
@@ -1334,7 +1409,7 @@ export class Router {
     return this.recipients(pool, task.fromSource, moment).filter(
       (source) =>
         (task.wanted === null || task.wanted === source) &&
-        (task.waitSince === undefined || task.approved === undefined || task.approved.includes(source)) &&
+        ((task.waitSince === undefined && task.resumed !== true) || task.approved === undefined || task.approved.includes(source)) &&
         !task.failed.includes(source) &&
         this.canTake(source, task),
     );
@@ -1515,6 +1590,9 @@ export class Router {
 
   private progress(id: string): string {
     const task = this.find(id);
+    if (this.stopping) {
+      return `Whipster is closing, so task ${id} has no report yet. Do not send it again: call wait_for_result with id ${id} once Whipster runs.`;
+    }
     if (task?.waitUntil !== undefined && task.waitUntil > this.options.now()) {
       const until = new Date(task.waitUntil).toISOString();
       return `Task ${id} waits for a limit reset until ${until} and starts by itself then. Carry on with other work; there is no need to ask about it before that time.`;
@@ -1640,6 +1718,23 @@ export class Router {
     return { ...task, decision: "wait" };
   }
 
+  private reopened(task: RouterTask, stopped: Stopped | undefined): RouterTask {
+    if (isInQueue(task)) {
+      const isWithinDay = task.waitSince !== undefined && (task.waitUntil ?? task.waitSince) <= task.waitSince + DAY_MS;
+      return stopped !== undefined || isWithinDay ? task : this.interrupted(task);
+    }
+    const mayReturn = stopped !== undefined && task.background && !isNested(task) && task.resumed !== true;
+    return mayReturn ? this.requeued(task, stopped) : this.interrupted(task);
+  }
+
+  private requeued(task: RouterTask, { at, tokens }: Stopped): RouterTask {
+    this.record(task, "restart", tokens, true, at);
+    const isKept = task.output !== "" || (task.check !== "" && task.place !== "" && !this.hasOwnCommand(task.toSource));
+    return {
+      ...task, state: "queued", startedAt: null, waitSince: undefined, waitUntil: undefined, resumed: true, unfinished: isKept || undefined, earlier: joined(task.earlier, RESTARTED),
+    };
+  }
+
   private interrupted(task: RouterTask): RouterTask {
     this.record(task, "restart");
     const result = joined("Whipster was closed before this task ended.", task.result);
@@ -1650,8 +1745,7 @@ export class Router {
     this.history = recent({ ...this.history, ...added }, this.options.now());
   }
 
-  private record(task: RouterTask, failure: Failure | null, tokens: number | null = null, moved = false): void {
-    const at = this.options.now();
+  private record(task: RouterTask, failure: Failure | null, tokens: number | null = null, moved = false, at = this.options.now()): void {
     if (task.startedAt !== null) {
       const run = { at, source: task.toSource, pool: task.kind, failure, moved, ms: at - task.startedAt, tokens };
       this.remember({ runs: [...this.history.runs, run] });
@@ -1684,7 +1778,7 @@ export class Router {
   private update(tasks: readonly RouterTask[]): void {
     this.tasks = tasks;
     this.options.onChange();
-    const waiting = Array.from(this.waiters);
+    const waiting = Array.from(this.waiters.keys());
     waiting.forEach((attempt) => attempt());
   }
 
@@ -1699,19 +1793,20 @@ export class Router {
       this.waiters.delete(attempt);
       resolve(value);
     };
+    const giveUp = () => settle(late());
     const attempt = () => {
       if (this.waiters.delete(attempt)) {
         const value = check();
         if (value === null) {
-          this.waiters.add(attempt);
+          this.waiters.set(attempt, giveUp);
         } else {
           settle(value);
         }
       }
     };
-    const timer = setTimeout(() => settle(late()), this.options.waitMs(session.source));
-    signal?.addEventListener("abort", () => settle(late()), { once: true });
-    this.waiters.add(attempt);
+    const timer = setTimeout(giveUp, this.options.waitMs(session.source));
+    signal?.addEventListener("abort", giveUp, { once: true });
+    this.waiters.set(attempt, giveUp);
     return promise;
   }
 }

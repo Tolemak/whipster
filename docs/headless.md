@@ -40,6 +40,7 @@ Description=Whipster
 ExecStart=/opt/Whipster.AppImage --headless --ozone-platform=headless --connect claude,codex
 Restart=on-failure
 RestartSec=10
+KillMode=mixed
 
 [Install]
 WantedBy=default.target
@@ -53,6 +54,8 @@ journalctl --user -u whipster
 ```
 
 `enable-linger` keeps the service running when you are not logged in. The last command shows the log.
+
+With `KillMode=mixed` only Whipster gets the signal to stop, and it stops its agents itself, so [background tasks go on after a restart](router.md#when-whipster-restarts). Without this line systemd stops the agents at the same moment, and Whipster may take that for their failure. Add it to a service you made earlier.
 
 ## The sandbox on Ubuntu
 

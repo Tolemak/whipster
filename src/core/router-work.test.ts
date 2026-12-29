@@ -2117,6 +2117,452 @@ describe("work that a stopped run left unfinished", () => {
   });
 });
 
+describe("a planned restart", () => {
+  const place = "C:/runs/a";
+  const job = (call: number) => launch.mock.calls[call]?.[0];
+  const task = (id = "1") => router.snapshot().find((item) => item.id === id);
+  const states = () => router.snapshot().map(({ state }) => state);
+  const failures = () => router.snapshot().map(({ failure }) => failure);
+  const written = () => JSON.parse(JSON.stringify(router.saved())) as { tasks: Record<string, unknown>[] };
+  const exhausted = (resetsAt: number): Reading => ({ at: now, remaining: 0, windows: [{ label: "session", remaining: 0, resetsAt }] });
+  const close = async (left: Readonly<Record<number, Partial<JobResult>>> = {}, limitMs = 1000) => {
+    const closing = router.shutdown(limitMs);
+    Object.entries(left).forEach(([call, extra]) => end(Number(call), { failure: "agent", report: "", ...extra }));
+    await closing;
+    return written();
+  };
+  const restart = async (left: Readonly<Record<number, Partial<JobResult>>> = {}) => {
+    router = open(await close(left));
+  };
+  const isOver = async (closing: Promise<void>) => {
+    const later = new Promise<boolean>((resolve) => {
+      setTimeout(() => resolve(false), 120);
+    });
+    return Promise.race([closing.then(() => true), later]);
+  };
+
+  beforeEach(() => {
+    runners = {};
+  });
+
+  it("stops the agents, waits for them and marks each task whose agent ended", async () => {
+    const stops: string[] = [];
+    launch.mockImplementation((given) => () => stops.push(given.id));
+    await send({ check: "npm test" });
+    await send({ to: "grok", check: "npm test" });
+    const closing = router.shutdown(5000);
+    expect(stops).toEqual(["1", "2"]);
+    now += 500;
+    end(0, { failure: "agent", place });
+    expect(await isOver(closing)).toBe(false);
+    end(1, { failure: "check", place: "C:/runs/b", tokens: 7 });
+    await closing;
+    expect(written().tasks).toMatchObject([
+      { state: "working", place, stopped: { at: now, tokens: null } },
+      { state: "working", place: "C:/runs/b", stopped: { at: now, tokens: 7 } },
+    ]);
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for a change that is being applied", async () => {
+    await send({ check: "npm test" });
+    end(0, { place });
+    const applied = Promise.withResolvers<string>();
+    settle.mockReturnValueOnce(applied.promise);
+    const decided = decide("accept");
+    const closing = router.shutdown(5000);
+    expect(await isOver(closing)).toBe(false);
+    applied.resolve("The change is now in the project.");
+    await Promise.all([decided, closing]);
+    expect(task()).toMatchObject({ state: "done", decision: "accept" });
+  });
+
+  it("returns the task to the queue with the same role, difficulty, check and share, and continues in the same worktree", async () => {
+    roles.set("tester", () => "Approved instructions\n");
+    await send({ role: "tester", difficulty: "hard", reason: "big", check: "npm test", share: ["var"], title: "Cart" });
+    launch.mock.calls[0]?.[2](place);
+    const before = task();
+    await restart({ 0: { place } });
+    expect(task()).toMatchObject({
+      id: "1", state: "queued", role: "tester", difficulty: "hard", check: "npm test", share: ["var"], title: "Cart", place, unfinished: true, failure: null, decision: null, startedAt: null,
+    });
+    expect(task()?.stopped).toBeUndefined();
+    router.dispatch();
+    expect(launch).toHaveBeenCalledTimes(1);
+    router.resume();
+    expect(job(1)).toEqual({ ...job(0), place, unfinished: true });
+    expect(briefOf(job(1)!, true)).toContain("The work in this folder is unfinished.");
+    expect(task()).toMatchObject({ state: "working", toSource: before?.toSource, sentAt: before?.sentAt });
+    end(1, { place });
+    expect(task()).toMatchObject({ state: "done", failure: null, decision: "wait", place });
+    expect(await read()).toContain("Whipster was restarted during this task, so it went on in a new run.");
+  });
+
+  it("goes back to the agent that began, and to the next one when that one is out of its limit", async () => {
+    limits = { codex: 40, grok: 30 };
+    await send({ check: "npm test" });
+    const saved = await close({ 0: { place } });
+    limits = { codex: 40, grok: 90 };
+    router = open(saved);
+    router.resume();
+    expect(clients()).toEqual(["codex", "codex"]);
+    limits = { codex: 1, grok: 90 };
+    router = open(saved);
+    router.resume();
+    expect(job(2)).toMatchObject({ client: "grok", place, unfinished: true });
+  });
+
+  it.each([
+    ["was killed", () => Promise.resolve(written())],
+    ["closed before the agent ended", () => close({}, 60)],
+    ["closed while a process of the agent was still alive", () => close({ 0: { place, isAlive: true } })],
+  ])("does not touch a task again when Whipster %s, because its agent may still work", async (_name, leaveIt) => {
+    await send({ check: "npm test" });
+    await send({ to: "codex" });
+    launch.mock.calls[0]?.[2](place);
+    router = open(await leaveIt());
+    router.resume();
+    expect(task()).toMatchObject({ state: "failed", failure: "restart", decision: "wait", place, result: expect.stringContaining("Whipster was closed") });
+    expect(launch.mock.calls.slice(1).map(([given]) => given.id)).not.toContain("1");
+    expect(router.past().runs).toMatchObject([{ failure: "restart", moved: false }]);
+  });
+
+  it("ends the queue too after a crash, as before", async () => {
+    await send({ to: "codex" });
+    await send({ to: "codex" });
+    router = open(written());
+    router.resume();
+    expect(failures()).toEqual(["restart", "restart"]);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns a task only once: the second interruption ends it and offers its work", async () => {
+    await send({ check: "npm test" });
+    await restart({ 0: { place } });
+    router.resume();
+    await restart({ 1: { place } });
+    router.resume();
+    expect(launch).toHaveBeenCalledTimes(2);
+    expect(task()).toMatchObject({ state: "failed", failure: "restart", decision: "wait", place });
+    await decide("redo", "Finish it");
+    expect(job(2)).toMatchObject({ place, unfinished: true, notes: "Finish it" });
+  });
+
+  it("does not spend that one return on a second restart before the task started again", async () => {
+    await send({ check: "npm test" });
+    await restart({ 0: { place } });
+    await restart();
+    expect(task()).toMatchObject({ state: "queued", place, unfinished: true });
+    router.resume();
+    expect(job(1)).toMatchObject({ place, unfinished: true });
+    expect(router.past().runs).toHaveLength(1);
+  });
+
+  it("forgets the clean end as soon as the next start has saved its state", async () => {
+    await send({ check: "npm test" });
+    await send({ to: "codex" });
+    let saved: unknown = await close({ 0: { place } });
+    router = open(saved, () => {
+      saved = written();
+    });
+    await Promise.resolve();
+    expect(JSON.stringify(saved)).not.toContain("stopped");
+    router = open(saved);
+    router.resume();
+    expect(failures()).toEqual(["restart", "restart"]);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes no old mark for a clean end when a task cancelled during the closing is sent back and then cut off", async () => {
+    await send({ check: "npm test" });
+    const closing = router.shutdown(1000);
+    end(0, { failure: "agent", place });
+    router.cancel("1");
+    await closing;
+    const { tasks, ...rest } = written();
+    expect(tasks).toMatchObject([{ state: "failed", failure: "user", stopped: { at: now } }]);
+    router = open({ ...rest, tasks: tasks.map((item) => Object.assign({}, item, { decision: "wait" })) });
+    await decide("redo", "Finish it");
+    expect(task()?.state).toBe("working");
+    router = open(written());
+    expect(task()).toMatchObject({ state: "failed", failure: "restart" });
+  });
+
+  it("keeps the place in the queue: the interrupted task first, then the others, and new ones last", async () => {
+    await send({ to: "codex", check: "npm test" });
+    await send({ to: "codex" });
+    await send({ to: "codex" });
+    await restart({ 0: { place } });
+    expect(states()).toEqual(["queued", "queued", "queued"]);
+    expect((await send({ to: "codex" })).text).toContain("is in the queue, because Whipster has just started and reads the limits first");
+    expect(launch).toHaveBeenCalledTimes(1);
+    router.resume();
+    end(1);
+    end(2);
+    end(3);
+    expect(launch.mock.calls.slice(1).map(([given]) => given.id)).toEqual(["1", "2", "3", "4"]);
+  });
+
+  it("takes a task sent while it closes and starts it after the next start", async () => {
+    await send({ to: "codex" });
+    const closing = router.shutdown(1000);
+    expect((await send({ to: "grok" })).text).toContain("is in the queue, because Whipster is closing");
+    end(0, { failure: "agent" });
+    await closing;
+    router = open(written());
+    router.resume();
+    expect(launch.mock.calls.slice(1).map(([given]) => given.id)).toEqual(["1", "2"]);
+  });
+
+  it("counts the interrupted run once, without the time Whipster was closed, and no round, failure or rating", async () => {
+    await send({ check: "npm test" });
+    end(0, { place, tokens: 5 });
+    await decide("redo", "Add prices");
+    now += 1000;
+    await restart({ 1: { place, tokens: 10 } });
+    now += 60_000;
+    router.resume();
+    end(2, { place, tokens: 20 });
+    expect(task()).toMatchObject({ rounds: 1, failed: [], tokens: 35, rating: { outcome: "rework" }, notes: "Add prices", decision: "wait" });
+    expect(router.past().runs).toMatchObject([
+      { failure: null, tokens: 5 },
+      { failure: "restart", moved: true, ms: 1000, tokens: 10 },
+      { failure: null, moved: false, ms: 0, tokens: 20 },
+    ]);
+    expect(router.past().decisions).toHaveLength(1);
+  });
+
+  it("continues a correction with its notes", async () => {
+    await send({ check: "npm test" });
+    end(0, { place });
+    await decide("redo", "Add prices");
+    await restart({ 1: { place: "" } });
+    router.resume();
+    expect(job(2)).toMatchObject({ place, unfinished: true, notes: "Add prices" });
+  });
+
+  it("starts again when the interrupted run had changed nothing", async () => {
+    await send({ check: "npm test" });
+    launch.mock.calls[0]?.[2](place);
+    await restart({ 0: { place: "" } });
+    router.resume();
+    expect(job(1)).toMatchObject({ place: "" });
+    expect(job(1)).not.toHaveProperty("unfinished");
+  });
+
+  it.each([
+    ["worktree", place],
+    ["folder", FOLDER],
+  ])("ends with a clear reason when the %s of the task is gone", async (_name, gone) => {
+    await send({ check: "npm test" });
+    const saved = await close({ 0: { place } });
+    realPath.mockImplementation((path) => (path === gone ? null : path));
+    router = open(saved);
+    router.resume();
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(task()).toMatchObject({ state: "failed", failure: "setup", decision: null });
+    expect(await read()).toContain(`Whipster was restarted before this task ended, and ${gone} is gone`);
+  });
+
+  it("ends a queued task whose folder is gone, and starts the others", async () => {
+    await send({ to: "codex" });
+    await send({ to: "codex", folder: `${FOLDER}/web` });
+    await send({ to: "codex" });
+    const saved = await close({ 0: {} });
+    realPath.mockImplementation((path) => (path === `${FOLDER}/web` ? null : path));
+    router = open(saved);
+    router.resume();
+    end(1);
+    expect(states()).toEqual(["done", "failed", "working"]);
+  });
+
+  it("gives the lead that waits the result under the same id", async () => {
+    await send({ check: "npm test" });
+    await restart({ 0: { place } });
+    router.resume();
+    const waiting = router.call(lead, "wait_for_result", { id: "1" });
+    end(1, { report: "all prices added", place });
+    expect((await waiting).text).toContain("all prices added");
+  });
+
+  it("tells a lead that waits while Whipster closes to ask again under the same id", async () => {
+    await send();
+    const closing = router.shutdown(1000);
+    const waiting = router.call(lead, "wait_for_result", { id: "1" });
+    end(0, { failure: "agent" });
+    await closing;
+    expect((await waiting).text).toBe(
+      "Whipster is closing, so task 1 has no report yet. Do not send it again: call wait_for_result with id 1 once Whipster runs.",
+    );
+  });
+
+  it("keeps a run that finished while Whipster was closing, and starts no judge for it", async () => {
+    routing = flow({ decider: "grok" });
+    await send({ check: "npm test" });
+    await restart({ 0: { failure: null, report: "finished", place } });
+    router.resume();
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(task()).toMatchObject({ state: "done", decision: "wait", place, result: "finished" });
+  });
+
+  it("ends a run that had used up its time, instead of giving it more", async () => {
+    await send({ check: "npm test" });
+    await restart({ 0: { failure: "timeout", place } });
+    expect(task()).toMatchObject({ state: "failed", failure: "timeout", decision: "wait" });
+  });
+
+  it("keeps a finished change for a decision when it stops the agent that was judging it", async () => {
+    routing = flow({ decider: "grok" });
+    await send({ check: "npm test" });
+    end(0, { place });
+    expect(job(1)).toMatchObject({ judges: true });
+    await restart({ 1: {} });
+    router.resume();
+    expect(launch).toHaveBeenCalledTimes(2);
+    expect(task()).toMatchObject({ state: "done", failure: null, decision: "wait", place });
+  });
+
+  it("returns a task whose agent had just run out of its limit", async () => {
+    refreshLimits = () => new Promise(() => {});
+    router = open();
+    await send({ to: "codex", check: "npm test" });
+    end(0, { failure: "limit", place, tokens: 3 });
+    const saved = await close();
+    limits = { codex: exhausted(now + 60_000) };
+    router = open(saved);
+    router.resume();
+    expect(task()).toMatchObject({ state: "queued", place, unfinished: true, waitUntil: now + 60_000, tokens: 3 });
+    now += 60_000;
+    router.dispatch();
+    expect(job(1)).toMatchObject({ client: "codex", place, unfinished: true });
+    router.stopAll();
+  });
+
+  it("keeps the wait for a reset, and gives an interrupted task that had waited a new day", async () => {
+    limits = { codex: exhausted(now + 1000) };
+    await send({ to: "codex" });
+    await restart();
+    expect(task()).toMatchObject({ state: "queued", waitUntil: now + 1000 });
+    now += 1000;
+    router.resume();
+    expect(states()).toEqual(["working"]);
+    now += 86_400_000;
+    await restart({ 0: {} });
+    limits = {};
+    router.resume();
+    expect(states()).toEqual(["working"]);
+  });
+
+  it("does not give the task to an agent the approval did not name", async () => {
+    routing = { ...flow({ ask: true }), paused: ["grok"] };
+    await send({ check: "npm test" });
+    const saved = await close({ 0: { place } });
+    routing = { ...flow({ ask: true }), paused: ["codex"] };
+    router = open(saved);
+    router.resume();
+    expect(clients()).toEqual(["codex"]);
+    expect(task()).toMatchObject({ state: "failed", failure: "nobody" });
+  });
+
+  it.each([
+    ["interrupted", { 0: { place } }, "1"],
+    ["queued", { 0: { failure: null } }, "2"],
+  ])("does not start a task that was %s when its role changed meanwhile", async (_name, left, id) => {
+    roles.set("tester", () => "Approved instructions");
+    await send({ to: "codex", role: "tester", check: "npm test" });
+    await send({ to: "codex", role: "tester" });
+    const saved = await close(left);
+    roles.set("tester", () => "Other instructions");
+    router = open(saved);
+    router.resume();
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(task(id)).toMatchObject({ state: "failed", failure: "setup", result: expect.stringContaining("role of this task was changed") });
+  });
+
+  it("starts a queued task with its role once the agent is free", async () => {
+    roles.set("tester", () => "Approved instructions");
+    await send({ to: "codex" });
+    await send({ to: "codex", role: "tester" });
+    await restart({ 0: {} });
+    router.resume();
+    end(1);
+    expect(job(2)?.text).toBe("Approved instructions\n\nFix the cart");
+  });
+
+  it("starts an agent with its own command afresh and names the worktree it left", async () => {
+    runners = { codex: OWN };
+    await send({ to: "codex", check: "npm test" });
+    await restart({ 0: { place: "C:/own/a" } });
+    router.resume();
+    expect(job(1)).toMatchObject({ client: "codex", place: "" });
+    expect(job(1)).not.toHaveProperty("unfinished");
+    end(1, { place: "C:/own/b" });
+    expect(await read()).toContain("Earlier work stays in C:/own/a");
+  });
+
+  it("tells the agent of a task with an output folder that its results are unfinished", async () => {
+    await send({ output: "var/research" });
+    await restart({ 0: {} });
+    router.resume();
+    expect(job(1)).toMatchObject({ output: "var/research", place: "", unfinished: true });
+    expect(briefOf(job(1)!)).toContain("The results in var/research are unfinished.");
+    expect(briefOf(job(0)!)).not.toContain("unfinished");
+  });
+
+  it("leaves the parts of a task as they are after a crash, but returns the task itself", async () => {
+    routing = parseRouting({
+      active: "f",
+      flows: [{
+        id: "f",
+        main: "claude-desktop",
+        pools: [
+          { name: "team", providers: ["codex"], ask: false, background: true, delegate: true },
+          { name: "code", providers: ["grok"], ask: false, background: true },
+        ],
+      }],
+    });
+    runners = { codex: OWN };
+    await send({ kind: "team", delegate: true });
+    await router.call({ ...worker, id: "background:1" }, "send_task", { kind: "code", task: "Part", check: "npm run known" });
+    await restart({ 0: {}, 1: { place } });
+    router.resume();
+    expect(task("1")).toMatchObject({ state: "working", delegate: true, children: 1 });
+    expect(task("2")).toMatchObject({ state: "failed", failure: "restart", decision: "wait", place });
+    expect(clients()).toEqual(["codex", "grok", "codex"]);
+    expect(job(2)?.token).not.toBe(job(0)?.token);
+  });
+
+  it("ends a task in an open session, as before", async () => {
+    routing = flow({ background: false });
+    sessions = [lead, worker];
+    await send({ to: "codex" });
+    router.onStop(worker, "", false);
+    await restart();
+    expect(task()).toMatchObject({ state: "failed", failure: "restart" });
+  });
+
+  it("writes a state that the previous version reads as an interrupted task, and reads the one that version writes", async () => {
+    await send({ check: "npm test" });
+    await send({ to: "codex" });
+    const saved = await close({ 0: { place, tokens: 4 } });
+    const NEW = new Set(["stopped", "resumed"]);
+    const older = saved.tasks.map((item) => Object.fromEntries(Object.entries(item).filter(([key]) => !NEW.has(key))));
+    expect(older).toMatchObject([{ state: "working", failure: null, place, tokens: 4 }, { state: "queued" }]);
+    expect(saved).toMatchObject({ last: 2, history: { runs: [] } });
+    router = open({ ...saved, tasks: older });
+    router.resume();
+    expect(failures()).toEqual(["restart", "restart"]);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, {}, { at: "now" }, { at: -1 }])("takes the damaged mark %j for none", async (stopped) => {
+    await send();
+    const saved = await close({ 0: {} });
+    router = open({ ...saved, tasks: saved.tasks.map((item) => Object.assign({}, item, { stopped })) });
+    expect(task()).toMatchObject({ state: "failed", failure: "restart" });
+  });
+});
+
 describe("the rating of a task", () => {
   const ASKS = "call rate_task with id 1";
   const VERDICT_OUTCOMES = [["accept", "accepted"], ["redo", "rework"], ["reject", "rejected"]] as const;
