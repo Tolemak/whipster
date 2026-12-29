@@ -1,14 +1,21 @@
-import { execFileSync, spawn } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { accessSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { endTree } from "./demo-processes.mjs";
 import { FLOW, PROJECTS, TASKS, USED } from "./demo-scenario.mjs";
 
+export const AGENTS = ["claude", "codex", "grok"];
 const DAY_MS = 86_400_000;
+const START_MS = 20_000;
 const REMOVAL = { recursive: true, force: true, maxRetries: 12, retryDelay: 100 };
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
+const SYSTEM_PROGRAMS = ["git", "ps", "sh"];
+const SYSTEM_FOLDERS = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+const WINDOWS_ENDINGS = [".COM", ".EXE", ".BAT", ".CMD"];
 const KEPT = new Set([
-  "PATH", "PATHEXT", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA",
+  "PATH", "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA",
   "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE",
 ]);
 
@@ -29,7 +36,50 @@ export function placesOf(root) {
   };
 }
 
-export function environmentOf(base, { root, data, person, bin, temp }) {
+function canRun(path) {
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+const foldersOf = (path = "") => path.split(delimiter).map((folder) => folder.replaceAll('"', "")).filter((folder) => isAbsolute(folder));
+const filesOf = (name, platform) => (platform === "win32" ? WINDOWS_ENDINGS.map((ending) => `${name}${ending.toLowerCase()}`) : [name]);
+
+function findCommand(name, folders, platform = process.platform) {
+  return folders.flatMap((folder) => filesOf(name, platform).map((file) => join(folder, file))).find(canRun);
+}
+
+/** Git for Windows does not work outside its folder, so the demo takes the whole folder, but never one with real agents. */
+function gitFolder(path) {
+  const found = foldersOf(path).find((folder) =>
+    canRun(join(folder, "git.exe")) && [...AGENTS, "opencode"].every((name) => findCommand(name, [folder], "win32") === undefined));
+  if (found === undefined) {
+    throw new Error("The demo needs Git in a folder of PATH that holds no AI agents. Install Git for Windows from https://git-scm.com.");
+  }
+  return found;
+}
+
+function pathOf(kept, bin, platform) {
+  if (platform !== "win32") {
+    return bin;
+  }
+  const windows = kept.SYSTEMROOT ?? "C:\\Windows";
+  const system = join(windows, "System32");
+  return [bin, gitFolder(kept.PATH), system, windows, join(system, "Wbem"), join(system, "WindowsPowerShell", "v1.0")].join(delimiter);
+}
+
+function npmScript(base) {
+  const folder = dirname(process.execPath);
+  const inside = join("node_modules", "npm", "bin", "npm-cli.js");
+  const command = findCommand("npm", foldersOf(base.PATH));
+  const places = [base.npm_execpath, join(folder, inside), join(folder, "..", "lib", inside), command === undefined ? undefined : realpathSync(command)];
+  return places.find((path) => path !== undefined && basename(path) === "npm-cli.js" && existsSync(path));
+}
+
+export function environmentOf(base, { root, data, person, bin, temp }, platform = process.platform) {
   const kept = Object.fromEntries(
     Object.entries(base)
       .map(([name, value]) => [name.toUpperCase(), value])
@@ -39,7 +89,8 @@ export function environmentOf(base, { root, data, person, bin, temp }) {
   return {
     ...kept,
     ...(access === undefined ? {} : { XAUTHORITY: access }),
-    PATH: [bin, dirname(process.execPath), kept.PATH].filter(Boolean).join(delimiter),
+    ...(platform === "win32" ? { PATHEXT: WINDOWS_ENDINGS.join(";") } : {}),
+    PATH: pathOf(kept, bin, platform),
     HOME: person,
     USERPROFILE: person,
     APPDATA: join(person, "AppData", "Roaming"),
@@ -50,10 +101,14 @@ export function environmentOf(base, { root, data, person, bin, temp }) {
     TMPDIR: temp,
     TEMP: temp,
     TMP: temp,
+    GIT_CONFIG_NOSYSTEM: "1",
+    NPM_CONFIG_GLOBALCONFIG: join(person, "npmrc"),
     NPM_CONFIG_UPDATE_NOTIFIER: "false",
     WHIPSTER_HOME: data,
     WHIPSTER_PERSON: person,
     WHIPSTER_DEMO: root,
+    WHIPSTER_DEMO_NODE: process.execPath,
+    WHIPSTER_DEMO_NPM: npmScript({ ...base, PATH: kept.PATH }) ?? "",
   };
 }
 
@@ -62,12 +117,55 @@ export function setUsed({ bin }, used, pace = 1) {
   put(join(bin, "demo-tool.json"), JSON.stringify({ used, tasks }));
 }
 
-function addTools(places, pace) {
+function addCommand(bin, name, { windows, posix }) {
+  if (process.platform === "win32") {
+    put(join(bin, `${name}.cmd`), `@"%WHIPSTER_DEMO_NODE%" ${windows} %*\r\n`);
+  } else {
+    put(join(bin, name), `#!/bin/sh\nexec "$WHIPSTER_DEMO_NODE" ${posix} "$@"\n`, 0o755);
+  }
+}
+
+function addPrograms({ bin }, { PATH }) {
+  if (process.platform === "win32") {
+    addCommand(bin, "node", { windows: "" });
+    return;
+  }
+  symlinkSync(process.execPath, join(bin, "node"));
+  for (const name of SYSTEM_PROGRAMS) {
+    const found = findCommand(name, [...foldersOf(PATH), ...SYSTEM_FOLDERS]);
+    if (found === undefined) {
+      throw new Error(`The demo needs ${name}, but it is not on PATH.`);
+    }
+    symlinkSync(found, join(bin, name));
+  }
+}
+
+function addTools(places, base, env, pace) {
+  if (env.WHIPSTER_DEMO_NPM === "") {
+    throw new Error("The demo needs npm, but it was not found next to Node.js or on PATH.");
+  }
   setUsed(places, USED, pace);
   copyFileSync(fileURLToPath(new URL("demo-tool.mjs", import.meta.url)), join(places.bin, "demo-tool.mjs"));
-  for (const name of ["claude", "codex", "grok"]) {
-    put(join(places.bin, `${name}.cmd`), `@node "%~dp0demo-tool.mjs" ${name} %*\r\n`);
-    put(join(places.bin, name), `#!/bin/sh\nexec node "$(dirname "$0")/demo-tool.mjs" ${name} "$@"\n`, 0o755);
+  addPrograms(places, base);
+  addCommand(places.bin, "npm", { windows: '"%WHIPSTER_DEMO_NPM%"', posix: '"$WHIPSTER_DEMO_NPM"' });
+  for (const name of AGENTS) {
+    addCommand(places.bin, name, { windows: `"%~dp0demo-tool.mjs" ${name}`, posix: `"\${0%/*}/demo-tool.mjs" ${name}` });
+  }
+}
+
+/** Looks a command up before it starts it, so that a real agent is never started, not even for this check. */
+export function checkTools({ bin, temp }, env) {
+  for (const name of AGENTS) {
+    const found = findCommand(name, foldersOf(env.PATH));
+    const isOwn = found !== undefined && dirname(found) === bin;
+    const { stdout } = isOwn
+      ? spawnSync(`${name} --demo-check`, { shell: true, env, cwd: temp, encoding: "utf8", windowsHide: true, timeout: START_MS })
+      : { stdout: "" };
+    if (stdout !== `${name} ${bin}`) {
+      const reason = found === undefined || isOwn ? `cannot run in ${bin}` : `is ${found}`;
+      const advice = "Programs must be allowed to run in the temporary folder, so it cannot be mounted with noexec. Set TMPDIR (TEMP on Windows) to another folder.";
+      throw new Error(`The demo did not start, because "${name}" ${reason} instead of the made-up agent. ${advice}`);
+    }
   }
 }
 
@@ -119,7 +217,8 @@ export function makeDemo({ base = process.env, pace = 1 } = {}) {
   try {
     const env = environmentOf(base, places);
     mkdirSync(places.temp);
-    addTools(places, pace);
+    addTools(places, base, env, pace);
+    checkTools(places, env);
     addPerson(places);
     addProjects(places, env);
     addConfig(places);
@@ -130,21 +229,33 @@ export function makeDemo({ base = process.env, pace = 1 } = {}) {
   }
 }
 
-/** Runs a program in a new demo folder and removes the folder when the program ends, also after Ctrl+C. */
-export async function runInDemo(program, args, options) {
-  const demo = makeDemo(options);
-  const signals = ["SIGINT", "SIGTERM"];
-  let stop = () => {};
+async function runUntil(interrupted, program, args, { env, root }) {
+  const startedAt = Date.now();
+  const child = spawn(program, args, { env, stdio: "inherit" });
+  const closed = new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (code) => resolve(code ?? 1));
+  });
   try {
-    return await new Promise((resolve, reject) => {
-      const child = spawn(program, args, { env: demo.env, stdio: "inherit" });
-      stop = () => child.kill();
-      signals.forEach((signal) => process.on(signal, stop));
-      child.on("error", reject);
-      child.on("close", (code) => resolve(code ?? 1));
-    });
+    return await Promise.race([closed, interrupted]);
   } finally {
-    signals.forEach((signal) => process.off(signal, stop));
-    removeDemo(demo);
+    await endTree(child, { root, startedAt });
+  }
+}
+
+/** Runs a program in a new demo folder. Ends everything it started and removes the folder when it ends, also after Ctrl+C. */
+export async function runInDemo(program, args, options) {
+  const { promise: interrupted, resolve: interrupt } = Promise.withResolvers();
+  const stop = () => interrupt(1);
+  SIGNALS.forEach((signal) => process.on(signal, stop));
+  try {
+    const demo = makeDemo(options);
+    try {
+      return await runUntil(interrupted, program, args, demo);
+    } finally {
+      removeDemo(demo);
+    }
+  } finally {
+    SIGNALS.forEach((signal) => process.off(signal, stop));
   }
 }

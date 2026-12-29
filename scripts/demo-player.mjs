@@ -9,7 +9,9 @@ import { SESSIONS, TASKS } from "./demo-scenario.mjs";
 const HOST = fileURLToPath(new URL("demo-session.mjs", import.meta.url));
 const HOOK = fileURLToPath(new URL("../bridge/whipster-hook.mjs", import.meta.url));
 const MCP = fileURLToPath(new URL("../bridge/whipster-mcp.mjs", import.meta.url));
-const pause = (ms) => sleep(ms);
+const CALL_MS = 90_000;
+const CLOSE_MS = 5000;
+const pause =(ms) => sleep(ms);
 
 export const PLACES = {
   allow: ".approval .allow:not(:disabled)",
@@ -20,33 +22,57 @@ export const PLACES = {
   tab: (tab) => `#tab-${tab}`,
 };
 
-/** A made-up agent session: its own process, because Whipster tells sessions apart by process. */
-export function openSession(name, { env, projects }) {
+/**
+ * A made-up agent session: its own process, because Whipster tells sessions apart by process.
+ * The process ends its hooks when its input closes, so nothing of a session stays after `close`.
+ */
+export function openSession(name, { env, projects }, limitMs = CALL_MS) {
   const { client, entrypoint, project } = SESSIONS[name];
   const cwd = join(projects, project);
-  const host = spawn("node", [HOST], { cwd, env: { ...env, CLAUDE_CODE_ENTRYPOINT: entrypoint }, stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
+  const program = env.WHIPSTER_DEMO_NODE ?? process.execPath;
+  const host = spawn(program, [HOST], { cwd, env: { ...env, CLAUDE_CODE_ENTRYPOINT: entrypoint }, stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
   const waiting = new Map();
   const { promise: closed, resolve: finish } = Promise.withResolvers();
   let sequence = 0;
+  let isEnded = false;
+  const ended = () => new Error(`The ${name} session of the demo ended.`);
+  const tell = (message) => host.stdin.write(`${JSON.stringify(message)}\n`);
+  const take = (id) => {
+    const call = waiting.get(id);
+    clearTimeout(call?.timer);
+    waiting.delete(id);
+    return call;
+  };
   const end = () => {
-    waiting.forEach(({ reject }) => reject(new Error(`The ${name} session of the demo ended.`)));
-    waiting.clear();
+    isEnded = true;
+    Array.from(waiting.keys()).forEach((id) => take(id).reject(ended()));
+  };
+  const leave = () => {
+    end();
     finish();
   };
-  host.on("error", end);
-  host.on("close", end);
+  host.on("error", leave);
+  host.on("close", leave);
   host.stdin.on("error", () => {});
   createInterface({ input: host.stdout }).on("line", (line) => {
     const { id, output } = JSON.parse(line);
-    waiting.get(id)?.resolve(output);
-    waiting.delete(id);
+    take(id)?.resolve(output);
   });
   const run = (script, input) => {
+    if (isEnded) {
+      return Promise.reject(ended());
+    }
     sequence += 1;
-    const answer = Promise.withResolvers();
-    waiting.set(sequence, answer);
-    host.stdin.write(`${JSON.stringify({ id: sequence, script, args: [client], input: `${JSON.stringify(input)}\n` })}\n`);
-    return answer.promise;
+    const id = sequence;
+    const { promise, resolve, reject } = Promise.withResolvers();
+    const giveUp = () => {
+      take(id);
+      tell({ id });
+      reject(new Error(`The ${name} session of the demo got no answer in ${limitMs} ms.`));
+    };
+    waiting.set(id, { resolve, reject, timer: setTimeout(giveUp, limitMs) });
+    tell({ id, script, args: [client], input: `${JSON.stringify(input)}\n` });
+    return promise;
   };
   return {
     hook: (event, payload = {}) => run(HOOK, { session_id: `demo-${name}`, cwd, hook_event_name: event, ...payload }),
@@ -58,9 +84,12 @@ export function openSession(name, { env, projects }) {
       }
       return text;
     },
-    close: () => {
-      host.kill();
-      return closed;
+    close: async () => {
+      end();
+      host.stdin.end();
+      const timer = setTimeout(() => host.kill("SIGKILL"), CLOSE_MS);
+      await closed;
+      clearTimeout(timer);
     },
   };
 }

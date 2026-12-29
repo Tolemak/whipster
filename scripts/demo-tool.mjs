@@ -50,7 +50,9 @@ async function work() {
   }
 }
 
-if (name === "claude") {
+if (args[0] === "--demo-check") {
+  process.stdout.write(`${name} ${import.meta.dirname}`);
+} else if (name === "claude") {
   const result = "Current session: 43% used · resets 11:30pm\nCurrent week (all models): 17% used · resets 11pm";
   process.stdout.write(`${JSON.stringify({ result })}\n`);
 } else if (args[0] === "app-server" || args[0] === "agent") {

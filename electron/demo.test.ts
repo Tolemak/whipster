@@ -1,26 +1,17 @@
-import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import type { Server } from "node:http";
-import { delimiter, join, resolve } from "node:path";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { delimiter, dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { environmentOf, makeDemo, placesOf, removeDemo, runInDemo } from "../scripts/demo-home.mjs";
-import { actionsOf, closeSessions, frameName, openSession, openSessions, PLACES, play, problemsIn, recordFrames } from "../scripts/demo-player.mjs";
+import { AGENTS, checkTools, environmentOf, makeDemo, placesOf, removeDemo, runInDemo } from "../scripts/demo-home.mjs";
+import { familyOf } from "../scripts/demo-processes.mjs";
+import { frameName, openSession, play, problemsIn, recordFrames } from "../scripts/demo-player.mjs";
 import { CHAPTERS, FLOW, FRAME_MS, LENGTH_MS, PROJECTS, SESSIONS, STEPS, TASKS } from "../scripts/demo-scenario.mjs";
 import { makeVideo, videoArguments } from "../scripts/video.mjs";
-import { currentLimits, retainReadings, type Readings } from "../src/core/limits.ts";
-import { Router } from "../src/core/router.ts";
-import { isAllowedCommand } from "../src/core/settings.ts";
-import { Supervisor } from "../src/core/supervisor.ts";
-import { CLIENTS } from "../src/core/types.ts";
-import { ConfigFile } from "./config.ts";
-import { connections } from "./integrations.ts";
-import { settleChange, startJob } from "./jobs.ts";
-import { createBridgeServer, listen } from "./server.ts";
-import { writeJson } from "./store.ts";
-import { makeHome, removeHome } from "./test-home.ts";
-import { readCodexLimit, readGrokLimit } from "./usage.ts";
-import { SessionWindows } from "./windows.ts";
-import { repoOfWorktree } from "./worktree.ts";
+import { gitIn, makeHome, removeHome } from "./test-home.ts";
 
 const PACE = 0.1;
 const PATIENCE = { timeout: 60_000, interval: 25 };
@@ -31,6 +22,14 @@ interface Step {
   readonly action: string;
   readonly session?: string;
   readonly task?: string;
+}
+
+interface Report {
+  readonly connected: readonly string[];
+  readonly problems: readonly string[];
+  readonly sources: readonly string[];
+  readonly seen: readonly string[];
+  readonly files: Readonly<Record<string, string>>;
 }
 
 const steps: readonly Step[] = STEPS;
@@ -55,6 +54,14 @@ function fakeClock() {
       return Promise.resolve();
     },
   };
+}
+
+function isRunning(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
 }
 
 describe("the scenario", () => {
@@ -101,13 +108,20 @@ describe("the scenario", () => {
 });
 
 describe("the demo folder", () => {
-  it.each(["linux", "win32"])("keeps the settings, sessions and secrets of the user out on %s", (platform) => {
+  it.each(["linux", "win32"] as const)("keeps the settings, sessions, programs and secrets of the user out on %s", (platform) => {
     const places = placesOf(join(home, "root"));
+    const mixed = join(home, "mixed");
+    const clean = join(home, "git");
+    for (const file of [join(mixed, "git.exe"), join(mixed, "claude.cmd"), join(clean, "git.exe")]) {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, "", { mode: 0o755 });
+    }
     const path = platform === "win32" ? "Path" : "PATH";
     const env: Record<string, string | undefined> = environmentOf({
-      [path]: "tools", HOME: "real", USERPROFILE: "real", APPDATA: "real", LOCALAPPDATA: "real", XDG_CONFIG_HOME: "real", SHELL: "/bin/bash",
-      WHIPSTER_HOME: "real", WHIPSTER_PERSON: "real", WHIPSTER_RUN: "1", CLAUDE_PID: "7", GH_TOKEN: "secret", SystemRoot: "windows",
-    }, places);
+      [path]: [mixed, clean].join(delimiter), PATHEXT: ".COM;.EXE", HOME: "real", USERPROFILE: "real", APPDATA: "real", LOCALAPPDATA: "real",
+      XDG_CONFIG_HOME: "real", SHELL: "/bin/bash", WHIPSTER_HOME: "real", WHIPSTER_PERSON: "real", WHIPSTER_RUN: "1", CLAUDE_PID: "7",
+      GH_TOKEN: "secret", SystemRoot: "windows", GIT_DIR: "real", GIT_WORK_TREE: "real", NPM_CONFIG_USERCONFIG: "real", npm_config_prefix: "real",
+    }, places, platform);
     expect(Object.values(env).filter((value) => value === "real" || value === "secret")).toEqual([]);
     const folders = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "TMPDIR", "TEMP", "TMP", "WHIPSTER_HOME", "WHIPSTER_PERSON"];
     expect(folders.filter((name) => env[name]?.startsWith(places.root) !== true)).toEqual([]);
@@ -115,13 +129,51 @@ describe("the demo folder", () => {
     expect(env.WHIPSTER_RUN).toBeUndefined();
     expect(env.CLAUDE_PID).toBeUndefined();
     expect(env.SYSTEMROOT).toBe("windows");
-    expect(env.PATH?.split(delimiter)[0]).toBe(places.bin);
-    expect(env.PATH?.split(delimiter).at(-1)).toBe("tools");
+    const parts = env.PATH?.split(delimiter) ?? [];
+    const own = platform === "win32" ? [places.bin, clean] : [places.bin];
+    expect(parts.slice(0, own.length)).toEqual(own);
+    expect(parts.slice(own.length).every((folder) => platform === "win32" && folder.startsWith("windows"))).toBe(true);
+    expect(platform !== "win32" || env.PATHEXT?.split(";").includes(".CMD")).toBe(true);
+  });
+
+  it("asks for another Git when Windows has it only next to real agents", () => {
+    for (const name of ["git.exe", "codex.cmd"]) {
+      writeFileSync(join(home, name), "", { mode: 0o755 });
+    }
+    expect(() => environmentOf({ PATH: home }, placesOf(home), "win32")).toThrow("Git for Windows");
+  });
+
+  it("never starts a real agent, also when a made-up one cannot run", ({ onTestFinished }) => {
+    const tools = join(home, "tools");
+    const started = join(home, "started");
+    mkdirSync(tools);
+    for (const name of AGENTS) {
+      writeFileSync(join(tools, name), `#!/bin/sh\necho real > "${started}"\n`, { mode: 0o755 });
+      writeFileSync(join(tools, `${name}.cmd`), `@echo real > "${started}"\r\n`);
+    }
+    const demo = makeDemo({ base: { ...process.env, PATH: [tools, process.env.PATH].join(delimiter) } });
+    onTestFinished(() => removeDemo(demo));
+    const start = (name: string) => spawnSync(`${name} --demo-check`, { shell: true, env: demo.env, cwd: demo.temp, encoding: "utf8" });
+    expect(AGENTS.map((name) => start(name).stdout)).toEqual(AGENTS.map((name) => `${name} ${demo.bin}`));
+    for (const name of AGENTS) {
+      rmSync(join(demo.bin, name), { force: true });
+      rmSync(join(demo.bin, `${name}.cmd`), { force: true });
+      expect(start(name).status).not.toBe(0);
+    }
+    expect(existsSync(started)).toBe(false);
+    expect(() => checkTools(demo, demo.env)).toThrow('The demo did not start, because "claude"');
+  });
+
+  it("does not start when a made-up agent is found but does not answer", ({ onTestFinished }) => {
+    const demo = makeDemo();
+    onTestFinished(() => removeDemo(demo));
+    writeFileSync(join(demo.bin, "demo-tool.mjs"), "process.exit(1)");
+    expect(() => checkTools(demo, demo.env)).toThrow('The demo did not start, because "claude"');
   });
 
   it("finds the access file of the display although the home folder is another one", () => {
     const places = placesOf(home);
-    const of = (base: object) => (environmentOf(base, places) as Record<string, string | undefined>).XAUTHORITY;
+    const of = (base: object) => (environmentOf(base, places, "linux") as Record<string, string | undefined>).XAUTHORITY;
     expect(of({ DISPLAY: ":0", HOME: "/home/me" })).toBe(join("/home/me", ".Xauthority"));
     expect(of({ DISPLAY: ":99", HOME: "/home/me", XAUTHORITY: "/tmp/xvfb" })).toBe("/tmp/xvfb");
     expect(of({ HOME: "/home/me" })).toBeUndefined();
@@ -139,6 +191,61 @@ describe("the demo folder", () => {
     expect(existsSync(root)).toBe(false);
     await expect(runInDemo(join(home, "missing"), [])).rejects.toThrow("ENOENT");
     expect(readdirSync(home)).toEqual(["note"]);
+  });
+
+  it("ends every process before it removes the folder when it is interrupted", async ({ onTestFinished }) => {
+    const note = join(home, "note");
+    const task = `const fs = require("node:fs");
+      process.on("SIGTERM", () => {});
+      setInterval(() => {
+        fs.mkdirSync(process.env.WHIPSTER_DEMO + "/late", { recursive: true });
+        fs.writeFileSync(process.argv[1], String(process.pid));
+      }, 20);`;
+    const program = `require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(task)}, process.argv[1]], { detached: true, stdio: "ignore" });
+      setInterval(() => {}, 1000);`;
+    const runner = join(home, "runner.mjs");
+    writeFileSync(runner, `import { existsSync, readFileSync } from "node:fs";
+      import { runInDemo } from ${JSON.stringify(pathToFileURL(resolve("scripts/demo-home.mjs")).href)};
+      const note = ${JSON.stringify(note)};
+      const timer = setInterval(() => {
+        if (existsSync(note) && readFileSync(note, "utf8") !== "") {
+          clearInterval(timer);
+          process.emit("SIGINT");
+        }
+      }, 50);
+      process.exitCode = await runInDemo(process.execPath, ["-e", ${JSON.stringify(program)}, note]);`);
+    const child = spawn(process.execPath, [runner], { env: { ...process.env, TMPDIR: home, TEMP: home, TMP: home }, stdio: "inherit" });
+    const [code] = await once(child, "close");
+    const pid = Number(readFileSync(note, "utf8"));
+    onTestFinished(() => {
+      if (isRunning(pid)) {
+        process.kill(pid, "SIGKILL");
+      }
+    });
+    expect(isRunning(pid)).toBe(false);
+    expect(code).toBe(1);
+    expect(readdirSync(home).toSorted()).toEqual(["note", "runner.mjs"]);
+  });
+});
+
+describe("the processes of the demo", () => {
+  const item = (pid: number, parent: number, started: number, isMarked = false) => ({ pid, parent, started, isMarked });
+  const idsOf = (processes: ReturnType<typeof item>[], known: Map<number, number>) => familyOf(processes, known).map(({ pid }) => pid).toSorted((a, b) => a - b);
+
+  it("finds marked processes and what an ended program started, with all descendants", () => {
+    const processes = [item(30, 20, 120), item(20, 10, 110), item(40, 1, 130), item(50, 1, 90, true), item(51, 50, 95)];
+    expect(idsOf(processes, new Map([[10, 100]]))).toEqual([20, 30, 50, 51]);
+  });
+
+  it("still finds a child after the process between has ended", () => {
+    const known = new Map([[10, 100]]);
+    expect(idsOf([item(20, 10, 110), item(30, 20, 120)], known)).toEqual([20, 30]);
+    expect(idsOf([item(31, 30, 130)], known)).toEqual([31]);
+  });
+
+  it("leaves processes alone that only share a number with the demo", () => {
+    const processes = [item(10, 1, 200), item(11, 10, 210), item(21, 20, 50)];
+    expect(idsOf(processes, new Map([[10, 100], [20, 110]]))).toEqual([]);
   });
 });
 
@@ -208,107 +315,84 @@ describe("the video step", () => {
   });
 });
 
-function startApp(demo: ReturnType<typeof makeDemo>) {
-  const config = new ConfigFile(demo.data, resolve("bridge"));
-  const windows = new SessionWindows(process.platform);
-  const connected = connections(demo.person);
-  const runs = join(demo.data, "runs");
-  const token = "demo";
-  let readings: Readings = {};
-  const refreshLimits = async () => {
-    readings = retainReadings(readings, [["codex", await readCodexLimit(demo.data)], ["grok", await readGrokLimit(demo.data)]]);
-  };
-  const supervisor = new Supervisor({ settings: () => config.settings, onChange: () => {}, onCount: () => {}, now: Date.now, waitMs: 60_000 });
-  const router = new Router({
-    routing: () => config.routing,
-    limits: () => currentLimits(readings, {}, Date.now()),
-    sessions: () => supervisor.snapshot().sessions,
-    inScope: (session) => supervisor.inScope(session),
-    realPath: (path) => (existsSync(path) ? path : null),
-    repoOf: repoOfWorktree,
-    confirm: () => Promise.resolve("nobody"),
-    isKnownCheck: (folder, check) => isAllowedCommand(config.settings, folder, check),
-    rememberCheck: () => {},
-    canLaunch: (client) => connected[client],
-    launch: (job, finish, onPlace) => startJob(job, { folder: runs, runners: {}, timeoutMs: 60_000 }, finish, onPlace),
-    settle: (cwd, place, verdict, seal) => settleChange(runs, cwd, place, verdict, seal),
-    onChange: () => {},
-    waitMs: () => 1000,
-    now: Date.now,
-  });
-  const bridgeHash = createHash("sha256").update(readFileSync(resolve("bridge/whipster-mcp.mjs"))).digest("hex");
-  const server: Server = createBridgeServer({ supervisor, windows, router, token, bridgeHash, onTurnEnd: () => {} });
-  const listening = listen(server).then((port) => writeJson(join(demo.data, "bridge.json"), { port, token }));
-  return { supervisor, router, server, listening, refreshLimits, connected };
-}
-
 describe("the whole demo", () => {
-  it("goes as planned with the real router, bridge, checks and worktrees", { timeout: 180_000 }, async ({ onTestFinished }) => {
-    const demo = makeDemo({ pace: PACE });
-    onTestFinished(() => removeDemo(demo));
-    Object.entries(demo.env).forEach(([name, value]) => vi.stubEnv(name, String(value)));
-    const { supervisor, router, server, listening, refreshLimits, connected } = startApp(demo);
+  it("goes as planned and leaves the repository and npm settings of the user alone", { timeout: 180_000 }, async () => {
+    const own = join(home, "own");
+    mkdirSync(own);
+    gitIn(own, ["init", "-q"]);
+    const settings = join(home, "npmrc");
+    writeFileSync(settings, "script-shell=missing-shell\n");
+    const base = { ...process.env, GIT_DIR: join(own, ".git"), GIT_WORK_TREE: own, NPM_CONFIG_USERCONFIG: settings };
+    const file = join(home, "report.json");
+    expect(await runInDemo(process.execPath, [resolve("electron/test-demo.ts"), file, String(PACE)], { base, pace: PACE })).toBe(0);
+
+    const report: Report = JSON.parse(readFileSync(file, "utf8"));
+    expect(report.connected).toEqual(["claude", "codex", "grok"]);
+    expect(report.problems).toEqual([]);
+    expect(report.sources).toEqual(["codex", "grok"]);
+    expect(report.seen[0]).toBe("npm install express");
+    expect(report.seen[1]).toBe("claude-desktop waiting, codex working, grok working");
+    expect(report.seen[2]).toContain('Check "npm test", attempt 1: passed');
+    expect(report.files).toEqual(Object.assign({}, ...Object.values(TASKS).map(({ files }) => files)));
+    expect(readdirSync(own)).toEqual([".git"]);
+    expect(gitIn(own, ["count-objects"])).toMatch(/^0 objects/u);
+  });
+});
+
+describe("a session of the demo", () => {
+  const consent = { tool_name: "Bash", tool_input: { command: "npm install" } };
+
+  const open = (limitMs?: number) => {
+    mkdirSync(join(home, "projects", "coffee-shop"), { recursive: true });
+    const env = { ...process.env, WHIPSTER_RUN: "", GROK_SESSION_ID: "", WHIPSTER_HOME: home };
+    return openSession("shop", { env, projects: join(home, "projects") }, limitMs);
+  };
+
+  const silentApp = async (onTestFinished: (end: () => void) => void) => {
+    const calls = { opened: 0, ended: 0 };
+    const server = createServer((request, response) => {
+      request.resume();
+      calls.opened += 1;
+      response.on("close", () => {
+        calls.ended += 1;
+      });
+    });
     onTestFinished(() => {
-      router.stopAll();
       server.close();
       server.closeAllConnections();
     });
-    await listening;
-    await refreshLimits();
-    expect(CLIENTS.filter((client) => connected[client])).toEqual(["claude", "codex", "grok"]);
+    await once(server.listen(0, "127.0.0.1"), "listening");
+    writeFileSync(join(home, "bridge.json"), JSON.stringify({ port: (server.address() as AddressInfo).port, token: "demo" }));
+    return calls;
+  };
 
-    const seen: string[] = [];
-    const approval = () => supervisor.snapshot().approvals[0];
-    const change = () => router.snapshot().find(({ decision }) => decision === "wait");
-    const found = <T>(read: () => T | undefined) => vi.waitFor(() => {
-      const value = read();
-      if (value === undefined) {
-        throw new Error(`nothing to click, tasks: ${JSON.stringify(router.snapshot())}`);
-      }
-      return value;
-    }, PATIENCE);
-    const clicks: Record<string, () => Promise<void>> = {
-      [PLACES.allow]: async () => supervisor.decide((await found(approval)).id, "allow"),
-      [PLACES.report]: async () => {
-        const { result } = await found(change);
-        seen.push(result);
-      },
-      [PLACES.accept]: async () => router.decideByUser((await found(change)).id, "accept"),
-      [PLACES.refresh]: refreshLimits,
-      [PLACES.tab("usage")]: () => Promise.resolve(),
-      [PLACES.tab("home")]: () => Promise.resolve(),
-    };
-    const panel = {
-      appears: async (selector: string) => {
-        expect(selector).toBe(PLACES.approval);
-        const { detail } = await found(approval);
-        seen.push(detail);
-        const { sessions } = supervisor.snapshot();
-        seen.push(sessions.map(({ source, state }) => `${source} ${state}`).toSorted().join(", "));
-      },
-      click: (selector: string) => clicks[selector]?.() ?? Promise.reject(new Error(`unknown place ${selector}`)),
-    };
-    const sessions = openSessions(demo);
-    onTestFinished(() => closeSessions(sessions));
-    await play({ steps: STEPS, lengthMs: LENGTH_MS, actions: actionsOf({ demo, sessions, panel }), pace: PACE });
-
-    expect(problemsIn(router.snapshot())).toEqual([]);
-    expect(router.snapshot().map(({ toSource }) => toSource)).toEqual(["codex", "grok"]);
-    expect(seen[0]).toBe("npm install express");
-    expect(seen[1]).toBe("claude-desktop waiting, codex working, grok working");
-    expect(seen[2]).toContain('Check "npm test", attempt 1: passed');
-    const shop = join(demo.projects, "coffee-shop");
-    for (const { files } of Object.values(TASKS)) {
-      for (const [path, content] of Object.entries(files)) {
-        expect(readFileSync(join(shop, path), "utf8")).toBe(content);
-      }
-    }
+  it("ends its hooks when it is closed, also one that waits for a consent", async ({ onTestFinished }) => {
+    const calls = await silentApp(onTestFinished);
+    const shop = open();
+    onTestFinished(() => shop.close());
+    const closing = vi.waitFor(() => expect(calls.opened).toBe(1), PATIENCE).then(() => shop.close());
+    await Promise.all([expect(shop.hook("PermissionRequest", consent)).rejects.toThrow("session of the demo ended"), closing]);
+    await vi.waitFor(() => expect(calls.ended).toBe(1), { timeout: 5000 });
   });
 
-  it("ends the waiting calls of a session that is closed", async ({ onTestFinished }) => {
-    mkdirSync(join(home, "projects", "coffee-shop"), { recursive: true });
-    const shop = openSession("shop", { env: { ...process.env, WHIPSTER_HOME: home }, projects: join(home, "projects") });
+  it("gives up on a hook that does not answer and ends it", { timeout: 20_000 }, async ({ onTestFinished }) => {
+    const calls = await silentApp(onTestFinished);
+    const shop = open(3000);
     onTestFinished(() => shop.close());
+    await expect(shop.hook("PermissionRequest", consent)).rejects.toThrow("no answer in 3000 ms");
+    expect(calls.opened).toBe(1);
+    await vi.waitFor(() => expect(calls.ended).toBe(1), { timeout: 5000 });
+  });
+
+  it("refuses calls after it has ended", { timeout: 20_000 }, async () => {
+    const shop = open();
+    await shop.close();
+    await expect(shop.hook("UserPromptSubmit", { prompt: "x" })).rejects.toThrow("session of the demo ended");
+    await expect(shop.call("send_task", {})).rejects.toThrow("session of the demo ended");
+  });
+
+  it("ends the waiting calls when it is closed", async () => {
+    const shop = open();
     const call = shop.hook("UserPromptSubmit", { prompt: "x" });
     await Promise.all([expect(call).rejects.toThrow("session of the demo ended"), shop.close()]);
   });
