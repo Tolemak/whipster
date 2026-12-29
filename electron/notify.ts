@@ -1,9 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { killTree } from "./jobs.ts";
-import { ONLY_FROM_PATH, programOf } from "./lookup.ts";
+import { ONLY_FROM_PATH, programOf, systemProgram } from "./lookup.ts";
 import type { Message } from "./notices.ts";
 
 const LIMIT_MS = 10_000;
+const KILL_GRACE_MS = 2000;
+const TASKKILL_LIMIT_MS = 5000;
 export const QUEUE_LIMIT = 20;
 
 export interface NotifierOptions {
@@ -12,6 +14,34 @@ export interface NotifierOptions {
   readonly folder: string;
   readonly log: (line: string) => void;
   readonly limitMs?: number;
+  /** Ends a command that reached the time limit. */
+  readonly kill?: (child: ChildProcess) => void;
+}
+
+/** Kills a command and what it started, without waiting for the result. */
+export function killNow(child: ChildProcess, platform = process.platform): void {
+  if (child.pid === undefined) {
+    return;
+  }
+  if (platform === "win32") {
+    const args = ["/pid", String(child.pid), "/T", "/F"];
+    spawn(systemProgram("taskkill", process.env), args, { windowsHide: true, stdio: "ignore", timeout: TASKKILL_LIMIT_MS }).on("error", () => {});
+    return;
+  }
+  try {
+    process.kill(-child.pid, "SIGKILL");
+  } catch {
+    return;
+  }
+}
+
+/** On Windows this has to wait: a taskkill in the background would end together with the app. */
+function killAtQuit(child: ChildProcess): void {
+  if (process.platform === "win32") {
+    killTree(child);
+  } else {
+    killNow(child);
+  }
 }
 
 function isCommand(value: unknown): value is readonly [string, ...string[]] {
@@ -51,7 +81,7 @@ export class Notifier {
     this.isStopped = true;
     this.queue = [];
     if (this.child !== null) {
-      killTree(this.child);
+      killAtQuit(this.child);
     }
   }
 
@@ -107,26 +137,27 @@ export class Notifier {
   }
 
   private follow(child: ChildProcess): void {
-    let isLate = false;
     const limitMs = this.options.limitMs ?? LIMIT_MS;
-    const timer = setTimeout(() => {
-      isLate = true;
-      killTree(child);
+    let lateCause: string | null = null;
+    const end = (cause: string | null) => {
+      clearTimeout(timer);
+      if (this.child === child) {
+        this.finish(lateCause ?? cause);
+      }
+    };
+    let timer = setTimeout(() => {
+      lateCause = `it reached the time limit of ${limitMs / 1000} s`;
+      timer = setTimeout(() => end(null), KILL_GRACE_MS);
+      (this.options.kill ?? killNow)(child);
     }, limitMs);
     this.child = child;
     child.on("error", (error) => {
       if (child.pid === undefined) {
-        clearTimeout(timer);
-        this.finish(causeOf(error));
+        end(causeOf(error));
       }
     });
     child.on("exit", (code, signal) => {
-      clearTimeout(timer);
-      if (isLate) {
-        this.finish(`it reached the time limit of ${limitMs / 1000} s`);
-      } else {
-        this.finish(code === 0 ? null : `it ended with ${signal === null ? `exit code ${code}` : `signal ${signal}`}`);
-      }
+      end(code === 0 ? null : `it ended with ${signal === null ? `exit code ${code}` : `signal ${signal}`}`);
     });
   }
 

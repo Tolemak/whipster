@@ -1,8 +1,9 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Message } from "./notices.ts";
-import { Notifier, QUEUE_LIMIT } from "./notify.ts";
+import { killNow, Notifier, QUEUE_LIMIT, type NotifierOptions } from "./notify.ts";
 import { makeHome, removeHome } from "./test-home.ts";
 
 const WAIT = { timeout: 30_000, interval: 20 };
@@ -23,6 +24,24 @@ const timer = setInterval(() => {
   }
 }, 20);
 `;
+const STUBBORN = `
+process.on("SIGTERM", () => {});
+require("node:fs").writeFileSync(process.argv[1] + "/pid", String(process.pid));
+setInterval(() => {}, 1000);
+`;
+const QUIT = `
+import { existsSync, readFileSync } from "node:fs";
+const [module, folder, script] = process.argv.slice(1);
+const { Notifier } = await import(module);
+const notifier = new Notifier({ command: () => [process.execPath, "-e", script, folder], folder, log: console.error });
+notifier.send([{ title: "Whipster", text: "one", kind: "waiting" }]);
+setInterval(() => {
+  if (existsSync(folder + "/pid") && readFileSync(folder + "/pid", "utf8") !== "") {
+    notifier.stop();
+    process.exit();
+  }
+}, 20);
+`;
 
 let home: string;
 let command: unknown;
@@ -31,7 +50,20 @@ const log = vi.fn<(line: string) => void>();
 const message = (text: string): Message => ({ title: "Whipster", text, kind: "waiting" });
 const node = (script: string, ...args: string[]) => [process.execPath, "-e", script, home, ...args];
 const marks = (name: string) => (existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8").length : 0);
-const make = (limitMs?: number) => new Notifier({ command: () => command, folder: home, log, ...(limitMs === undefined ? {} : { limitMs }) });
+const make = (more: Partial<NotifierOptions> = {}) => new Notifier({ command: () => command, folder: home, log, ...more });
+const stubbornPid = () => Number(marks("pid") === 0 ? 0 : readFileSync(join(home, "pid"), "utf8"));
+const isAlive = (pid: number) => {
+  try {
+    return pid > 0 && process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
+const endStubborn = () => {
+  if (isAlive(stubbornPid())) {
+    process.kill(stubbornPid(), "SIGKILL");
+  }
+};
 
 beforeEach(() => {
   home = makeHome("notify");
@@ -42,6 +74,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   notifier.stop();
+  endStubborn();
   await removeHome(home);
 });
 
@@ -128,7 +161,7 @@ it("survives a command that ends without reading its input", async () => {
 });
 
 it("stops a command at the time limit and then runs the next one", async () => {
-  notifier = make(1500);
+  notifier = make({ limitMs: 1500 });
   command = node(HOLD);
   notifier.send([message("stuck")]);
   await vi.waitFor(() => expect(marks("started")).toBe(1), WAIT);
@@ -156,4 +189,46 @@ it("drops what waits once the command is turned off or the app quits", async () 
   notifier.send([message("late")]);
   expect(existsSync(join(home, "late.json"))).toBe(false);
   expect(log).not.toHaveBeenCalled();
+});
+
+it("leaves no command behind when the app ends right after it stops the notifier", async () => {
+  const module = new URL("notify.ts", import.meta.url).href;
+  const app = spawnSync(process.execPath, ["--input-type=module", "-e", QUIT, module, home, STUBBORN], { encoding: "utf8", timeout: WAIT.timeout });
+  expect(app).toMatchObject({ status: 0 });
+  expect(stubbornPid()).toBeGreaterThan(0);
+  await vi.waitFor(() => expect(isAlive(stubbornPid())).toBe(false), { timeout: 5000, interval: 20 });
+});
+
+it("goes on when a command outlives its kill, and its late end changes nothing", async () => {
+  const kill = vi.fn<NonNullable<NotifierOptions["kill"]>>();
+  notifier = make({ limitMs: 1500, kill });
+  command = node(HOLD);
+  notifier.send([message("stuck")]);
+  await vi.waitFor(() => expect(marks("started")).toBe(1), WAIT);
+  command = node(HOLD.replaceAll('"/', '"/second-'));
+  notifier.send([message("second"), message("third")]);
+  await vi.waitFor(() => expect(marks("second-started")).toBe(1), WAIT);
+  command = node(SAVE);
+  const hasEnded = new Promise((resolve) => {
+    kill.mock.calls[0]?.[0].once("exit", resolve);
+  });
+  writeFileSync(join(home, "go"), "");
+  await hasEnded;
+  expect(notifier).toMatchObject({ isBusy: true, queue: [message("third")] });
+  expect(log.mock.calls).toEqual([[expect.stringContaining("time limit")]]);
+  writeFileSync(join(home, "second-go"), "");
+  await vi.waitFor(() => expect(existsSync(join(home, "third.json"))).toBe(true), WAIT);
+  expect(log).toHaveBeenCalledTimes(1);
+});
+
+it.each(["win32", "linux"] as const)("runs the next command after a stubborn one was killed the way of %s, even where that way fails", async (platform) => {
+  notifier = make({ limitMs: 1500, kill: (child) => killNow(child, platform) });
+  command = node(STUBBORN);
+  notifier.send([message("stuck")]);
+  await vi.waitFor(() => expect(stubbornPid()).toBeGreaterThan(0), WAIT);
+  command = node(SAVE);
+  notifier.send([message("next")]);
+  await vi.waitFor(() => expect(existsSync(join(home, "next.json"))).toBe(true), WAIT);
+  expect(isAlive(stubbornPid())).toBe((platform === "win32") !== (process.platform === "win32"));
+  expect(log.mock.calls).toEqual([[expect.stringContaining("time limit")]]);
 });
