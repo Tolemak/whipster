@@ -19,6 +19,8 @@
 - A report says when Whipster could not compare the project files before and after a run.
 - The README and the guide lead to a first session step by step and say what was tried with real tools.
 - A decision about a change now rates the task by itself: accepted, rework or rejected. A task that was sent back stays rework after a later accept, and `rate_task` can no longer turn rework or rejected into accepted. It still adds the cause and a note. The report asks for a rating only where one is missing.
+- Notices can reach you outside the panel, also without a window: Whipster gives each one as JSON to a command you set as `notify` in `config.json`. It names only the project and what waits. Off by default, see [the guide](docs/headless.md#notices-through-your-own-command).
+- One notification when a session at work has been silent for 10 minutes, and one reminder when a session or a change has waited for you for 15 minutes. New activity in the session starts both times again.
 - `list_agents` names the folder a session may send work from and the length limits of a task and a check. When one is too long, the refusal gives its real length.
 
 ## 0.2.0 - 2026-12-24

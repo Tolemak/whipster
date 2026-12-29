@@ -1,6 +1,7 @@
 import type { Answer } from "./history.ts";
 import { asString } from "./json.ts";
 import { clientOf, updateWait, waitFrom, type Readings } from "./limits.ts";
+import { QUIET_AFTER_MINUTES } from "./live.ts";
 import { isInside, isSafeCall } from "./policy.ts";
 import type { Counter } from "./shift.ts";
 import { applyTasks, openTasks } from "./tasks.ts";
@@ -16,7 +17,6 @@ const INACTIVE_AFTER_MS = 2 * 60 * 60 * 1000;
 const DETAIL_LIMIT = 2000;
 const MINUTE_MS = 60_000;
 const SLEEP_GAP_MS = 5 * MINUTE_MS;
-const QUIET_AFTER_MINUTES = 10;
 const TOO_FAST_FOR_WORK_MS = 60_000;
 const LOCAL_LINE = /whipster:local:[ \t]*(\S[^\r\n]*)/iu;
 const FENCED_CODE = /```[\s\S]*?```/gu;
@@ -335,7 +335,7 @@ export class Supervisor {
     let changed = false;
     for (const session of this.sessions.values()) {
       const known = this.silences.get(session.id);
-      const watched = session.state === "working" && session.transcript !== "";
+      const watched = session.state !== "idle" && session.transcript !== "";
       const written = watched ? activityAt(session.transcript) : known?.written;
       const seen = written === undefined || written === known?.written ? session.lastSeen : Math.max(session.lastSeen, written);
       const lastSeen = Math.min(seen, now);
@@ -352,7 +352,7 @@ export class Supervisor {
         continue;
       }
       const minutes = Math.floor(quiet / MINUTE_MS);
-      const quietMinutes = watched && minutes >= QUIET_AFTER_MINUTES ? minutes : 0;
+      const quietMinutes = watched && session.state === "working" && minutes >= QUIET_AFTER_MINUTES ? minutes : 0;
       const isLimited = session.limit?.isBack === false;
       const isBusy = isAsked || hasTask || isLimited || (alive && session.state !== "idle");
       const inactive = quiet >= INACTIVE_AFTER_MS && !isBusy;

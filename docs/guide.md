@@ -20,6 +20,9 @@ To see it without any agent, run `npm run demo` in a second terminal while Whips
 
 - Collects sessions from Claude Code, Codex, Grok and OpenCode in one panel.
 - Approves listed commands such as `npm test` and `git status`, and reads inside the project. Other requests wait in the panel for your click, with a system notification when the panel is hidden. When the panel is in the background, Whipster also sends one notification per change awaiting your decision, waiting session, exhausted limit, session error or unread report left with an idle lead. Existing events stay silent at startup.
+  - One more notification comes when a session at work has been silent for 10 minutes. Whipster sees this only for tools that report a log file of the session, so not for OpenCode. A session that waits for its usage limit does not count as silent.
+  - One reminder comes when a session or a change has waited for you for 15 minutes. New activity in the session starts both times again.
+  - [Your own command](headless.md#notices-through-your-own-command) can carry all of these outside the computer. It is off by default.
 - Shows when an open Claude Code session stopped on its usage limit and when the limit resets, if Claude Code gives the time (not in 0.2.0 yet).
   - One notification says that the limit is back, also after Whipster restarts. If the panel is in front, only the panel shows it. Whipster never resumes the session; you do.
   - After a restart it knows only sessions whose process it can still see. If a hook ran while Whipster was closed, it forgets the saved sessions.

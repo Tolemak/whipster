@@ -39,6 +39,10 @@ export class ConfigFile {
     this.save();
   }
 
+  get notify(): unknown {
+    return this.raw.notify;
+  }
+
   roles(): ReadonlyMap<string, () => string> | null {
     const folder = this.settings.rolesDir;
     if (folder === undefined) {

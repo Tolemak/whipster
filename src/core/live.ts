@@ -2,6 +2,9 @@ import { isForUser, type Routing } from "./flow.ts";
 import { isOpen, type RouterTask } from "./ledger.ts";
 import type { Session } from "./types.ts";
 
+export const QUIET_AFTER_MINUTES = 10;
+export const REMIND_AFTER_MINUTES = 15;
+
 type Listed = Pick<Session, "id"> & Partial<Pick<Session, "state" | "lastSeen" | "inactive">>;
 
 type Stage = "waiting" | "working" | "queued" | "ended";

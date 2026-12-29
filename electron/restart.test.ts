@@ -252,7 +252,7 @@ it("tells once after a restart that a limit is back", async ({ onTestFinished })
   const second = restart(home, undefined, later);
   await second.post("");
   const back = settleLimits(second, {});
-  expect(limitNotices(back, "en")).toEqual([{ title: "Whipster · claude-other", body: MESSAGES.en.alerts.limitBack }]);
+  expect(limitNotices(back, "en")).toMatchObject([{ title: "Whipster · claude-other", body: MESSAGES.en.alerts.limitBack }]);
   expect(settleLimits(second, {})).toEqual([]);
 
   const third = restart(home, undefined, later);

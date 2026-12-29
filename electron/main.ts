@@ -32,6 +32,7 @@ import { loginStart, runsHeadless, startsHidden, toolsToConnect, writeEntry } fr
 import { CatWindow } from "./cat-window.ts";
 import { ConfigFile } from "./config.ts";
 import { settleChange, startJob } from "./jobs.ts";
+import { Notifier } from "./notify.ts";
 import { ProjectNames } from "./projects.ts";
 import { createBridgeServer, dropSession, forgetClosed, listen, screenSpawn, settleLimits } from "./server.ts";
 import { keeper, readJson, writeJson } from "./store.ts";
@@ -79,6 +80,7 @@ let prices: Prices = {};
 let pricesAt = 0;
 let routerConnected = routerConnections(places.home);
 const newNotices = notices();
+const notifier = new Notifier({ command: () => config.notify, folder: places.data, log: (line) => console.error(line) });
 const shown = new Set<Notification>();
 let language: Lang | undefined;
 let quitting = false;
@@ -267,9 +269,7 @@ function broadcast(): void {
   for (const window of BrowserWindow.getAllWindows()) {
     window.webContents.send("state", current);
   }
-  if (!headless) {
-    notify(newNotices(current, currentLanguage()));
-  }
+  notify(newNotices(current, currentLanguage()));
 }
 
 function currentLanguage(): Lang {
@@ -277,13 +277,14 @@ function currentLanguage(): Lang {
 }
 
 function notify(fresh: readonly Notice[]): void {
+  notifier.send(fresh.map(({ message }) => message));
   if (headless || fresh.length === 0 || (panel?.isVisible() === true && panel.isFocused())) {
     return;
   }
   panel?.flashFrame(true);
   if (Notification.isSupported()) {
-    for (const options of fresh) {
-      const notice = new Notification(options);
+    for (const { title, body } of fresh) {
+      const notice = new Notification({ title, body });
       shown.add(notice);
       notice.on("click", openPanel);
       notice.on("close", () => shown.delete(notice));
@@ -488,6 +489,7 @@ async function start(): Promise<void> {
     forgetClosed({ supervisor, windows, router });
     supervisor.refresh(activityAt);
     checkLimits();
+    notify(newNotices(state(), currentLanguage()));
   }, REFRESH_MS);
   setInterval(() => void refreshLimits(), LIMITS_EVERY_MS);
   setInterval(() => void usage().catch(() => {}), USAGE_EVERY_MS);
@@ -524,6 +526,7 @@ app.on("second-instance", (_event, argv) => {
 });
 app.on("before-quit", () => {
   quitting = true;
+  notifier.stop();
   router.stopAll();
 });
 app.on("window-all-closed", () => {});

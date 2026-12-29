@@ -330,6 +330,13 @@
         }
       }
     },
+    "notify": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Your command for notices: the program and its arguments, not a shell line. For every notice it gets one JSON object with title, text and kind on its standard input and has 10 seconds. Empty means off.",
+      "examples": [["/home/me/bin/whipster-notice"]]
+    },
     "commands": {
       "type": "object",
       "description": "Your own background commands. Words {folder}, {run}, {brief}, {check}, {output}, {model} and {effort} are filled in. An empty {model} or {effort} is left out with the flag before it. Print one JSON object with optional tokens (number), stopReason (null, max-turns, permission, limit or timeout), tests (pass, fail, not run when the check could not start, or none), limit (nonempty text when out of quota), worktree (absolute path), removed (true if deleted) and report paths. Exit with a nonzero code on failure.",

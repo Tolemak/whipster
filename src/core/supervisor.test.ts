@@ -303,6 +303,13 @@ describe("silence", () => {
     expect(session()).toMatchObject({ quietMinutes: 0, transcript: "/log" });
   });
 
+  it("takes a growing transcript of a waiting session as activity, not as silence", async () => {
+    await fire("Notification", { transcript_path: "/log" });
+    now += 30 * MINUTE;
+    supervisor.refresh(() => now - 12 * MINUTE);
+    expect(session()).toMatchObject({ state: "waiting", lastSeen: now - 12 * MINUTE, quietMinutes: 0 });
+  });
+
   it("ignores finished agents and tools without a transcript", async () => {
     await fire("UserPromptSubmit");
     now += 30 * MINUTE;
