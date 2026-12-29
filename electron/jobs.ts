@@ -865,11 +865,28 @@ function listed(lines: string): string {
   return firstOf(lines.split("\n").filter((line) => line !== ""), LISTED).join("\n");
 }
 
+async function canContinue(root: string, job: Job): Promise<boolean> {
+  const inside = await git(job.cwd, ["rev-parse", "--show-prefix"]);
+  try {
+    const isTop = (await git(job.place, ["rev-parse", "--show-prefix"])) === "";
+    if (!isTop || (await sharedOf(job.place)) !== (await sharedOf(root)) || !statSync(join(job.place, inside)).isDirectory()) {
+      return false;
+    }
+    await git(job.place, ["status", "--porcelain", "--untracked-files=no"]);
+    await baseOf(root, job.place);
+    await linkShared(job, job.place, inside);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function change(run: Run): Promise<JobResult> {
   const { job, options, name, onPlace } = run;
   const root = await rootOf(job.cwd);
   await checkShared(job);
-  if (job.notes !== "" && job.place !== "" && isInside(job.place, options.folder)) {
+  const isAgain = (job.notes !== "" || job.unfinished === true) && job.place !== "" && isInside(job.place, options.folder);
+  if (isAgain && (await canContinue(root, job))) {
     onPlace(job.place);
     return changeIn(job.place, root, true, run);
   }
@@ -877,7 +894,11 @@ async function change(run: Run): Promise<JobResult> {
   await makeCopy(root, copy, options.platform);
   onPlace(copy);
   try {
-    return await changeIn(copy, root, false, run);
+    if (!isAgain) {
+      return await changeIn(copy, root, false, run);
+    }
+    const result = await changeIn(copy, root, false, { ...run, job: { ...job, place: "" } });
+    return existsSync(job.place) ? { ...result, report: `${result.report}\n\nThe work started again from the last commit.${kept(job.place)}` } : result;
   } catch (error) {
     const isUntouched = await baseOf(root, copy).then(async (base) => base === (await headOf(copy)), () => false);
     const { isGone, note } = isUntouched ? await removeCopy(options.folder, root, copy, options.platform) : STAYS;
@@ -943,7 +964,7 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
   const head = await headOf(copy);
   const { tracked, added } = await changes();
   if (head === base && tracked === "" && added === "") {
-    const { isGone, note } = isAgain && failure !== null ? STAYS : await removeCopy(options.folder, root, copy, options.platform);
+    const { isGone, note } = isAgain && job.notes !== "" && failure !== null ? STAYS : await removeCopy(options.folder, root, copy, options.platform);
     return { failure, stopReason, checkFailure, tokens, report: `${report}\n\nNo files were changed.${note}`, place: isGone ? "" : copy };
   }
   const commits = head === base ? [] : [`The agent committed its work in the worktree, up to ${head.slice(0, 12)}.`];

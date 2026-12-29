@@ -19,6 +19,7 @@
 - A report says when Whipster could not compare the project files before and after a run.
 - The README and the guide lead to a first session step by step and say what was tried with real tools.
 - A decision about a change now rates the task by itself: accepted, rework or rejected. A task that was sent back stays rework after a later accept, and `rate_task` can no longer turn rework or rejected into accepted. It still adds the cause and a note. The report asks for a rating only where one is missing.
+- When a background task with a check stops at a usage limit, the next agent continues in the same worktree and is told to review the unfinished work first. Until now it started over and used the limit twice. If the worktree is gone or cannot be used, the task starts again from the last commit. After a timeout the changes can be sent back or rejected, but not accepted. Agents with their own command work as before.
 - `list_agents` names the folder a session may send work from and the length limits of a task and a check. When one is too long, the refusal gives its real length.
 
 ## 0.2.0 - 2026-12-24

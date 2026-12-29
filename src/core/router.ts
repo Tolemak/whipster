@@ -90,7 +90,7 @@ const PLAIN_PATH = /^(?![\\/]|[a-z]:)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$))[^\r\n*?"<>
 export const LOCAL_MARK = "whipster:local:";
 const RUN_SESSION = "background:";
 const RUN_TOOLS: ReadonlySet<string> = new Set(["list_agents", "send_task", "wait_for_result", "decide_change"]);
-const RECOVERABLE: ReadonlySet<Failure> = new Set(["check", "check-not-run", "no-report", "restart"]);
+const RECOVERABLE: ReadonlySet<Failure> = new Set(["check", "check-not-run", "no-report", "restart", "timeout"]);
 const TREE_TOTAL = 16;
 const TREE_OPEN = 8;
 const MAY_PASS_ON = "This task may pass work on to other agents.";
@@ -1048,7 +1048,9 @@ export class Router {
       this.close(task, "setup", ROLE_CHANGED);
       return;
     }
-    this.replace({ ...task, waitUntil: undefined, state: "working", toSource: source, startedAt: this.options.now() });
+    const continues = task.unfinished === true && !this.hasOwnCommand(source) && this.options.realPath(task.place) !== null;
+    const place = task.unfinished === true && !continues && task.notes === "" ? "" : task.place;
+    this.replace({ ...task, waitUntil: undefined, state: "working", toSource: source, startedAt: this.options.now(), place, unfinished: continues || undefined });
     const pool = this.poolOf(task);
     const choice = pool === undefined ? { model: "", effort: null } : choiceFor(pool, source, task.difficulty);
     const token = task.delegate && pool?.delegate === true ? newToken() : "";
@@ -1064,17 +1066,18 @@ export class Router {
       check: task.check,
       ...(choice.model === "" ? {} : { model: choice.model }),
       ...(choice.effort === null ? {} : { effort: choice.effort }),
-      place: task.place,
+      place,
       notes: task.notes,
+      ...(continues ? { unfinished: true } : {}),
       judges: false,
       output: task.output,
       share: task.share,
       ...(token === "" ? {} : { token }),
     };
-    const onPlace = (place: string) => {
+    const onPlace = (next: string) => {
       const current = this.find(task.id);
       if (current !== undefined) {
-        this.replace({ ...current, place });
+        this.replace({ ...current, place: next, unfinished: next === current.place ? current.unfinished : undefined });
       }
     };
     this.running.set(task.id, this.options.launch(job, (result) => this.ended(task.id, result), onPlace));
@@ -1106,7 +1109,7 @@ export class Router {
     const isRedo = found.notes !== "";
     const place = left === "" && isRedo && failure !== null ? found.place : left;
     const spent = tokens === null ? found.tokens : (found.tokens ?? 0) + tokens;
-    const task = { ...found, place, tokens: spent, checkFailure };
+    const task = { ...found, place, unfinished: undefined, tokens: spent, checkFailure };
     if (!isOpen(found)) {
       this.replace({ ...task, result: shorten(`${found.result}\n\n${text}`) });
       return;
@@ -1122,7 +1125,10 @@ export class Router {
       this.record(task, failure, tokens, true);
       const note = `${task.toSource} did not finish (${stopReason ?? failure}): ${shorten(text, EARLIER_LIMIT)}`;
       const earlier = joined(task.earlier, note, place === "" ? "" : `Its changes are in ${place}`);
-      const moved: RouterTask = { ...task, checkFailure: undefined, state: "queued", failed, startedAt: null, place: isRedo ? place : "", earlier };
+      const isKept = (failure === "limit" || found.unfinished === true) && place !== "" && task.check !== "" && !this.hasOwnCommand(task.toSource);
+      const moved: RouterTask = {
+        ...task, checkFailure: undefined, state: "queued", failed, startedAt: null, place: isRedo || isKept ? place : "", unfinished: isKept || undefined, earlier,
+      };
       if (!isNested(task)) {
         this.replace(moved);
         this.dispatch();
@@ -1285,7 +1291,7 @@ export class Router {
     }
     this.decided(task, "redo");
     this.judges.delete(task.id);
-    const again = ratedByDecision({ ...task, checkFailure: undefined, state: "queued", failure: null, stopReason: null, decision: null, rounds: task.rounds + 1, notes, returned: false, waitSince: undefined, waitUntil: undefined, startedAt: null, endedAt: null });
+    const again = ratedByDecision({ ...task, checkFailure: undefined, state: "queued", failure: null, stopReason: null, decision: null, unfinished: task.failure === "timeout" || undefined, rounds: task.rounds + 1, notes, returned: false, waitSince: undefined, waitUntil: undefined, startedAt: null, endedAt: null });
     if (free === undefined) {
       this.replace(again);
       this.dispatch();
@@ -1414,7 +1420,11 @@ export class Router {
   }
 
   private canShare(source: Source, share: readonly string[]): boolean {
-    return share.length === 0 || this.options.runners?.()[clientOf(source)] === undefined;
+    return share.length === 0 || !this.hasOwnCommand(source);
+  }
+
+  private hasOwnCommand(source: Source): boolean {
+    return this.options.runners?.()[clientOf(source)] !== undefined;
   }
 
   private canPassOn(source: Source, check: string, output: string): boolean {
@@ -1607,7 +1617,7 @@ export class Router {
   }
 
   private pending(task: RouterTask): RouterTask {
-    const recover = task.failure !== null && RECOVERABLE.has(task.failure);
+    const recover = task.failure !== null && RECOVERABLE.has(task.failure) && !(task.failure === "timeout" && this.hasOwnCommand(task.toSource));
     if (task.decision !== "wait" && !(recover && task.decision === null && task.check !== "" && task.place !== "")) {
       return task;
     }

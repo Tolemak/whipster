@@ -13,6 +13,8 @@ export interface Job {
   readonly effort?: string;
   readonly place: string;
   readonly notes: string;
+  /** The worktree in `place` holds the work of a stopped run. */
+  readonly unfinished?: boolean;
   readonly judges: boolean;
   readonly output?: string;
   readonly share?: readonly string[];
@@ -44,6 +46,9 @@ const BRIDGE_TOOLS = ["list_agents", "send_task", "wait_for_result", "decide_cha
 const LEADING =
   "You lead this task. You may pass parts of it on to other agents with list_agents and send_task of the whipster MCP server. Wait for every part with wait_for_result before you end, because ending stops the unfinished ones. Check their reports yourself. You may only send a change back, with decide_change, verdict redo and notes; accepting and rejecting is for your lead. A part without check and output reads your current folder, uncommitted changes included; a part with check or output starts from the project itself, a check from its last commit, and does not see them. Return one report for the whole task.";
 const ALONE = "Do the whole task yourself; the Whipster tools are not available in this run.";
+
+const UNFINISHED =
+  "The work in this folder is unfinished. An earlier run made it and was stopped by a usage limit or a timeout, so nobody has checked it. Review it first (git status, git diff and the new files), correct what is wrong, then continue from it.";
 
 const CHECK_TOKEN = /"[^"]*"|'[^']*'|&&|[^"'&]+|["'&]/gu;
 const ESCAPED_QUOTE = /\\["']/u;
@@ -201,10 +206,12 @@ export function briefOf(job: Job, isHere = false, isOwn = false): string {
   };
   const shared = (job.share ?? []).length === 0 ? "" : `\n${sharedNote(job.share ?? [])}`;
   const rule = `${rules[modeOf(job)]}${modeOf(job) === "edit" ? shared : ""}`;
-  const where = isHere ? "is already in this folder" : `is in ${job.place}; read it there and start from it`;
+  const away = job.place === "" ? "is no longer available" : `is in ${job.place}; read it there and start from it`;
+  const where = isHere ? "is already in this folder" : away;
   const notes = job.notes === "" ? "" : `\n\nAn earlier attempt ${where}. It was sent back with these notes:\n${job.notes}`;
+  const unfinished = isHere && job.unfinished === true ? `\n\n${UNFINISHED}` : "";
   const leading = job.token === undefined ? ALONE : LEADING;
-  return `${job.text}${notes}\n\n${leading}\n\nWork only in the current folder. Never commit or change branches. ${rule}
+  return `${job.text}${notes}${unfinished}\n\n${leading}\n\nWork only in the current folder. Never commit or change branches. ${rule}
 Run each shell command alone. Do not use cd or Set-Location or chain commands with ; or &&. Headless runs cannot ask for approval.
 End with a short report: what you did, what you could not check and what is left.\n`;
 }
@@ -232,5 +239,5 @@ export function verdictIn(text: string): Verdict | null {
 }
 
 export function retryOf(job: Job, output: string): string {
-  return `${briefOf(job, true)}\nAn earlier attempt is already in this folder, but the check failed. Fix the cause, not the tests, unless a test is wrong. The end of the output:\n\n${output}\n`;
+  return `${briefOf({ ...job, unfinished: false }, true)}\nAn earlier attempt is already in this folder, but the check failed. Fix the cause, not the tests, unless a test is wrong. The end of the output:\n\n${output}\n`;
 }

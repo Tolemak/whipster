@@ -107,6 +107,8 @@ export interface RouterTask {
   readonly earlier: string;
   readonly failed: readonly Source[];
   readonly place: string;
+  /** Set while `place` holds the work of a stopped run, which the next run continues there. */
+  readonly unfinished?: boolean | undefined;
   readonly decision: Verdict | "wait" | null;
   readonly override?: string;
   readonly checkFailure?: CheckFailure | undefined;
@@ -216,6 +218,7 @@ function parseTask(value: unknown): RouterTask | null {
     earlier: asString(raw.earlier),
     failed: SOURCES.filter((source) => asArray(raw.failed).includes(source)),
     place: asString(raw.place),
+    ...(raw.unfinished === true ? { unfinished: true } : {}),
     decision: oneOf([...VERDICTS, "wait"], raw.decision),
     ...(asString(raw.override) === "" ? {} : { override: asString(raw.override) }),
     ...(checkFailure === undefined ? {} : { checkFailure }),
