@@ -75,7 +75,7 @@ export function describeCheck(failure: CheckFailure): string {
   return `${where}\n${title}\n${output || "(no output)"}`;
 }
 
-/** When the agent of a task ended because Whipster was closing, and the tokens of that run. */
+/** When the run of a task was cut off because Whipster was closing, and the tokens of that run. */
 export interface Stopped {
   readonly at: number;
   readonly tokens: number | null;
@@ -96,7 +96,7 @@ export interface RouterTask {
   readonly to: string;
   readonly toSource: Source;
   readonly wanted: Source | null;
-  /** The agents that the approval named. Only they may take the task once it waits for a limit reset. */
+  /** The agents that the approval named. Only they may take the task once it waits for a limit reset or was open over a restart. */
   readonly approved?: readonly Source[];
   readonly flow: string;
   readonly pool: string;
@@ -123,8 +123,12 @@ export interface RouterTask {
   readonly unfinished?: boolean | undefined;
   /** Set only in the state of a closed Whipster: no agent works on the open task any more, so the next start may go on with it. */
   readonly stopped?: Stopped | undefined;
+  /** Set instead of `stopped` when the task must not go on. Apart from it, because a version that knows only `stopped` would resume the task. */
+  readonly cutOff?: Stopped | undefined;
   /** Set once the task returned to the queue after its run was interrupted. This happens only once. */
   readonly resumed?: boolean;
+  /** Set once the task was read from the saved queue. */
+  readonly restored?: boolean;
   readonly decision: Verdict | "wait" | null;
   readonly override?: string;
   readonly checkFailure?: CheckFailure | undefined;
@@ -202,7 +206,7 @@ function parseTask(value: unknown): RouterTask | null {
   const [fromSource, toSource, state] = [oneOf(SOURCES, raw.fromSource), oneOf(SOURCES, raw.toSource), oneOf(TASK_STATES, raw.state)];
   const id = asString(raw.id);
   const checkFailure = parseCheckFailure(raw.checkFailure);
-  const stopped = parseStopped(raw.stopped);
+  const [stopped, cutOff] = [parseStopped(raw.stopped), parseStopped(raw.cutOff)];
   if (id === "" || fromSource === null || toSource === null || state === null) {
     return null;
   }
@@ -237,7 +241,9 @@ function parseTask(value: unknown): RouterTask | null {
     place: asString(raw.place),
     ...(raw.unfinished === true ? { unfinished: true } : {}),
     ...(stopped === undefined ? {} : { stopped }),
+    ...(cutOff === undefined ? {} : { cutOff }),
     ...(raw.resumed === true ? { resumed: true } : {}),
+    ...(raw.restored === true ? { restored: true } : {}),
     decision: oneOf([...VERDICTS, "wait"], raw.decision),
     ...(asString(raw.override) === "" ? {} : { override: asString(raw.override) }),
     ...(checkFailure === undefined ? {} : { checkFailure }),

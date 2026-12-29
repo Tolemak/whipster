@@ -115,12 +115,12 @@ Zadania w tle przetrwają aktualizację i planowany restart. Gdy wybierzesz **Qu
 
 - Przerwane zadanie wraca do kolejki pod tym samym numerem, z tą samą rolą, trudnością, komendą sprawdzającą i wspólnymi folderami, przed zadaniami wysłanymi później. Pierwszeństwo ma agent, który je zaczął, a w zbiorniku, który pyta, mogą je wziąć tylko agenci wymienieni w zgodzie.
 - Zadanie z komendą sprawdzającą toczy się dalej w tym samym worktree, a zadanie z `output` w tym samym folderze. Agent dowiaduje się, że praca jest nieskończona i trzeba ją najpierw przejrzeć. Zadanie, które tylko czyta, zaczyna się od nowa, podobnie jak zadanie agenta z własną komendą; raport podaje wtedy worktree, który po nim został.
-- Zadania w kolejce zachowują swoje miejsce. Przerwany przebieg jest w wynikach raz, jako **zamknięty Whipster**, i nie zużywa rundy poprawek.
+- Zadania w kolejce zachowują swoje miejsce i obowiązuje je ta sama zasada dotycząca zgody. Przerwany przebieg jest w wynikach raz, jako **zamknięty Whipster**, i nie zużywa rundy poprawek.
 - Prowadzący wywołuje `wait_for_result` z tym samym numerem. Jeśli czeka, gdy Whipster się zamyka, dostaje taką wskazówkę.
 
 Zadanie kończy się jako nieukończone, gdy:
 
-- Whipster uległ awarii, został zabity albo agent nie skończył na czas. Stary agent może jeszcze pracować, więc nic nie rusza w jego worktree. Po awarii lub zabiciu kończą się też zadania w kolejce, oprócz tych, które czekają na odnowienie limitu. Zamknięcie systemu Windows i instalator, który zamyka Whipstera siłą, działają jak zabicie, więc najpierw sam zamknij Whipstera.
+- Whipster uległ awarii, został zabity albo agent nie skończył na czas. W systemie Windows wystarczy, że nic nie potwierdza końca wszystkich jego procesów. Stary agent może jeszcze pracować, więc nic nie rusza w jego worktree. Po awarii lub zabiciu kończą się też zadania w kolejce, oprócz tych, które czekają na odnowienie limitu. Zamknięcie systemu Windows i instalator, który zamyka Whipstera siłą, działają jak zabicie, więc najpierw sam zamknij Whipstera.
 - raz już wróciło do kolejki i znowu zostało przerwane.
 - jest częścią przekazaną przez inne zadanie albo trafiło do otwartej sesji.
 - nie ma już jego worktree lub folderu projektu albo zmieniła się jego rola. Raport mówi, co się stało.

@@ -100,20 +100,25 @@ interface Run {
   readonly onPlace: (place: string) => void;
 }
 
-export function killTree(child: ChildProcess): void {
-  if (child.pid === undefined || (IS_WINDOWS && child.exitCode !== null)) {
-    return;
+function taskkill({ pid, exitCode }: ChildProcess): boolean {
+  const args = ["/pid", String(pid), "/T", "/F"];
+  return exitCode === null && spawnSync(systemProgram("taskkill", process.env), args, { windowsHide: true, timeout: TASKKILL_LIMIT_MS }).status === 0;
+}
+
+/** Stops a process and its children. False on Windows without a confirmation that all of them ended; elsewhere the group shows it later. */
+export function killTree(child: ChildProcess): boolean {
+  if (child.pid === undefined) {
+    return true;
   }
   if (IS_WINDOWS) {
-    spawnSync(systemProgram("taskkill", process.env), ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: TASKKILL_LIMIT_MS });
-    return;
+    return taskkill(child);
   }
   const group = -child.pid;
   try {
     process.kill(group, "SIGTERM");
   } catch {
     child.kill();
-    return;
+    return true;
   }
   schedule(() => {
     try {
@@ -122,6 +127,7 @@ export function killTree(child: ChildProcess): void {
       return;
     }
   }, KILL_GRACE_MS).unref();
+  return true;
 }
 
 function isAlive({ pid, exitCode, signalCode }: ChildProcess): boolean {
@@ -199,7 +205,9 @@ function execute(
     let closing: NodeJS.Timeout | undefined;
     let isOver = false;
     const stop = () => {
-      killTree(child);
+      if (!killTree(child)) {
+        survived.add(signal);
+      }
       closing = schedule(() => {
         if (isAlive(child)) {
           survived.add(signal);

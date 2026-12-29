@@ -115,12 +115,12 @@ Background tasks survive an update or a planned restart. When you choose **Quit*
 
 - An interrupted task returns to the queue under the same id, with the same role, difficulty, check and shared folders, ahead of tasks sent later. The agent that began it goes first, and in a pool that asks only agents named in the approval can take it.
 - A task with a check continues in the same worktree, and one with `output` in the same folder. The agent is told that the work is unfinished and must be reviewed first. A task that only reads starts again, and so does one of an agent with its own command; the report then names the worktree it left.
-- Queued tasks keep their place. The interrupted run is in the results once, as **Whipster closed**, and uses up no round of corrections.
+- Queued tasks keep their place, and the same rule about the approval holds for them. The interrupted run is in the results once, as **Whipster closed**, and uses up no round of corrections.
 - The lead calls `wait_for_result` with the same id. A lead that is waiting while Whipster closes is told to do so.
 
 A task ends as not finished instead when:
 
-- Whipster crashed, was killed or the agent did not end in time. The old agent may still be working, so nothing starts in its worktree. Queued tasks end too after a crash or a kill, except those that wait for a limit reset. Shutting down Windows, or an installer that closes Whipster by force, counts as a kill, so quit Whipster first.
+- Whipster crashed, was killed or the agent did not end in time. On Windows it is enough that nothing confirms the end of all its processes. The old agent may still be working, so nothing starts in its worktree. Queued tasks end too after a crash or a kill, except those that wait for a limit reset. Shutting down Windows, or an installer that closes Whipster by force, counts as a kill, so quit Whipster first.
 - it had already returned once and was interrupted again.
 - it is a part passed on by another task, or was handed to an open session.
 - its worktree or project folder is gone, or its role has changed. The report says which.

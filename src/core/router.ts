@@ -111,6 +111,7 @@ const WITHDRAWN =
 const SENDER_CLOSED = "The session that sent this task was closed.";
 const GONE = "The folder you work in is gone, so a part cannot read it.";
 const RESTARTED = "Whipster was restarted during this task, so it went on in a new run.";
+const KEPT_CHANGE = "Whipster is closing, so this change was not sent back. It waits for a decision after the next start.";
 const ROLE_CHANGED = "The role of this task was changed or removed while it waited, or Whipster cannot confirm that it is the approved one, so the task was not started. Send it again if it is still needed.";
 
 type Requirements = Pick<RouterTask, "share" | "delegate" | "check" | "output">;
@@ -282,7 +283,7 @@ export class Router {
     const found = parseTasks(tasks);
     this.sequence = Math.max(Number.isSafeInteger(last) ? Number(last) : 0, ...found.map(({ id }) => Number(id) || 0));
     this.history = parseHistory(history, options.now());
-    this.tasks = found.map(({ stopped, ...task }) => this.pending(isOpen(task) ? this.reopened(task, stopped) : task));
+    this.tasks = found.map(({ stopped, cutOff, ...task }) => this.pending(isOpen(task) ? this.reopened(task, stopped, cutOff) : task));
     this.tasks.filter(isInQueue).forEach(({ id }) => this.kept.add(id));
     this.asleep = this.kept.size > 0;
     if (found.some(isOpen)) {
@@ -305,9 +306,17 @@ export class Router {
   }
 
   saved(): object {
-    const stopped = { at: this.options.now(), tokens: null };
-    const tasks = this.stopping ? this.tasks.map((task) => (isInQueue(task) ? { ...task, stopped } : task)) : this.tasks;
+    const tasks = this.stopping ? this.tasks.map((task) => this.marked(task)) : this.tasks;
     return { last: this.sequence, tasks, history: this.history };
+  }
+
+  private marked(task: RouterTask): RouterTask {
+    const closed: Stopped = { at: this.options.now(), tokens: null };
+    if (isInQueue(task)) {
+      return { ...task, stopped: closed };
+    }
+    const isMarked = task.stopped !== undefined || task.cutOff !== undefined;
+    return isOpen(task) && !isMarked ? { ...task, cutOff: closed } : task;
   }
 
   async call(session: Caller, tool: string, args: JsonObject, signal?: AbortSignal): Promise<{ text: string; error: boolean }> {
@@ -1086,6 +1095,9 @@ export class Router {
   }
 
   private start(task: RouterTask, source: Source): void {
+    if (this.stopping) {
+      return;
+    }
     this.kept.delete(task.id);
     if (task.workdir !== undefined && this.options.realPath(task.workdir) === null) {
       this.close(task, "setup", GONE);
@@ -1173,12 +1185,13 @@ export class Router {
     const { tokens, place: left, isAlive } = result;
     const isOwn = this.hasOwnCommand(task.toSource);
     const mayReturn = !isNested(task) && task.resumed !== true && isAlive !== true;
+    const run: Stopped = { at: this.options.now(), tokens };
     this.replace({
       ...task,
       place: isOwn || (left === "" && task.notes !== "") ? task.place : left,
       earlier: isOwn ? this.withPlace(task.earlier, left) : task.earlier,
       tokens: tokens === null ? task.tokens : (task.tokens ?? 0) + tokens,
-      ...(mayReturn ? { stopped: { at: this.options.now(), tokens } } : {}),
+      ...(mayReturn ? { stopped: run } : { cutOff: run }),
     });
   }
 
@@ -1349,6 +1362,10 @@ export class Router {
     if (notes === "") {
       throw new RouterError("Give notes: what is wrong and what done looks like.");
     }
+    if (this.stopping && isNested(task)) {
+      this.replace({ ...task, earlier: joined(task.earlier, KEPT_CHANGE) });
+      return new RouterError(KEPT_CHANGE);
+    }
     const isLast = task.rounds >= MAX_ROUNDS;
     const heirs = isLast ? [] : this.heirs({ ...task, waitSince: undefined }, this.moment());
     const nested = isNested(task);
@@ -1406,10 +1423,11 @@ export class Router {
     if (pool === undefined) {
       return [];
     }
+    const isBound = task.waitSince !== undefined || task.resumed === true || task.restored === true;
     return this.recipients(pool, task.fromSource, moment).filter(
       (source) =>
         (task.wanted === null || task.wanted === source) &&
-        ((task.waitSince === undefined && task.resumed !== true) || task.approved === undefined || task.approved.includes(source)) &&
+        (!isBound || task.approved === undefined || task.approved.includes(source)) &&
         !task.failed.includes(source) &&
         this.canTake(source, task),
     );
@@ -1718,13 +1736,13 @@ export class Router {
     return { ...task, decision: "wait" };
   }
 
-  private reopened(task: RouterTask, stopped: Stopped | undefined): RouterTask {
+  private reopened(task: RouterTask, stopped?: Stopped, cutOff?: Stopped): RouterTask {
     if (isInQueue(task)) {
       const isWithinDay = task.waitSince !== undefined && (task.waitUntil ?? task.waitSince) <= task.waitSince + DAY_MS;
-      return stopped !== undefined || isWithinDay ? task : this.interrupted(task);
+      return stopped !== undefined || isWithinDay ? { ...task, restored: true } : this.interrupted(task);
     }
     const mayReturn = stopped !== undefined && task.background && !isNested(task) && task.resumed !== true;
-    return mayReturn ? this.requeued(task, stopped) : this.interrupted(task);
+    return mayReturn ? this.requeued(task, stopped) : this.interrupted(task, stopped ?? cutOff);
   }
 
   private requeued(task: RouterTask, { at, tokens }: Stopped): RouterTask {
@@ -1735,10 +1753,10 @@ export class Router {
     };
   }
 
-  private interrupted(task: RouterTask): RouterTask {
-    this.record(task, "restart");
+  private interrupted(task: RouterTask, { at, tokens }: Stopped = { at: this.options.now(), tokens: null }): RouterTask {
+    this.record(task, "restart", tokens, false, at);
     const result = joined("Whipster was closed before this task ended.", task.result);
-    return { ...task, state: "failed", failure: "restart", decision: null, result, endedAt: this.options.now() };
+    return { ...task, state: "failed", failure: "restart", decision: null, result, endedAt: at };
   }
 
   private remember(added: Partial<History>): void {

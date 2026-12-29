@@ -2248,6 +2248,46 @@ describe("a planned restart", () => {
     expect(job(2)).toMatchObject({ place, unfinished: true, notes: "Finish it" });
   });
 
+  it("records a second interruption with its tokens and end, without the time Whipster was closed", async () => {
+    await send({ check: "npm test" });
+    await restart({ 0: { place, tokens: 5 } });
+    router.resume();
+    now += 1000;
+    const saved = await close({ 1: { place, tokens: 7 } });
+    const ended = now;
+    expect(saved.tasks[0]).not.toHaveProperty("stopped");
+    now += 60_000;
+    router = open(saved);
+    expect(task()).toMatchObject({ state: "failed", failure: "restart", tokens: 12, endedAt: ended });
+    expect(task()).not.toHaveProperty("cutOff");
+    expect(router.past().runs).toMatchObject([{ tokens: 5, moved: true }, { failure: "restart", moved: false, at: ended, ms: 1000, tokens: 7 }]);
+  });
+
+  it.each([
+    ["had a process that was still alive", { 0: { place, isAlive: true, tokens: 7 } }, 7],
+    ["did not end in time", {}, null],
+  ])("records the end of a run that %s, and does not offer it to a version that would resume it", async (_name, left, tokens) => {
+    await send({ check: "npm test" });
+    now += 1000;
+    const saved = await close(left, 60);
+    const ended = now;
+    expect(saved.tasks[0]).not.toHaveProperty("stopped");
+    now += 60_000;
+    router = open(saved);
+    expect(task()).toMatchObject({ state: "failed", failure: "restart", endedAt: ended });
+    expect(router.past().runs).toMatchObject([{ at: ended, ms: 1000, tokens }]);
+  });
+
+  it("reads the end of a second interruption that is marked as stopped", async () => {
+    await send({ check: "npm test" });
+    const saved = await close({ 0: { place, tokens: 7 } });
+    const ended = now;
+    now += 60_000;
+    router = open({ ...saved, tasks: saved.tasks.map((item) => Object.assign({}, item, { resumed: true })) });
+    expect(task()).toMatchObject({ state: "failed", failure: "restart", endedAt: ended });
+    expect(router.past().runs).toMatchObject([{ at: ended, ms: 0, tokens: 7 }]);
+  });
+
   it("does not spend that one return on a second restart before the task started again", async () => {
     await send({ check: "npm test" });
     await restart({ 0: { place } });
@@ -2464,6 +2504,53 @@ describe("a planned restart", () => {
     expect(task()).toMatchObject({ state: "failed", failure: "nobody" });
   });
 
+  describe("a queued task that the user approved for one agent", () => {
+    const only = (paused: "codex" | "grok"): Routing => ({ ...flow({ ask: true }), paused: [paused] });
+    const queued = async () => {
+      routing = only("grok");
+      await send();
+      await send({ check: "npm test" });
+      expect(task("2")).toMatchObject({ state: "queued", approved: ["codex"] });
+      expect(task("2")?.waitSince).toBeUndefined();
+      await restart({ 0: { failure: null } });
+    };
+
+    it("does not go to another one when the pool changed over the restart", async () => {
+      await queued();
+      routing = only("codex");
+      router.resume();
+      expect(clients()).toEqual(["codex"]);
+      expect(task("2")).toMatchObject({ state: "failed", failure: "nobody" });
+    });
+
+    it("does not go to another one after its first run failed", async () => {
+      await queued();
+      router.resume();
+      routing = flow({ ask: true });
+      end(1, { failure: "agent" });
+      expect(clients()).toEqual(["codex", "codex"]);
+      expect(task("2")).toMatchObject({ state: "failed", failure: "agent" });
+    });
+
+    it("keeps to the approval over further restarts", async () => {
+      await queued();
+      router.resume();
+      end(1, { place });
+      router = open(written());
+      routing = only("codex");
+      expect((await decide("redo", "Add prices", "2")).text).toContain("Nobody can correct this change now");
+      expect(clients()).toEqual(["codex", "codex"]);
+    });
+
+    it("still goes to the approved one", async () => {
+      await queued();
+      routing = flow({ ask: true });
+      limits = { codex: 30, grok: 90 };
+      router.resume();
+      expect(clients()).toEqual(["codex", "codex"]);
+    });
+  });
+
   it.each([
     ["interrupted", { 0: { place } }, "1"],
     ["queued", { 0: { failure: null } }, "2"],
@@ -2530,6 +2617,63 @@ describe("a planned restart", () => {
     expect(task("2")).toMatchObject({ state: "failed", failure: "restart", decision: "wait", place });
     expect(clients()).toEqual(["codex", "grok", "codex"]);
     expect(job(2)?.token).not.toBe(job(0)?.token);
+  });
+
+  describe("a judge that answers redo while Whipster closes", () => {
+    const REDO = { failure: null, report: "Add prices\nVERDICT: redo" };
+
+    it("starts nothing for a part, whose change waits for a decision after the next start", async () => {
+      routing = parseRouting({
+        active: "f",
+        flows: [{
+          id: "f",
+          main: "claude-desktop",
+          pools: [
+            { name: "team", providers: ["codex"], ask: false, background: true, delegate: true },
+            { name: "code", providers: ["claude-cli"], ask: false, background: true, decider: "grok" },
+          ],
+        }],
+      });
+      runners = { codex: OWN };
+      await send({ kind: "team", delegate: true });
+      await router.call({ ...worker, id: "background:1" }, "send_task", { kind: "code", task: "Part", check: "npm run known" });
+      end(1, { place });
+      expect(job(2)).toMatchObject({ judges: true, client: "grok" });
+      await restart({ 0: {}, 2: REDO });
+      expect(launch).toHaveBeenCalledTimes(3);
+      expect(task("2")).toMatchObject({ state: "done", failure: null, decision: "wait", rounds: 0, place, earlier: expect.stringContaining("Add prices") });
+      expect(task("2")?.earlier).toContain("Whipster is closing");
+      expect(task("2")?.earlier).not.toContain("No agent is free");
+      expect(router.past().decisions).toEqual([]);
+      router.resume();
+      expect((await decide("redo", "Add prices", "2")).error).toBe(false);
+      expect(job(4)).toMatchObject({ client: "claude", place, notes: "Add prices" });
+    });
+
+    it("sends the task back after the next start", async () => {
+      routing = flow({ decider: "grok" });
+      await send({ to: "codex", check: "npm test" });
+      end(0, { place });
+      await restart({ 1: REDO });
+      expect(launch).toHaveBeenCalledTimes(2);
+      expect(task()).toMatchObject({ state: "queued", rounds: 1 });
+      router.resume();
+      expect(job(2)).toMatchObject({ client: "codex", place, notes: expect.stringContaining("Add prices") });
+    });
+  });
+
+  it("starts no part when the closing begins while the part is being stored", async () => {
+    routing = flow({ delegate: true });
+    runners = { codex: OWN };
+    router = open(undefined, () => {
+      if (router?.snapshot().length === 2) {
+        router.stopAll();
+      }
+    });
+    await send({ to: "codex", delegate: true });
+    await router.call({ ...worker, id: "background:1" }, "send_task", { kind: "code", task: "Part", to: "grok" });
+    expect(router.snapshot()).toHaveLength(2);
+    expect(launch).toHaveBeenCalledTimes(1);
   });
 
   it("ends a task in an open session, as before", async () => {

@@ -31,7 +31,7 @@ export interface JobResult {
   readonly place: string;
   readonly seal?: string;
   readonly checkFailure?: CheckFailure | undefined;
-  /** Set when the agent was stopped but some of its processes did not end in time. */
+  /** Set when the agent was stopped but some of its processes did not end in time, or nothing confirms that they ended. */
   readonly isAlive?: boolean;
 }
 
