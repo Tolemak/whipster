@@ -14,7 +14,7 @@
 4. Otwórz **Pulpit**. Sesja jest w części **Pracuje**, dopóki nie skończy tury, a potem w **Zakończone sesje**.
 5. Na start zgody i bicz działają tylko w Claude Desktop. Dla innych narzędzi zaznacz **Obsługuj zgody** i **Używaj bicza** w **Ustawieniach**, w części **Zgody i bicz**. Grok nie ma zgód.
 
-Żeby zobaczyć działanie bez agenta, przy otwartym Whipsterze uruchom `npm run demo` w drugim terminalu. Potrzebujesz do tego [źródeł](../README.pl.md#instalacja); instalator tego nie zawiera.
+Żeby zobaczyć działanie bez agenta, uruchom `npm ci` i `npm run demo`. Pokaz trwa 60 sekund, z wymyślonymi agentami i w folderze tymczasowym, i nie rusza Twoich ustawień. Potrzebujesz do tego [źródeł](../README.pl.md#instalacja); instalator tego nie zawiera.
 
 ## Co robi
 

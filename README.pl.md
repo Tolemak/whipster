@@ -42,7 +42,7 @@ npm start
 
 Na start zgody i bicz działają tylko w Claude Desktop. Dla innych narzędzi, także dla Claude Code w terminalu, zaznacz **Obsługuj zgody** i **Używaj bicza** w **Ustawieniach**, w części **Zgody i bicz**. Grok nie ma zgód.
 
-Żeby wypróbować Whipstera bez agenta, potrzebujesz źródeł: przy otwartym Whipsterze uruchom `npm run demo` w drugim terminalu.
+Żeby wypróbować Whipstera bez agenta, potrzebujesz źródeł: uruchom `npm ci` i `npm run demo`. Pokaz trwa 60 sekund, z wymyślonymi agentami i w folderze tymczasowym.
 
 ## Co robi
 

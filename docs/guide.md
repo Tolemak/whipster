@@ -14,7 +14,7 @@
 4. Open **Dashboard**. The session is under **At work** until its turn ends, then under **Finished sessions**.
 5. Approvals and the whip start on only for Claude Desktop. For other tools, tick **Handle approvals** and **Use the whip** in **Settings**, under **Approvals and whip**. Grok has no approvals.
 
-To see it without any agent, run `npm run demo` in a second terminal while Whipster is open. You need the [sources](../README.md#install) for this; the installer does not include it.
+To see it without any agent, run `npm ci` and `npm run demo`. It plays 60 seconds with made-up agents in a temporary folder and leaves your settings alone. You need the [sources](../README.md#install) for this; the installer does not include it.
 
 ## What it does
 

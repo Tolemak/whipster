@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `npm run demo` starts its own Whipster and plays 60 seconds with made-up agents: a consent, a task passed on, its checked result and a switch to another agent near a usage limit. It works in a temporary folder and no longer needs Whipster open in another terminal.
 - **Waiting for you** holds and counts only what you decide: approvals and changes of pools where you decide. Changes left to an agent are in a closed list, **Undecided changes of agents**, where you can still decide about each one or reject all.
 - A task shows a short title, which agents now give in `send_task`. The full text opens on a click.
 - Sessions, tasks and the figures next to the catgirl are named after the Git repository, also in a worktree. The full path is in the tooltip.
