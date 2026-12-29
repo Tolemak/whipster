@@ -10,6 +10,8 @@ const INIT_TRIES = 3;
 
 export const GIT_SETUP_MS = (INIT_TRIES + 2) * GIT_CALL_MS;
 
+export const PRIVATE_MODE = process.platform === "win32" ? 0o666 : 0o700;
+
 export const makeHome = (name: string): string => mkdtempSync(join(tmpdir(), `whipster-${name}-`));
 
 export const removeHome = (home: string): Promise<void> => rm(home, REMOVAL);

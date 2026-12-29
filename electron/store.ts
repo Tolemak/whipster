@@ -17,9 +17,9 @@ export function readJson(path: string): JsonObject {
   return value;
 }
 
-export function makePrivateFolder(path: string): void {
+export function makePrivateFolder(path: string, platform = process.platform): void {
   mkdirSync(path, { recursive: true, mode: 0o700 });
-  if (process.platform === "win32") {
+  if (platform === "win32") {
     return;
   }
   try {

@@ -1,5 +1,5 @@
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   plugins: [react()],
@@ -12,6 +12,7 @@ export default defineConfig({
           name: "electron",
           environment: "node",
           include: ["electron/**/*.test.ts"],
+          exclude: [...configDefaults.exclude, ...(process.platform === "win32" ? ["**/*.posix.test.ts"] : [])],
           env: {
             GIT_CONFIG_GLOBAL: "/dev/null",
             GIT_CONFIG_NOSYSTEM: "1",
@@ -31,7 +32,7 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["{src,electron}/**/*.{ts,tsx}"],
-      exclude: ["**/*.test.{ts,tsx}", "src/main.tsx", "src/cat.tsx", "electron/{main,preload,cat-window,test-home}.ts", "src/tolemak-bar/**"],
+      exclude: ["**/*.test.{ts,tsx}", "src/main.tsx", "src/cat.tsx", "electron/{main,preload,cat-window,test-home,test-jobs}.ts", "src/tolemak-bar/**"],
       reporter: ["text", "cobertura"],
       thresholds: { lines: 80, functions: 80, branches: 80, statements: 80 },
     },

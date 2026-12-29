@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { build } from "vite";
 import { describe, expect, it } from "vitest";
+import { withGitBash } from "./check.ts";
 import { makeHome, removeHome } from "./test-home.ts";
 
 describe("release", () => {
@@ -39,7 +40,7 @@ describe("release", () => {
     }
   });
 
-  it.runIf(process.platform === "linux")("prints and saves only installer hashes when a previous checksum list exists", async () => {
+  it("prints and saves only installer hashes when a previous checksum list exists", async () => {
     const workflow = readFileSync(".github/workflows/release.yml", "utf8");
     const command = workflow.match(/- run: (sha256sum .+)/u)?.[1];
     if (!command) {
@@ -53,9 +54,11 @@ describe("release", () => {
       for (const name of installers) {
         writeFileSync(join(cwd, name), name);
       }
-      const log = execFileSync("bash", ["-eo", "pipefail", "-c", command], { cwd, encoding: "utf8" });
+      const env = withGitBash(process.env, process.platform);
+      const log = execFileSync("bash", ["-eo", "pipefail", "-c", command], { cwd, env, encoding: "utf8" });
       expect(log).toBe(readFileSync(list, "utf8"));
-      expect(log.trim().split("\n").sort()).toEqual(
+      const hashes = process.platform === "win32" ? log.replaceAll(" *", "  ") : log;
+      expect(hashes.trim().split("\n").sort()).toEqual(
         installers.map((name) => `${createHash("sha256").update(name).digest("hex")}  ${name}`).sort(),
       );
     } finally {

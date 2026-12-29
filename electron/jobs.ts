@@ -122,9 +122,9 @@ export function killTree(child: ChildProcess): void {
   }, KILL_GRACE_MS).unref();
 }
 
-function makePrivate(folder: string): void {
+function makePrivate(folder: string, platform = process.platform): void {
   mkdirSync(folder, { recursive: true, mode: PRIVATE });
-  if (!IS_WINDOWS) {
+  if (platform !== "win32") {
     chmodSync(folder, PRIVATE);
   }
 }
@@ -137,13 +137,13 @@ function isEmptyFolder(path: string): boolean {
   }
 }
 
-function prepare(folder: string): void {
-  makePrivate(folder);
+function prepare(folder: string, platform = process.platform): void {
+  makePrivate(folder, platform);
   const usual = join(dirname(folder), "no-hooks");
   if (dirname(noHooks.folder) === dirname(usual) && isEmptyFolder(noHooks.folder)) {
     return;
   }
-  makePrivate(usual);
+  makePrivate(usual, platform);
   noHooks.folder = isEmptyFolder(usual) ? usual : mkdtempSync(`${usual}-`);
 }
 
@@ -833,7 +833,7 @@ export async function settleChange(
   seal?: string,
   platform?: NodeJS.Platform,
 ): Promise<string> {
-  prepare(folder);
+  prepare(folder, platform);
   const root = await rootOf(cwd);
   const file = join(folder, `change-${randomBytes(4).toString("hex")}.patch`);
   const found = await writePatch(root, cwd, place, file);
@@ -1016,8 +1016,8 @@ async function runHere(run: Run): Promise<FiledResult> {
 
 async function perform(run: Run): Promise<FiledResult> {
   const { job, options, brief, temp } = run;
-  prepare(options.folder);
-  makePrivate(temp);
+  prepare(options.folder, options.platform);
+  makePrivate(temp, options.platform);
   try {
     if (job.judges) {
       return await judge(run);

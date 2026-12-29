@@ -27,9 +27,9 @@ export class ConfigFile {
   private raw: JsonObject = {};
   private text = "";
 
-  constructor(folder: string, bridge: string) {
+  constructor(folder: string, bridge: string, platform = process.platform) {
     this.path = join(folder, "config.json");
-    makePrivateFolder(folder);
+    makePrivateFolder(folder, platform);
     copyFileSync(join(bridge, SCHEMA), join(folder, SCHEMA));
     if (existsSync(this.path)) {
       this.load();

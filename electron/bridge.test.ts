@@ -599,7 +599,7 @@ describe("integrations", () => {
     expect(message).toHaveLength(1024 * 1024);
   }, 20_000);
 
-  it.skipIf(process.platform === "win32")("stops listening to a command that ran out of time", async () => {
+  it("stops listening to a command that ran out of time", async () => {
     const mark = join(home, "closed");
     writeFileSync(join(home, "child.mjs"), `
       import { writeFileSync } from "node:fs";
@@ -607,12 +607,16 @@ describe("integrations", () => {
       setInterval(() => process.stdout.write("still here"), 50);
       setTimeout(() => process.exit(), 15000);
     `);
+    writeFileSync(join(home, "launcher.mjs"), `
+      import { spawn } from "node:child_process";
+      spawn(process.execPath, ["child.mjs"], { stdio: ["ignore", "inherit", "inherit"], detached: true, windowsHide: true }).unref();
+    `);
     writeFileSync(join(home, "parent.mjs"), `
       import { spawn } from "node:child_process";
-      spawn(process.execPath, ["child.mjs"], { stdio: ["ignore", "inherit", "inherit"], detached: true });
+      spawn(process.execPath, ["launcher.mjs"], { stdio: ["ignore", "inherit", "inherit"] });
       setInterval(() => {}, 1000);
     `);
-    await expect(runCommand("node parent.mjs", home, 2000)).rejects.toThrow("Command timed out");
+    await expect(runCommand("node parent.mjs", home, 4000)).rejects.toThrow("Command timed out");
     await vi.waitFor(() => expect(existsSync(mark)).toBe(true), 10_000);
   }, 20_000);
 
