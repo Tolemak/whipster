@@ -1,4 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
+import { lstatSync, unlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { createServer, type IncomingMessage, type Server } from "node:http";
 import { normalize } from "../src/core/normalize.ts";
 import { asObject, asString } from "../src/core/json.ts";
@@ -8,7 +10,8 @@ import type { RouterTask } from "../src/core/ledger.ts";
 import type { Caller, Router } from "../src/core/router.ts";
 import { keyOf, type Supervisor } from "../src/core/supervisor.ts";
 import { clientOf } from "../src/core/limits.ts";
-import { CLIENTS, type Client, type Session } from "../src/core/types.ts";
+import { readJson, writeJson } from "./store.ts";
+import { CLIENTS, SOURCES, type Client, type Session } from "../src/core/types.ts";
 import type { SessionWindows } from "./windows.ts";
 import { belongsToFolder, copyOf, isOpening, repoOfWorktree } from "./worktree.ts";
 
@@ -39,12 +42,65 @@ async function readBody(request: IncomingMessage): Promise<string> {
 }
 
 export interface Bridge {
+  readonly bindings?: string;
   readonly supervisor: Supervisor;
   readonly windows: SessionWindows;
   readonly router: Router;
   readonly token: string;
   readonly bridgeHash: string;
   readonly onTurnEnd: (client: Client, hitLimit: boolean) => void;
+}
+
+async function restoreBindings({ bindings, windows, supervisor }: Bridge): Promise<void> {
+  if (!bindings) {
+    return;
+  }
+  try {
+    const { version, sessions } = readJson(bindings);
+    if (version !== 1 || !Array.isArray(sessions)) {
+      return;
+    }
+    const rows = sessions.map(asObject).map(({ id, cwd, folder, isSettled, pid, birth, lastSeen }) => {
+      const source = SOURCES.find((name) => asString(id).startsWith(name + ":"));
+      if (!source || typeof id !== "string" || typeof cwd !== "string" || typeof folder !== "string" ||
+        typeof isSettled !== "boolean" || typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 ||
+        typeof birth !== "string" || !birth || typeof lastSeen !== "number") {
+        throw new Error("Invalid session binding");
+      }
+      return { id, source, cwd, folder, isSettled, pid, birth, lastSeen };
+    });
+    await windows.restore(rows);
+    const missed = join(dirname(bindings), "sessions.missed");
+    if (lstatSync(missed, { throwIfNoEntry: false })) {
+      rows.forEach(({ id }) => windows.forget(id));
+      writeJson(bindings, { version: 1, sessions: [] });
+      unlinkSync(missed);
+      return;
+    }
+    for (const { id, source, cwd, folder, isSettled, lastSeen } of rows) {
+      if (windows.isTracked(id)) {
+        supervisor.restore({ id, source, cwd, lastSeen, state: "idle", inactive: true, tasks: [], whips: 0, armed: false, transcript: "", quietMinutes: 0 }, { folder, isSettled });
+      }
+    }
+  } catch {
+    return;
+  }
+}
+
+function saveBindings({ bindings, windows, supervisor }: Bridge): void {
+  if (!bindings) {
+    return;
+  }
+  const sessions = supervisor.snapshot().sessions.flatMap(({ id, cwd, lastSeen }) => {
+    const owner = windows.identity(id);
+    const opening = supervisor.opening(id);
+    return owner && opening ? [{ id, cwd, lastSeen, ...opening, ...owner }] : [];
+  });
+  try {
+    writeJson(bindings, { version: 1, sessions });
+  } catch {
+    return;
+  }
 }
 
 export function dropSession(id: string, { windows, router }: Pick<Bridge, "windows" | "router">): void {
@@ -66,13 +122,14 @@ export async function screenSpawn(session: Session, { windows, router }: Pick<Br
   return reason !== null && (await windows.hosts(session.id, ROUTER_PROGRAM)) ? reason : null;
 }
 
-async function sessionsOf(client: Client, pid: number, cwd: string, { supervisor, windows }: Bridge): Promise<readonly Session[]> {
-  const sessions = supervisor.snapshot().sessions.filter(({ source }) => clientOf(source) === client);
-  const ids = await windows.match(
-    pid,
-    sessions.map(({ id }) => id),
-  );
-  if (ids === null) {
+function sessionsOf(client: Client, { supervisor }: Bridge): readonly Session[] {
+  return supervisor.snapshot().sessions.filter(({ source }) => clientOf(source) === client);
+}
+
+function callersOf(ids: readonly string[] | null, owners: ReadonlyMap<string, string>, sessions: readonly Session[], cwd: string, windows: SessionWindows): readonly Session[] {
+  const same = new Set(sessions.map(({ id }) => id).filter((id) => owners.get(id) === windows.ownerOf(id)));
+  const isCurrent = ids?.length === 0 ? same.size === sessions.length : ids?.every((id) => same.has(id));
+  if (ids === null || !isCurrent) {
     return [];
   }
   const near = sessions.filter((session) =>
@@ -108,7 +165,10 @@ async function route(client: Client, payload: unknown, bridge: Bridge, signal: A
       : bridge.router.call({ ...runSession(task), workdir: copyOf(task.cwd, asString(raw.cwd), task.place) }, asString(raw.tool), asObject(raw.args), signal);
   }
   forgetClosed(bridge);
-  const found = await sessionsOf(client, Number(raw.pid), asString(raw.cwd), bridge);
+  const owners = new Map(sessionsOf(client, bridge).map(({ id }) => [id, bridge.windows.ownerOf(id)]));
+  const ids = await bridge.windows.match(Number(raw.pid), [...owners.keys()]);
+  forgetClosed(bridge);
+  const found = callersOf(ids, owners, sessionsOf(client, bridge), asString(raw.cwd), bridge.windows);
   const [match] = found;
   if (match === undefined || found.length > 1) {
     if (raw.tool === "send_task") {
@@ -118,6 +178,7 @@ async function route(client: Client, payload: unknown, bridge: Bridge, signal: A
   }
   const session = bridge.supervisor.notice(match);
   const opened = bridge.supervisor.openingOf(session.id, asString(raw.cwd), isOpening);
+  saveBindings(bridge);
   const away = repoOfWorktree(session.cwd) === null ? session : { ...session, home: opened };
   const caller = belongsToFolder(session.cwd, opened) ? { ...session, root: opened } : away;
   return bridge.router.call(caller, asString(raw.tool), asObject(raw.args), signal);
@@ -127,6 +188,7 @@ async function answer(
   request: IncomingMessage,
   bridge: Bridge,
   signal: AbortSignal,
+  ready: Promise<void>,
 ): Promise<{ status: number; body: string }> {
   const { supervisor, windows, router, token } = bridge;
   const client = CLIENTS.find((name) => request.url === `/hook/${name}` || request.url === `/router/${name}`);
@@ -137,13 +199,20 @@ async function answer(
     return { status: 404, body: "" };
   }
   const payload: unknown = JSON.parse(await readBody(request));
+  await ready;
   if (request.url === `/router/${client}`) {
     const reply = await route(client, payload, bridge, signal);
     return { status: 200, body: JSON.stringify(withWarning(reply, client, payload, bridge.bridgeHash)) };
   }
   const event = normalize(client, String(request.headers["x-entrypoint"] ?? ""), payload);
   if (event !== null) {
-    await windows.remember(keyOf(event), event.pid, event.kind === "start");
+    if (await windows.remember(keyOf(event), event.pid, event.kind === "start")) {
+      supervisor.reopen(keyOf(event));
+    }
+    for (const id of windows.confirm(keyOf(event))) {
+      windows.forget(id);
+      supervisor.forget(id);
+    }
     if (event.kind === "stop" || event.kind === "limit" || event.kind === "error") {
       bridge.onTurnEnd(client, event.kind === "limit");
     }
@@ -160,15 +229,18 @@ async function answer(
       dropSession(keyOf(event), { windows, router });
     }
   }
-  const reply = event === null ? null : formatReply(client, await supervisor.handle(event, signal));
+  const pending = event === null ? null : supervisor.handle(event, signal);
+  saveBindings(bridge);
+  const reply = pending === null ? null : formatReply(client, await pending);
   return { status: 200, body: reply === null ? "" : JSON.stringify(reply) };
 }
 
 export function createBridgeServer(bridge: Bridge): Server {
+  const ready = restoreBindings(bridge);
   return createServer((request, response) => {
     const gone = new AbortController();
     response.on("close", () => gone.abort());
-    answer(request, bridge, gone.signal).then(
+    answer(request, bridge, gone.signal, ready).then(
       ({ status, body }) => response.writeHead(status, { "content-type": "application/json" }).end(body),
       () => response.writeHead(400).end(),
     );

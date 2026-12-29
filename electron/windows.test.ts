@@ -84,6 +84,37 @@ describe("SessionWindows", () => {
     expect(windows.isTracked("claude-desktop:away")).toBe(false);
   });
 
+  it("matches a session only while its process has the same start time", async () => {
+    const list = (birth: string) => `10 5 node.exe\n5 3 ${birth}claude.exe\n`;
+    const runner = vi.fn<Run>().mockResolvedValue(list("@123 "));
+    const windows = new SessionWindows("win32", runner, () => true);
+    const id = "claude-desktop:s";
+    await windows.restore([{ id, pid: 5, birth: "123" }]);
+    await expect(windows.match(10, [id])).resolves.toEqual([id]);
+    runner.mockResolvedValue(list(""));
+    await expect(windows.match(10, [id])).resolves.toEqual([]);
+    expect(windows.isTracked(id)).toBe(true);
+    runner.mockResolvedValue(list("@456 "));
+    await expect(windows.match(10, [id])).resolves.toEqual([]);
+    expect(windows.isTracked(id)).toBe(false);
+    expect(windows.isClosed(id)).toBe(true);
+    await windows.remember(id, 10);
+    await expect(windows.match(10, [id])).resolves.toEqual([id]);
+    expect(windows.isTracked(id)).toBe(true);
+  });
+
+  it("reads the parents of the caller again on every match", async () => {
+    const agents = "5 3 claude.exe\n7 3 claude.exe\n";
+    const runner = vi.fn<Run>().mockResolvedValue(`10 5 node.exe\n${agents}`);
+    const windows = new SessionWindows("win32", runner, () => true);
+    const ids = ["claude-desktop:a", "claude-desktop:b"];
+    await windows.remember("claude-desktop:a", 5);
+    await windows.remember("claude-desktop:b", 7);
+    await expect(windows.match(10, ids)).resolves.toEqual(["claude-desktop:a"]);
+    runner.mockResolvedValue(`10 7 node.exe\n${agents}`);
+    await expect(windows.match(10, ids)).resolves.toEqual(["claude-desktop:b"]);
+  });
+
   it("notices that the agent behind a session has closed, not the shell that ran its hook", async () => {
     const running = new Set([7, 5, 3]);
     const first = "10 7 cmd.exe\n7 5 codex.exe\n5 3 claude.exe\n3 1 Claude.exe\n";
@@ -131,6 +162,23 @@ describe("SessionWindows", () => {
     await expect(windows.hosts("claude-desktop:s", ROUTER_PROGRAM)).resolves.toBe(false);
     await expect(windows.hosts("claude-desktop:unknown", ROUTER_PROGRAM)).resolves.toBe(false);
   });
+
+  it.each([["S", 700, true], ["S", 701, false], ["Z", 700, false]] as const)(
+    "checks a Linux process in state %s started at %i before reconnecting",
+    async (state, started, isTracked) => {
+      const id = "codex:s";
+      const pid = 5;
+      const linux = (current: string, ticks: number) =>
+        new SessionWindows("linux", vi.fn<Run>().mockResolvedValue("5 1 codex\n"), () => true, (path) =>
+          path === "/proc/5/stat" ? `5 (co) dex) ${current} ${"0 ".repeat(18)}${ticks} 0` : "boot\n");
+      const original = linux("S", 700);
+      await original.remember(id, pid);
+      expect(original.identity(id)).toEqual({ pid, birth: "boot:700" });
+      const restarted = linux(state, started);
+      await restarted.restore([{ id, pid, birth: "boot:700" }]);
+      expect(restarted.isTracked(id)).toBe(isTracked);
+    },
+  );
 
   it("checks real processes", async ({ onTestFinished }) => {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);

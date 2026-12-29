@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 
+import { readFileSync } from "node:fs";
+
 export type Run = (file: string, args: readonly string[]) => Promise<string>;
 
 const TIMEOUT_MS = 8000;
@@ -20,8 +22,8 @@ foreach ($id in $ids) {
   }
 }`;
 
-const LIST = `Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name |
-  ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name)" }`;
+const LIST = `Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate |
+  ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) @$(($_.CreationDate).Ticks) $($_.Name)" }`;
 
 const LIST_COMMANDS = `Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine |
   ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name) $($_.CommandLine -replace '\\s+', ' ')" }`;
@@ -29,6 +31,7 @@ const LIST_COMMANDS = `Get-CimInstance Win32_Process -Property ProcessId,ParentP
 type Chain = readonly [number, string][];
 
 interface Process {
+  readonly birth: string;
   readonly parent: number;
   readonly name: string;
 }
@@ -51,14 +54,18 @@ function isRunning(pid: number): boolean {
   }
 }
 
+function clientName(id: string): string {
+  return id.split(/[-:]/u)[0] ?? "";
+}
+
 function agentOf(id: string, chain: Chain): number | undefined {
-  const client = id.split(/[-:]/u)[0] ?? "";
+  const client = clientName(id);
   return chain.find(([, name]) => name.split(/[\\/]/u).at(-1)?.toLowerCase().startsWith(client))?.[0];
 }
 
 function parse(output: string): Map<number, Process> {
-  const rows = output.matchAll(/^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/gmu);
-  return new Map(Array.from(rows, ([, pid, parent, name]) => [Number(pid), { parent: Number(parent), name: name ?? "" }]));
+  const rows = output.matchAll(/^\s*(\d+)\s+(\d+)\s+(?:@(\d+)\s+)?(.+?)\s*$/gmu);
+  return new Map(Array.from(rows, ([, pid, parent, birth, name]) => [Number(pid), { birth: birth ?? "", parent: Number(parent), name: name ?? "" }]));
 }
 
 function ancestors(processes: ReadonlyMap<number, Process>, pid: number): Chain {
@@ -79,30 +86,100 @@ const powershell = (runner: Run, script: string) =>
   runner("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]);
 
 export class SessionWindows {
+  private readonly births = new Map<string, string>();
   private readonly owners = new Map<string, Chain>();
   private readonly lookups = new Map<string, Promise<void>>();
   private readonly platform: NodeJS.Platform;
   private readonly runner: Run;
   private readonly alive: (pid: number) => boolean;
+  private readonly readText: (path: string) => string;
 
-  constructor(platform: NodeJS.Platform, runner: Run = run, alive: (pid: number) => boolean = isRunning) {
+  constructor(
+    platform: NodeJS.Platform,
+    runner: Run = run,
+    alive: (pid: number) => boolean = isRunning,
+    readText: (path: string) => string = (path) => readFileSync(path, "utf8"),
+  ) {
     this.platform = platform;
     this.runner = runner;
     this.alive = alive;
+    this.readText = readText;
+  }
+
+  /** Restored sessions, and whether a hook of their own has confirmed them. */
+  private readonly restored = new Map<string, boolean>();
+  private readonly replaced = new Set<string>();
+
+  confirm(id: string): string[] {
+    if (this.restored.has(id)) {
+      this.restored.set(id, true);
+      return [];
+    }
+    const pid = agentOf(id, this.owners.get(id) ?? []);
+    const client = clientName(id);
+    return Array.from(this.restored)
+      .filter(([other, isConfirmed]) => !isConfirmed && (pid === undefined ? clientName(other) === client : this.identity(other)?.pid === pid))
+      .map(([other]) => other);
   }
 
   isClosed(id: string): boolean {
     const agent = agentOf(id, this.owners.get(id) ?? []);
-    return agent !== undefined && !this.alive(agent);
+    return agent !== undefined && !this.isRunningAs(id, agent);
   }
 
   isTracked(id: string): boolean {
     const agent = agentOf(id, this.owners.get(id) ?? []);
-    return agent !== undefined && this.alive(agent);
+    return agent !== undefined && this.isRunningAs(id, agent);
+  }
+
+  private isRunningAs(id: string, agent: number): boolean {
+    return !this.replaced.has(id) && this.alive(agent);
   }
 
   forget(id: string): void {
+    this.restored.delete(id);
+    this.replaced.delete(id);
     this.owners.delete(id);
+    this.births.delete(id);
+  }
+
+  ownerOf(id: string): string {
+    const agent = agentOf(id, this.owners.get(id) ?? []);
+    return agent === undefined ? "" : `${agent}@${this.births.get(id) ?? ""}`;
+  }
+
+  identity(id: string) {
+    const pid = agentOf(id, this.owners.get(id) ?? []);
+    const birth = this.births.get(id);
+    return pid && birth ? { pid, birth } : undefined;
+  }
+
+  private birth(pid: number, processes: ReadonlyMap<number, Process>): string {
+    if (this.platform !== "linux") {
+      return processes.get(pid)?.birth ?? "";
+    }
+    try {
+      const stat = this.readText(`/proc/${pid}/stat`);
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      return fields[0] === "Z" ? "" : this.readText("/proc/sys/kernel/random/boot_id").trim() + ":" + fields[19];
+    } catch {
+      return "";
+    }
+  }
+
+  async restore(rows: readonly { id: string; pid: number; birth: string }[]): Promise<void> {
+    if (rows.length === 0) {
+      return;
+    }
+    const processes = parse(await this.list(LIST, "pid=,ppid=,comm="));
+    for (const { id, pid, birth } of rows) {
+      const chain = ancestors(processes, pid);
+      if (agentOf(id, chain) === pid && this.alive(pid) && birth === this.birth(pid, processes)) {
+        this.owners.set(id, chain);
+        this.restored.set(id, false);
+        this.births.set(id, birth);
+      }
+    }
   }
 
   async hosts(id: string, program: RegExp): Promise<boolean> {
@@ -124,39 +201,70 @@ export class SessionWindows {
     return this.platform === "win32" ? powershell(this.runner, script) : this.runner("ps", ["-axo", columns]);
   }
 
-  async remember(id: string, pid: number, restarted = false): Promise<void> {
-    const moved = restarted && this.owners.get(id)?.[0]?.[0] !== pid;
-    if ((this.owners.has(id) && !moved && !this.isClosed(id)) || !Number.isSafeInteger(pid) || pid <= 0) {
-      return;
+  /** Tells whether another process than before runs the session now. */
+  async remember(id: string, pid: number, restarted = false): Promise<boolean> {
+    const isKnown = this.owners.has(id) && !restarted && this.restored.get(id) !== false && !this.isClosed(id);
+    if (isKnown || !Number.isSafeInteger(pid) || pid <= 0) {
+      return false;
     }
+    const before = this.ownerOf(id);
     const lookup = this.lookups.get(id) ?? this.look(id, pid);
     this.lookups.set(id, lookup);
     await lookup;
     this.lookups.delete(id);
+    const hasMoved = before !== "" && this.ownerOf(id) !== before;
+    if (hasMoved) {
+      this.restored.delete(id);
+    }
+    return hasMoved;
   }
 
+  /** Matches the owners known at the call; compare `ownerOf` afterwards, because a hook may change them meanwhile. */
   async match(pid: number, ids: readonly string[]): Promise<readonly string[] | null> {
-    const key = `pid:${pid}`;
-    await this.remember(key, pid);
-    const chain = this.owners.get(key) ?? [];
-    if (Number.isSafeInteger(pid) && pid > 0 && !this.owners.has(key)) {
+    if (!Number.isSafeInteger(pid) || pid <= 0) {
+      return [];
+    }
+    const known = ids.map((id) => ({ id, owner: this.ownerOf(id), chain: this.owners.get(id) ?? [] }));
+    const processes = await this.list(LIST, "pid=,ppid=,comm=").then(parse, () => new Map<number, Process>());
+    const chain = ancestors(processes, pid);
+    if (chain.length === 0) {
       return null;
     }
+    const sessions = known.filter(({ id, owner }) => this.ownerOf(id) !== owner || this.isSameProcess(id, processes));
     const agent = agentOf(ids[0] ?? "", chain);
     const own = chain.slice(0, chain.findIndex(([owner]) => owner === agent) + 1 || 1);
     const groups = own.map(([ancestor]) =>
-      ids.filter((id) => this.owners.get(id)?.some(([owner]) => owner === ancestor)),
+      sessions.filter((session) => session.chain.some(([owner]) => owner === ancestor)).map(({ id }) => id),
     );
     return groups.find((group) => group.length > 0) ?? [];
   }
 
+  private isSameProcess(id: string, processes: ReadonlyMap<number, Process>): boolean {
+    const owner = this.identity(id);
+    if (owner === undefined) {
+      return true;
+    }
+    const birth = this.birth(owner.pid, processes);
+    if (birth !== "" && birth !== owner.birth) {
+      this.replaced.add(id);
+    }
+    return birth === owner.birth;
+  }
+
   private async look(id: string, pid: number): Promise<void> {
     try {
-      const chain = ancestors(parse(await this.list(LIST, "pid=,ppid=,comm=")), pid);
+      const processes = parse(await this.list(LIST, "pid=,ppid=,comm="));
+      const chain = ancestors(processes, pid);
       if (chain.length === 0) {
         this.owners.delete(id);
       } else {
         this.owners.set(id, chain);
+        this.births.delete(id);
+        this.replaced.delete(id);
+        const agent = agentOf(id, chain);
+        if (agent !== undefined) {
+          this.births.set(id, this.birth(agent, processes));
+        }
       }
     } catch {
       this.owners.delete(id);

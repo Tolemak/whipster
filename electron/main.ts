@@ -459,7 +459,7 @@ async function start(): Promise<void> {
   upgradeHooks(places);
   const token = randomBytes(32).toString("hex");
   const bridgeHash = createHash("sha256").update(readFileSync(join(places.bridge, "whipster-mcp.mjs"))).digest("hex");
-  const port = await listen(createBridgeServer({ supervisor, windows, router, token, bridgeHash, onTurnEnd }));
+  const port = await listen(createBridgeServer({ bindings: join(places.data, "sessions.json"), supervisor, windows, router, token, bridgeHash, onTurnEnd }));
   writeJson(join(places.data, "bridge.json"), { port, token });
   registerIpc();
   if (!headless) {

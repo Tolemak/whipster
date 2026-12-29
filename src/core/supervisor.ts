@@ -218,6 +218,24 @@ export class Supervisor {
     }
   }
 
+  opening(id: string): Opening | undefined {
+    return this.openings.get(id);
+  }
+
+  restore(session: Session, opening: Opening): void {
+    this.openings.set(session.id, opening);
+    this.sessions.set(session.id, session);
+  }
+
+  /** Forgets the folders of a session that another process runs now, so that they come from its own report. */
+  reopen(id: string): void {
+    this.openings.delete(id);
+    const session = this.sessions.get(id);
+    if (session !== undefined) {
+      this.sessions.set(id, { ...session, cwd: "" });
+    }
+  }
+
   openingOf(id: string, reported: string, isVerified: (first: string, reported: string) => boolean): string {
     const opening = this.openings.get(id);
     if (opening === undefined || opening.isSettled || !isVerified(opening.folder, reported)) {
