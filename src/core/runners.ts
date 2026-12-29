@@ -48,7 +48,7 @@ const LEADING =
 const ALONE = "Do the whole task yourself; the Whipster tools are not available in this run.";
 
 const UNFINISHED =
-  "The work in this folder is unfinished. An earlier run made it and was stopped by a usage limit or a timeout, so nobody has checked it. Review it first (git status, git diff and the new files), correct what is wrong, then continue from it.";
+  "The work in this folder is unfinished. An earlier run made it and was stopped by a usage limit, a timeout or a restart, so nobody has checked it. Review it first (git status, git diff and the new files), correct what is wrong, then continue from it.";
 
 const CHECK_TOKEN = /"[^"]*"|'[^']*'|&&|[^"'&]+|["'&]/gu;
 const ESCAPED_QUOTE = /\\["']/u;

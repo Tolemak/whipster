@@ -1049,8 +1049,10 @@ export class Router {
       return;
     }
     const continues = task.unfinished === true && !this.hasOwnCommand(source) && this.options.realPath(task.place) !== null;
-    const place = task.unfinished === true && !continues && task.notes === "" ? "" : task.place;
-    this.replace({ ...task, waitUntil: undefined, state: "working", toSource: source, startedAt: this.options.now(), place, unfinished: continues || undefined });
+    const isLeft = task.unfinished === true && !continues;
+    const place = isLeft ? "" : task.place;
+    const earlier = isLeft ? this.withPlace(task.earlier, task.place) : task.earlier;
+    this.replace({ ...task, waitUntil: undefined, state: "working", toSource: source, startedAt: this.options.now(), place, unfinished: continues || undefined, earlier });
     const pool = this.poolOf(task);
     const choice = pool === undefined ? { model: "", effort: null } : choiceFor(pool, source, task.difficulty);
     const token = task.delegate && pool?.delegate === true ? newToken() : "";
@@ -1077,10 +1079,17 @@ export class Router {
     const onPlace = (next: string) => {
       const current = this.find(task.id);
       if (current !== undefined) {
-        this.replace({ ...current, place: next, unfinished: next === current.place ? current.unfinished : undefined });
+        const isMoved = next !== current.place;
+        const known = isMoved && next !== "" ? this.withPlace(current.earlier, current.place) : current.earlier;
+        this.replace({ ...current, place: next, unfinished: isMoved ? undefined : current.unfinished, earlier: known });
       }
     };
     this.running.set(task.id, this.options.launch(job, (result) => this.ended(task.id, result), onPlace));
+  }
+
+  private withPlace(earlier: string, place: string): string {
+    const isKnown = place === "" || earlier.includes(place) || this.options.realPath(place) === null;
+    return isKnown ? earlier : joined(earlier, `Earlier work stays in ${place}`);
   }
 
   private ended(id: string, result: JobResult): void {
@@ -1125,9 +1134,11 @@ export class Router {
       this.record(task, failure, tokens, true);
       const note = `${task.toSource} did not finish (${stopReason ?? failure}): ${shorten(text, EARLIER_LIMIT)}`;
       const earlier = joined(task.earlier, note, place === "" ? "" : `Its changes are in ${place}`);
-      const isKept = (failure === "limit" || found.unfinished === true) && place !== "" && task.check !== "" && !this.hasOwnCommand(task.toSource);
+      const isOwn = this.hasOwnCommand(task.toSource);
+      const isKept = (failure === "limit" || found.unfinished === true) && place !== "" && task.check !== "" && !isOwn;
+      const reached = isOwn && failure === "limit" ? found.place : place;
       const moved: RouterTask = {
-        ...task, checkFailure: undefined, state: "queued", failed, startedAt: null, place: isRedo || isKept ? place : "", unfinished: isKept || undefined, earlier,
+        ...task, checkFailure: undefined, state: "queued", failed, startedAt: null, place: isRedo || isKept ? reached : "", unfinished: isKept || undefined, earlier,
       };
       if (!isNested(task)) {
         this.replace(moved);
@@ -1291,7 +1302,9 @@ export class Router {
     }
     this.decided(task, "redo");
     this.judges.delete(task.id);
-    const again = ratedByDecision({ ...task, checkFailure: undefined, state: "queued", failure: null, stopReason: null, decision: null, unfinished: task.failure === "timeout" || undefined, rounds: task.rounds + 1, notes, returned: false, waitSince: undefined, waitUntil: undefined, startedAt: null, endedAt: null });
+    const isCutOff = task.failure === "restart" && task.startedAt !== null && !this.hasOwnCommand(task.toSource);
+    const unfinished = task.unfinished === true || task.failure === "timeout" || isCutOff || undefined;
+    const again = ratedByDecision({ ...task, checkFailure: undefined, state: "queued", failure: null, stopReason: null, decision: null, unfinished, rounds: task.rounds + 1, notes, returned: false, waitSince: undefined, waitUntil: undefined, startedAt: null, endedAt: null });
     if (free === undefined) {
       this.replace(again);
       this.dispatch();

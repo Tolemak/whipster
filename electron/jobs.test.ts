@@ -1222,6 +1222,61 @@ describe("background jobs", () => {
       }
     });
 
+    describe("and cannot be continued", () => {
+      const again = async (extra: Partial<Job>, timeoutMs = 50_000) => {
+        const places: string[] = [];
+        const result = await new Promise<JobResult>((resolve) => {
+          start({ ...JOB, cwd: shop, check, ...extra }, { folder: runs(), runners: {}, timeoutMs }, resolve, (next) => places.push(next));
+        });
+        return { result, places };
+      };
+
+      it.each([
+        ["after a limit", { unfinished: true }],
+        ["after a timeout with notes", { unfinished: true, notes: "Add prices" }],
+        ["in an ordinary correction", { notes: "Add prices" }],
+      ])("is still named when the new run cannot be prepared %s", async (_name, extra) => {
+        writeFileSync(join(shop, "var"), "a file in the last commit");
+        writeFileSync(join(shop, ".gitignore"), "var/\n");
+        commit("var");
+        const place = await stopped();
+        git("rm", "-q", "var");
+        mkdirSync(join(shop, "var"));
+        const { result, places } = await again({ place, share: ["var"], ...extra });
+        expect(result).toMatchObject({ failure: "setup", place, report: expect.stringContaining(`The worktree stays in ${place}`) });
+        expect(places).toEqual([expect.stringContaining(runs()), place]);
+        expect(readFileSync(join(place, "cart.txt"), "utf8")).toBe("half");
+        expect(copies()).toBe(2);
+      });
+
+      it("is named next to the new worktree when that one fails with work in it", async () => {
+        const place = await stopped();
+        writeFileSync(git("-C", place, "rev-parse", "--path-format=absolute", "--git-path", "index").trim(), "broken");
+        fakeCodex('import { rmSync, writeFileSync } from "node:fs";writeFileSync("cart.txt", "half and rest");rmSync(".git");');
+        const { result, places } = await again({ place, unfinished: true });
+        expect(result).toMatchObject({ failure: "setup", place: places[0], report: expect.stringContaining(`The worktree stays in ${place}`) });
+        expect(result.place).not.toBe(place);
+        expect(places).toHaveLength(1);
+      });
+
+      it("is named when the new run is stopped", async () => {
+        const place = await stopped();
+        writeFileSync(git("-C", place, "rev-parse", "--path-format=absolute", "--git-path", "index").trim(), "broken");
+        fakeCodex(`${half}setTimeout(() => {}, 60000);`);
+        const { result } = await again({ place, unfinished: true }, 4000);
+        expect(result).toMatchObject({ failure: "timeout", report: expect.stringContaining(`The worktree stays in ${place}`) });
+      });
+
+      it("is named without the new worktree when that one was removed unchanged", async () => {
+        const place = await stopped();
+        writeFileSync(git("-C", place, "rev-parse", "--path-format=absolute", "--git-path", "index").trim(), "broken");
+        fakeCodex("process.exitCode = 1;");
+        const { result, places } = await again({ place, unfinished: true, notes: "Add prices" });
+        expect(result).toMatchObject({ failure: "agent", place: "", report: expect.stringContaining(`The worktree stays in ${place}`) });
+        expect(places).toEqual([expect.stringContaining(runs()), ""]);
+      });
+    });
+
     it("leaves no worktree when the next agent takes everything back and fails", async () => {
       const place = await stopped();
       fakeCodex('import { rmSync, writeFileSync } from "node:fs";writeFileSync("cart.txt", "old");rmSync("menu.txt");process.exitCode = 1;');

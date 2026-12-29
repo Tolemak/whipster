@@ -1931,6 +1931,136 @@ describe("work that a stopped run left unfinished", () => {
     expect((await decide("accept")).error).toBe(false);
   });
 
+  describe("in a pool that mixes an ordinary agent and one with its own command", () => {
+    const own = "C:/own/b";
+    const restart = () => {
+      router.stopAll();
+      router = open(saved());
+    };
+    const toOwn = () => {
+      routing = flow({ providers: ["grok"] });
+    };
+    const expectClean = (call: number) => {
+      expect(job(call)).toMatchObject({ client: "grok", place: "", notes: "Finish it" });
+      expect(job(call)).not.toHaveProperty("unfinished");
+      expect(briefOf(job(call)!, false, true)).not.toContain(place);
+    };
+
+    beforeEach(() => {
+      runners = { grok: OWN };
+      routing = flow({ pick: "order" });
+    });
+
+    it("starts clean when the one with its own command takes a correction after a timeout, and the report names the old worktree", async () => {
+      await send({ check: "npm test" });
+      stop(0, "timeout");
+      toOwn();
+      await decide("redo", "Finish it");
+      expectClean(1);
+      expect(router.snapshot()[0]).toMatchObject({ place: "", earlier: expect.stringContaining(place) });
+      end(1, { place: own });
+      const text = await read();
+      expect(text).toContain(`separate worktree: ${own}`);
+      expect(text).toContain(`Earlier work stays in ${place}`);
+    });
+
+    it("goes on in the same worktree when the ordinary agent takes the correction after a timeout", async () => {
+      await send({ check: "npm test" });
+      stop(0, "timeout");
+      await decide("redo", "Finish it");
+      expect(job(1)).toMatchObject({ client: "codex", place, unfinished: true, notes: "Finish it" });
+    });
+
+    it("keeps an ordinary correction after a failed check as it was", async () => {
+      await send({ check: "npm test" });
+      end(0, { failure: "check", place });
+      toOwn();
+      await decide("redo", "Finish it");
+      expect(job(1)).toMatchObject({ client: "grok", place, notes: "Finish it" });
+      expect(job(1)).not.toHaveProperty("unfinished");
+      expect(briefOf(job(1)!, false, true)).toContain(`is in ${place}; read it there and start from it`);
+      expect(router.snapshot()[0]?.earlier).not.toContain("Earlier work stays");
+    });
+
+    it("starts clean when a correction hits a limit and moves to the one with its own command", async () => {
+      await send({ check: "npm test" });
+      end(0, { failure: "check", place });
+      await decide("redo", "Finish it");
+      stop(1, "limit");
+      expectClean(2);
+      expect(router.snapshot()[0]?.earlier.split(place)).toHaveLength(2);
+    });
+
+    it("gives the attempt that was sent back, not the stopped one, to the next agent after a limit of the one with its own command", async () => {
+      runners = { codex: OWN };
+      await send({ check: "npm test" });
+      end(0, { failure: "check", place });
+      await decide("redo", "Finish it");
+      stop(1, "limit", own);
+      expect(job(2)).toMatchObject({ client: "grok", place, notes: "Finish it" });
+      expect(job(2)).not.toHaveProperty("unfinished");
+      expect(router.snapshot()[0]?.earlier).toContain(`Its changes are in ${own}`);
+    });
+
+    it("starts clean when a run cut off by a restart is sent back to the one with its own command", async () => {
+      await send({ check: "npm test" });
+      launch.mock.calls[0]?.[2](place);
+      restart();
+      expect(router.snapshot()[0]).toMatchObject({ failure: "restart", decision: "wait", place });
+      toOwn();
+      await decide("redo", "Finish it");
+      expectClean(1);
+      expect(router.snapshot()[0]?.earlier).toContain(`Earlier work stays in ${place}`);
+    });
+
+    it("is marked for the ordinary agent when a run cut off by a restart is sent back", async () => {
+      await send({ check: "npm test" });
+      launch.mock.calls[0]?.[2](place);
+      restart();
+      await decide("redo", "Finish it");
+      expect(job(1)).toMatchObject({ client: "codex", place, unfinished: true });
+    });
+
+    it("is not assumed after a restart that only cut off the decision", async () => {
+      routing = flow({ pick: "order", decider: "grok" });
+      await send({ check: "npm test" });
+      end(0, { place });
+      expect(job(1)).toMatchObject({ judges: true });
+      restart();
+      toOwn();
+      await decide("redo", "Finish it");
+      expect(job(2)).toMatchObject({ client: "grok", place, notes: "Finish it", judges: false });
+    });
+
+    it("stays named when the task is cancelled after the hand-over", async () => {
+      await send({ check: "npm test" });
+      stop(0, "timeout");
+      toOwn();
+      await decide("redo", "Finish it");
+      router.cancel("1");
+      stop(1, "agent", "");
+      expect(router.snapshot()[0]).toMatchObject({ failure: "user", decision: null, place: "" });
+      expect(await read()).toContain(`Earlier work stays in ${place}`);
+    });
+  });
+
+  it.each([
+    ["cancelled", () => router.cancel("1")],
+    ["cut off by a restart", () => {
+      router.stopAll();
+      router = open(saved());
+    }],
+  ])("stays named when the correction had to start in a new worktree and was then %s", async (_name, interrupt) => {
+    await send({ check: "npm test" });
+    stop(0, "timeout");
+    await decide("redo", "Finish it");
+    launch.mock.calls[1]?.[2]("C:/runs/b");
+    interrupt();
+    const text = await read();
+    expect(text).toContain("separate worktree: C:/runs/b");
+    expect(text).toContain(`Earlier work stays in ${place}`);
+  });
+
   it("is cleaned up by a rejection after a timeout", async () => {
     await send({ check: "npm test" });
     stop(0, "timeout");

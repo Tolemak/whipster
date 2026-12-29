@@ -893,19 +893,22 @@ async function change(run: Run): Promise<JobResult> {
   const copy = join(options.folder, name);
   await makeCopy(root, copy, options.platform);
   onPlace(copy);
+  const earlier = () => (isAgain && existsSync(job.place) ? job.place : "");
+  const startedAgain = () => (earlier() === "" ? "" : `\n\nThe work started again from the last commit.${kept(job.place)}`);
   try {
-    if (!isAgain) {
-      return await changeIn(copy, root, false, run);
+    const result = await changeIn(copy, root, false, isAgain ? { ...run, job: { ...job, place: "" } } : run);
+    if (result.place === "") {
+      onPlace("");
     }
-    const result = await changeIn(copy, root, false, { ...run, job: { ...job, place: "" } });
-    return existsSync(job.place) ? { ...result, report: `${result.report}\n\nThe work started again from the last commit.${kept(job.place)}` } : result;
+    return { ...result, report: result.report + startedAgain() };
   } catch (error) {
     const isUntouched = await baseOf(root, copy).then(async (base) => base === (await headOf(copy)), () => false);
     const { isGone, note } = isUntouched ? await removeCopy(options.folder, root, copy, options.platform) : STAYS;
     if (isGone) {
-      onPlace("");
+      onPlace(earlier());
     }
-    throw note === "" ? error : new Error(`${error instanceof Error ? error.message : String(error)}${note}`, { cause: error });
+    const added = note + startedAgain();
+    throw added === "" ? error : new Error(`${error instanceof Error ? error.message : String(error)}${added}`, { cause: error });
   }
 }
 
