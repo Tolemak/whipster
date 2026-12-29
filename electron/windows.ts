@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 
+import { readFileSync } from "node:fs";
+
 export type Run = (file: string, args: readonly string[]) => Promise<string>;
 
 const TIMEOUT_MS = 8000;
@@ -20,8 +22,8 @@ foreach ($id in $ids) {
   }
 }`;
 
-const LIST = `Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name |
-  ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name)" }`;
+const LIST = `Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate |
+  ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) @$(($_.CreationDate).Ticks) $($_.Name)" }`;
 
 const LIST_COMMANDS = `Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CommandLine |
   ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.Name) $($_.CommandLine -replace '\\s+', ' ')" }`;
@@ -29,6 +31,7 @@ const LIST_COMMANDS = `Get-CimInstance Win32_Process -Property ProcessId,ParentP
 type Chain = readonly [number, string][];
 
 interface Process {
+  readonly birth: string;
   readonly parent: number;
   readonly name: string;
 }
@@ -57,8 +60,8 @@ function agentOf(id: string, chain: Chain): number | undefined {
 }
 
 function parse(output: string): Map<number, Process> {
-  const rows = output.matchAll(/^\s*(\d+)\s+(\d+)\s+(.+?)\s*$/gmu);
-  return new Map(Array.from(rows, ([, pid, parent, name]) => [Number(pid), { parent: Number(parent), name: name ?? "" }]));
+  const rows = output.matchAll(/^\s*(\d+)\s+(\d+)\s+(?:@(\d+)\s+)?(.+?)\s*$/gmu);
+  return new Map(Array.from(rows, ([, pid, parent, birth, name]) => [Number(pid), { birth: birth ?? "", parent: Number(parent), name: name ?? "" }]));
 }
 
 function ancestors(processes: ReadonlyMap<number, Process>, pid: number): Chain {
@@ -79,6 +82,7 @@ const powershell = (runner: Run, script: string) =>
   runner("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script]);
 
 export class SessionWindows {
+  private readonly births = new Map<string, string>();
   private readonly owners = new Map<string, Chain>();
   private readonly lookups = new Map<string, Promise<void>>();
   private readonly platform: NodeJS.Platform;
@@ -103,6 +107,40 @@ export class SessionWindows {
 
   forget(id: string): void {
     this.owners.delete(id);
+    this.births.delete(id);
+  }
+
+  identity(id: string) {
+    const pid = agentOf(id, this.owners.get(id) ?? []);
+    const birth = this.births.get(id);
+    return pid && birth ? { pid, birth } : undefined;
+  }
+
+  private birth(pid: number, processes: ReadonlyMap<number, Process>): string {
+    if (this.platform !== "linux") {
+      return processes.get(pid)?.birth ?? "";
+    }
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      return fields[0] === "Z" ? "" : readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() + ":" + fields[19];
+    } catch {
+      return "";
+    }
+  }
+
+  async restore(rows: readonly { id: string; pid: number; birth: string }[]): Promise<void> {
+    if (rows.length === 0) {
+      return;
+    }
+    const processes = parse(await this.list(LIST, "pid=,ppid=,comm="));
+    for (const { id, pid, birth } of rows) {
+      const chain = ancestors(processes, pid);
+      if (agentOf(id, chain) === pid && this.alive(pid) && birth === this.birth(pid, processes)) {
+        this.owners.set(id, chain.slice(0, 1));
+        this.births.set(id, birth);
+      }
+    }
   }
 
   async hosts(id: string, program: RegExp): Promise<boolean> {
@@ -152,11 +190,17 @@ export class SessionWindows {
 
   private async look(id: string, pid: number): Promise<void> {
     try {
-      const chain = ancestors(parse(await this.list(LIST, "pid=,ppid=,comm=")), pid);
+      const processes = parse(await this.list(LIST, "pid=,ppid=,comm="));
+      const chain = ancestors(processes, pid);
       if (chain.length === 0) {
         this.owners.delete(id);
       } else {
         this.owners.set(id, chain);
+        this.births.delete(id);
+        const agent = agentOf(id, chain);
+        if (agent !== undefined) {
+          this.births.set(id, this.birth(agent, processes));
+        }
       }
     } catch {
       this.owners.delete(id);

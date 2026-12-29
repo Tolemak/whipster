@@ -218,6 +218,15 @@ export class Supervisor {
     }
   }
 
+  opening(id: string): Opening | undefined {
+    return this.openings.get(id);
+  }
+
+  restore(session: Session, opening: Opening): void {
+    this.openings.set(session.id, opening);
+    this.sessions.set(session.id, session);
+  }
+
   openingOf(id: string, reported: string, isVerified: (first: string, reported: string) => boolean): string {
     const opening = this.openings.get(id);
     if (opening === undefined || opening.isSettled || !isVerified(opening.folder, reported)) {

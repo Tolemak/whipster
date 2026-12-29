@@ -132,6 +132,21 @@ describe("SessionWindows", () => {
     await expect(windows.hosts("claude-desktop:unknown", ROUTER_PROGRAM)).resolves.toBe(false);
   });
 
+  it.runIf(process.platform === "linux")("checks the Linux process start time before reconnecting", async () => {
+    const id = "codex:s";
+    const pid = process.pid;
+    const runner = vi.fn<Run>().mockResolvedValue(`${pid} 1 codex\n`);
+    const original = new SessionWindows("linux", runner);
+    await original.remember(id, pid);
+    const birth = original.identity(id)?.birth ?? "";
+    expect(birth).toMatch(/:\d+$/u);
+    const restarted = new SessionWindows("linux", runner);
+    await restarted.restore([{ id, pid, birth: birth + "0" }]);
+    expect(restarted.isTracked(id)).toBe(false);
+    await restarted.restore([{ id, pid, birth }]);
+    expect(restarted.isTracked(id)).toBe(true);
+  });
+
   it("checks real processes", async ({ onTestFinished }) => {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
     onTestFinished(() => {

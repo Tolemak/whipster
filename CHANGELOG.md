@@ -8,7 +8,7 @@
 - Two new settings in the **Usage and results** tab, both off by default: a weekly reserve per subscription, below which an agent goes last, and hours before a reset in which smart pools use up a limit first.
 - The **Router** tab shows agents in the order these settings give, and the arrow in a pool with your own order moves the right agent.
 - A task with shared folders goes to an agent that can take them, and Whipster refuses it before asking you when there is none. Until now such a task could start and fail.
-- After a restart of the app, an agent learns that one more message in its session brings the link back, instead of being told to start a new session.
+- On Linux and Windows, running sessions reconnect after a restart on their next tool call when Whipster can verify the original agent process.
 - Connecting and disconnecting a tool no longer removes a hook of yours whose file name only contains `whipster-hook.mjs`, such as `my-whipster-hook.mjs`.
 - An event in the hooks of a tool whose value is not a list is kept as it is. When Whipster needs that event, it refuses to connect and names it, instead of replacing the value.
 - A check that calls a cloud, infrastructure, account or database tool, such as `terraform`, `kubectl`, `aws`, `gh` or `psql`, no longer starts without a question. Local uses such as `terraform validate`, `helm lint` and `ansible-playbook --check` still do, and so do scripts in the project.

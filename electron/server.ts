@@ -8,7 +8,8 @@ import type { RouterTask } from "../src/core/ledger.ts";
 import type { Caller, Router } from "../src/core/router.ts";
 import { keyOf, type Supervisor } from "../src/core/supervisor.ts";
 import { clientOf } from "../src/core/limits.ts";
-import { CLIENTS, type Client, type Session } from "../src/core/types.ts";
+import { readJson, writeJson } from "./store.ts";
+import { CLIENTS, SOURCES, type Client, type Session } from "../src/core/types.ts";
 import type { SessionWindows } from "./windows.ts";
 import { belongsToFolder, copyOf, isOpening, repoOfWorktree } from "./worktree.ts";
 
@@ -39,12 +40,58 @@ async function readBody(request: IncomingMessage): Promise<string> {
 }
 
 export interface Bridge {
+  readonly bindings?: string;
   readonly supervisor: Supervisor;
   readonly windows: SessionWindows;
   readonly router: Router;
   readonly token: string;
   readonly bridgeHash: string;
   readonly onTurnEnd: (client: Client, hitLimit: boolean) => void;
+}
+
+async function restoreBindings({ bindings, windows, supervisor }: Bridge): Promise<void> {
+  if (!bindings) {
+    return;
+  }
+  try {
+    const { version, sessions } = readJson(bindings);
+    if (version !== 1 || !Array.isArray(sessions)) {
+      return;
+    }
+    const rows = sessions.map(asObject).map(({ id, cwd, folder, isSettled, pid, birth, lastSeen }) => {
+      const source = SOURCES.find((name) => asString(id).startsWith(name + ":"));
+      if (!source || typeof id !== "string" || typeof cwd !== "string" || typeof folder !== "string" ||
+        typeof isSettled !== "boolean" || typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 ||
+        typeof birth !== "string" || !birth || typeof lastSeen !== "number") {
+        throw new Error("Invalid session binding");
+      }
+      return { id, source, cwd, folder, isSettled, pid, birth, lastSeen };
+    });
+    await windows.restore(rows);
+    for (const { id, source, cwd, folder, isSettled, lastSeen } of rows) {
+      if (windows.isTracked(id)) {
+        supervisor.restore({ id, source, cwd, lastSeen, state: "idle", inactive: true, tasks: [], whips: 0, armed: false, transcript: "", quietMinutes: 0 }, { folder, isSettled });
+      }
+    }
+  } catch {
+    return;
+  }
+}
+
+function saveBindings({ bindings, windows, supervisor }: Bridge): void {
+  if (!bindings) {
+    return;
+  }
+  const sessions = supervisor.snapshot().sessions.flatMap(({ id, cwd, lastSeen }) => {
+    const owner = windows.identity(id);
+    const opening = supervisor.opening(id);
+    return owner && opening ? [{ id, cwd, lastSeen, ...opening, ...owner }] : [];
+  });
+  try {
+    writeJson(bindings, { version: 1, sessions });
+  } catch {
+    return;
+  }
 }
 
 export function dropSession(id: string, { windows, router }: Pick<Bridge, "windows" | "router">): void {
@@ -118,6 +165,7 @@ async function route(client: Client, payload: unknown, bridge: Bridge, signal: A
   }
   const session = bridge.supervisor.notice(match);
   const opened = bridge.supervisor.openingOf(session.id, asString(raw.cwd), isOpening);
+  saveBindings(bridge);
   const away = repoOfWorktree(session.cwd) === null ? session : { ...session, home: opened };
   const caller = belongsToFolder(session.cwd, opened) ? { ...session, root: opened } : away;
   return bridge.router.call(caller, asString(raw.tool), asObject(raw.args), signal);
@@ -160,15 +208,18 @@ async function answer(
       dropSession(keyOf(event), { windows, router });
     }
   }
-  const reply = event === null ? null : formatReply(client, await supervisor.handle(event, signal));
+  const pending = event === null ? null : supervisor.handle(event, signal);
+  saveBindings(bridge);
+  const reply = pending === null ? null : formatReply(client, await pending);
   return { status: 200, body: reply === null ? "" : JSON.stringify(reply) };
 }
 
 export function createBridgeServer(bridge: Bridge): Server {
+  const ready = restoreBindings(bridge);
   return createServer((request, response) => {
     const gone = new AbortController();
     response.on("close", () => gone.abort());
-    answer(request, bridge, gone.signal).then(
+    ready.then(() => answer(request, bridge, gone.signal)).then(
       ({ status, body }) => response.writeHead(status, { "content-type": "application/json" }).end(body),
       () => response.writeHead(400).end(),
     );

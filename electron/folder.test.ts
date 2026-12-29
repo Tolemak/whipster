@@ -1,4 +1,4 @@
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -15,10 +15,10 @@ import { repoOfWorktree } from "./worktree.ts";
 const TOKEN = "test-token";
 const PROCESSES = [
   "3 1 Claude.exe",
-  "5 3 claude.exe",
+  "5 3 @123 claude.exe",
   "10 5 node.exe",
   "11 5 node.exe",
-  "6 3 claude.exe",
+  "6 3 @124 claude.exe",
   "20 6 node.exe",
 ].join("\r\n");
 const MOVED = { session: "moved", hook: 10, bridge: 11 };
@@ -109,7 +109,7 @@ describe("the folder of a task from a session that moved into a worktree", () =>
       launch,
       waitMs: () => 5000,
     });
-    server = createBridgeServer({ supervisor, windows, router, token: TOKEN, bridgeHash: "", onTurnEnd: () => {} });
+    server = createBridgeServer({ bindings: join(home, "sessions.json"), supervisor, windows, router, token: TOKEN, bridgeHash: "", onTurnEnd: () => {} });
     port = await listen(server);
   }
 
@@ -126,6 +126,32 @@ describe("the folder of a task from a session that moved into a worktree", () =>
     await removeHome(home);
   });
 
+  it.each(["single", "same folder", "ambiguous", "ended", "background", "damaged"])("reconnects safely after restart: %s", async (scenario) => {
+    if (scenario === "single") {
+      await post("/hook/claude", { hook_event_name: "SessionEnd", session_id: NEIGHBOUR.session });
+    } else {
+      await prompt(MOVED, projects);
+      await prompt(scenario === "ambiguous" ? { session: "shared", hook: 10 } : NEIGHBOUR, projects);
+    }
+    await closeBridge();
+    const path = join(home, "sessions.json");
+    expect(readFileSync(path, "utf8")).toContain("claude-desktop:moved");
+    if (scenario === "damaged") {
+      writeFileSync(path, "{");
+    }
+    if (scenario === "ended") {
+      listProcesses.mockResolvedValue(PROCESSES.replace("123", "999"));
+    }
+    await startBridge();
+    const allowed = ["single", "same folder", "background"].includes(scenario);
+    const extra = scenario === "background" ? { run: "expired" } : {};
+    const reply = await post("/router/claude", { pid: 11, cwd: projects, tool: "send_task", args: { kind: "code", task: "Fix" }, ...extra });
+    const launched = allowed && scenario !== "background";
+    expect(reply).toMatchObject({ error: !launched });
+    expect(folders()).toEqual(launched ? [scenario === "single" ? tree : projects] : []);
+    expect(router.saved()).toMatchObject({ tasks: launched ? [{ from: "claude-desktop:moved" }] : [] });
+  });
+
   it.each([
     ["UserPromptSubmit", ""],
     ["PreToolUse", "Agent"],
@@ -134,6 +160,7 @@ describe("the folder of a task from a session that moved into a worktree", () =>
     await prompt(MOVED, projects);
     await prompt(NEIGHBOUR, projects);
     await closeBridge();
+    writeFileSync(join(home, "sessions.json"), "{}");
     await startBridge();
 
     const refused = {
@@ -246,7 +273,7 @@ describe("the folder of a task from a session that moved into a worktree", () =>
 
   it.each([
     ["empty", ""],
-    ["without the calling process", "3 1 Claude.exe\r\n5 3 claude.exe"],
+    ["without the calling process", "3 1 Claude.exe\r\n5 3 @123 claude.exe"],
   ])("is refused, and no agent starts, when the process list is %s and one session with an unknown process is near", async (_name, output) => {
     listProcesses.mockResolvedValue(output);
     await prompt({ session: "late", hook: 30 }, projects);
