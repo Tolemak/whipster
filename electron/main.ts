@@ -32,12 +32,13 @@ import {
 import { loginStart, runsHeadless, startsHidden, toolsToConnect, writeEntry } from "./autostart.ts";
 import { CatWindow } from "./cat-window.ts";
 import { ConfigFile } from "./config.ts";
-import { settleChange, startJob } from "./jobs.ts";
+import { keepPrograms, leftNote, settleChange, startJob } from "./jobs.ts";
+import { ProgramFile } from "./programs.ts";
 import { ProjectNames } from "./projects.ts";
 import { createBridgeServer, dropSession, forgetClosed, listen, screenSpawn } from "./server.ts";
-import { keeper, readJson, TaskFile, writeJson } from "./store.ts";
-import { foreignRows, parseLedger, parsePrices, recordUsage, reportOf, type Prices, type UsageReport } from "../src/core/usage.ts";
-import { readCcSwitch, readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs, type LoggedClient } from "./usage.ts";
+import { keeper, readStored, TaskFile, writeJson } from "./store.ts";
+import { foreignRows, parsePrices, reportOf, type Prices, type UsageReport } from "../src/core/usage.ts";
+import { keepUsage, readCcSwitch, readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs, type LoggedClient } from "./usage.ts";
 import { loginPath } from "./shell-path.ts";
 import { SessionWindows } from "./windows.ts";
 import { repoOfWorktree } from "./worktree.ts";
@@ -108,6 +109,7 @@ const supervisor = new Supervisor({
   headless,
 });
 const taskFile = new TaskFile(join(places.data, "tasks.json"), () => router.saved(), broadcast);
+keepPrograms(new ProgramFile(join(places.data, "programs.json")));
 const judges = new Map<string, { client: Client; startedAt: number }>();
 const router: Router = new Router({
   routing: () => config.routing,
@@ -146,6 +148,7 @@ const router: Router = new Router({
     );
   },
   settle: (cwd, place, verdict, seal) => settleChange(runsFolder, cwd, place, verdict, seal),
+  leftNote,
   onChange: () => {
     taskFile.save();
     broadcast();
@@ -157,14 +160,6 @@ const router: Router = new Router({
 
 function waitMs(source: Source): number {
   return source.startsWith("claude") ? LONG_WAIT_MS : ROUTER_WAIT_MS;
-}
-
-function readStored(path: string): unknown {
-  try {
-    return readJson(path);
-  } catch {
-    return {};
-  }
 }
 
 function count(counter: Counter, amount: number): void {
@@ -210,8 +205,7 @@ async function usage(): Promise<UsageReport> {
   const since = Date.now() - USAGE_FOR_MS;
   const clients = (["claude", "codex"] as const satisfies readonly LoggedClient[]).filter((client) => connected[client]);
   const [entries] = await Promise.all([usageLogs.read(clients, since), loadPrices()]);
-  const ledger = recordUsage(parseLedger(readStored(usageFile)), entries, prices, since);
-  writeJson(usageFile, ledger);
+  const ledger = keepUsage(usageFile, entries, prices, since);
   return { rows: reportOf(ledger, prices, foreignRows(readCcSwitch(places.home), prices)), at: Date.now() };
 }
 
@@ -527,19 +521,12 @@ app.on("before-quit", () => {
 });
 app.on("window-all-closed", () => {});
 
-if (app.requestSingleInstanceLock()) {
-  start().catch((error: unknown) => {
-    if (headless) {
-      console.error(`Whipster could not start: ${String(error)}`);
-      app.exit(1);
-      return;
-    }
-    dialog.showErrorBox("Whipster", String(error));
-    app.quit();
-  });
-} else {
+start().catch((error: unknown) => {
   if (headless) {
-    console.error("Whipster is already running for this user, so this start did nothing.");
+    console.error(`Whipster could not start: ${String(error)}`);
+    app.exit(1);
+    return;
   }
+  dialog.showErrorBox("Whipster", String(error));
   app.quit();
-}
+});

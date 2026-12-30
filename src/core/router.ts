@@ -62,6 +62,8 @@ export interface RouterOptions {
   readonly canLaunch: (client: Client) => boolean;
   readonly launch: (job: Job, finish: (result: JobResult) => void, onPlace: (place: string) => void) => () => void;
   readonly settle: (cwd: string, place: string, verdict: "accept" | "reject", seal?: string) => Promise<string>;
+  /** A warning when a program of an earlier run may still change the files there, or nothing. */
+  readonly leftNote?: (place: string) => string;
   readonly onChange: () => void;
   readonly waitMs: (source: Source) => number;
   readonly now: () => number;
@@ -1676,7 +1678,7 @@ export class Router {
 
   private interrupted(task: RouterTask): RouterTask {
     this.record(task, "restart");
-    const result = joined("Whipster was closed before this task ended.", task.result);
+    const result = joined("Whipster was closed before this task ended.", this.options.leftNote?.(task.place) ?? "", task.result);
     return { ...task, state: "failed", failure: "restart", decision: null, result, endedAt: this.options.now() };
   }
 

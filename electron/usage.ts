@@ -6,9 +6,11 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { asObject, asString } from "../src/core/json.ts";
 import { claudeReading, codexReading, grokReading, type Reading } from "../src/core/limits.ts";
-import { codexLineReader, parseUsageLine, readClaudeLine, type UsageEntry } from "../src/core/usage.ts";
+import { quietly } from "../src/core/quietly.ts";
+import { codexLineReader, parseLedger, parseUsageLine, readClaudeLine, recordUsage, type Ledger, type Prices, type UsageEntry } from "../src/core/usage.ts";
 import { runCommand } from "./integrations.ts";
 import { killTree } from "./jobs.ts";
+import { readStored, writeJson } from "./store.ts";
 
 const COMMAND_TIMEOUT_MS = 20_000;
 const EXIT_GRACE_MS = 1000;
@@ -72,6 +74,13 @@ export class UsageLogs {
     this.known.set(path, { size, entries });
     return entries;
   }
+}
+
+/** Adds new entries to the saved usage. When it cannot be saved, the log says so and the usage is still returned. */
+export function keepUsage(path: string, entries: readonly UsageEntry[], prices: Prices, since: number): Ledger {
+  const ledger = recordUsage(parseLedger(readStored(path)), entries, prices, since);
+  quietly(() => writeJson(path, ledger));
+  return ledger;
 }
 
 export async function readClaudeLimit(cwd: string, command = CLAUDE_COMMAND): Promise<Reading | null> {

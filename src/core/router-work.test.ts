@@ -41,8 +41,9 @@ let roles: Map<string, () => string>;
 const OWN = { read: ["own"], run: [], edit: ["own"], report: [] };
 let runners: Runners;
 
-const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}) =>
+const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}, extra: Partial<RouterOptions> = {}) =>
   new Router({
+    ...extra,
     routing: () => routing,
     turbo: () => turbo,
     limits: () => {
@@ -1598,6 +1599,14 @@ describe("a decision about a change", () => {
     expect(router.snapshot()[0]).toMatchObject({ decision: "wait", ...changed });
     await decide("reject");
     expect(router.snapshot()[0]).toMatchObject({ decision: "reject", place: "" });
+  });
+
+  it("says in the report after a restart that a program may still change the files", async () => {
+    await send({ check: "npm test" });
+    launch.mock.calls[0]?.[2](changed.place);
+    router = open(router.saved(), undefined, { leftNote: (place) => (place === changed.place ? "A program may still run." : "") });
+    expect(router.snapshot()[0]).toMatchObject({ failure: "restart", decision: "wait", ...changed });
+    expect(await read()).toContain("Whipster was closed before this task ended.\nA program may still run.");
   });
 
   it("names redo with notes and reject as the way out of a failed check, and where the change stays", async () => {

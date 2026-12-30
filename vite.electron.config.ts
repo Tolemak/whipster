@@ -10,7 +10,7 @@ export default defineConfig(({ mode }) => {
       target: "node24",
       minify: false,
       lib: {
-        entry: preload ? "electron/preload.ts" : "electron/main.ts",
+        entry: preload ? "electron/preload.ts" : "electron/entry.ts",
         formats: [preload ? "cjs" : "es"],
         fileName: () => (preload ? "preload.cjs" : "main.js"),
       },
