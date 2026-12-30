@@ -157,6 +157,9 @@ export class Notifier {
       }
     });
     child.on("exit", (code, signal) => {
+      if (process.platform !== "win32") {
+        killNow(child);
+      }
       end(code === 0 ? null : `it ended with ${signal === null ? `exit code ${code}` : `signal ${signal}`}`);
     });
   }

@@ -54,7 +54,7 @@ jq -r .text | curl -fsS --data-binary @- https://ntfy.example.com/whipster
 - `text` holds the project, or the name of the tool when the folder is not in a Git repository, and what waits. It never holds the text of a task, a command, a path or notes.
 - `kind` is one of `approval`, `waiting`, `limit`, `limit-back`, `error`, `silence`, `change`, `report` and `reminder`. The [guide](guide.md#what-it-does) says when each is sent.
 - The command has 10 seconds, then Whipster ends it. One runs at a time and up to 20 notices wait. When there are more, the oldest are dropped.
-- A script may start a program in the background, such as a sound player, and end: Whipster leaves that program running.
+- When the command ends, Whipster also ends what the script left running in the background, so let the script wait for a program that has to finish, such as a sound player. A program that leaves the process group, for example through `setsid`, stays. On Windows Whipster cannot find such programs after the script has ended, so they keep running: let the script wait for them too.
 - A failed notice is not sent again. The log names each cause of a failure once.
 
 ## Run as a service

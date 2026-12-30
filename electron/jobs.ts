@@ -1723,7 +1723,7 @@ async function perform(run: Run): Promise<FiledResult> {
     if (job.judges) {
       return await judge(run);
     }
-    if (await staysIn(job.place)) {
+    if (await staysIn(modeOf(job) === "run" ? job.cwd : job.place)) {
       return refused(job, `${LEFT}\n\nThe agent was not started again.`);
     }
     if (modeOf(job) === "run") {

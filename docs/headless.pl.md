@@ -54,7 +54,7 @@ jq -r .text | curl -fsS --data-binary @- https://ntfy.example.com/whipster
 - `text` zawiera projekt, a gdy folder nie jest w repozytorium Git, nazwę narzędzia, oraz to, co czeka. Nigdy nie zawiera treści zadania, komendy, ścieżki ani uwag.
 - `kind` to `approval`, `waiting`, `limit`, `limit-back`, `error`, `silence`, `change`, `report` albo `reminder`. [Przewodnik](guide.pl.md#co-robi) mówi, kiedy które przychodzi.
 - Komenda ma 10 sekund, potem Whipster ją kończy. Naraz działa jedna, a czeka do 20 powiadomień. Gdy jest ich więcej, najstarsze przepadają.
-- Skrypt może uruchomić program w tle, np. odtwarzacz dźwięku, i się zakończyć: Whipster zostawia ten program włączony.
+- Gdy komenda się kończy, Whipster kończy też to, co skrypt zostawił w tle, więc niech skrypt poczeka na program, który ma dojść do końca, np. odtwarzacz dźwięku. Program, który opuści grupę procesów, np. przez `setsid`, działa dalej. W Windows Whipster nie znajdzie takich programów po zakończeniu skryptu, więc działają dalej: niech skrypt na nie też poczeka.
 - Nieudane powiadomienie nie jest ponawiane. Log podaje każdą przyczynę błędu raz.
 
 ## Uruchomienie jako usługa

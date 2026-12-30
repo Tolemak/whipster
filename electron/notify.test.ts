@@ -232,3 +232,15 @@ it.each(["win32", "linux"] as const)("runs the next command after a stubborn one
   expect(isAlive(stubbornPid())).toBe((platform === "win32") !== (process.platform === "win32"));
   expect(log.mock.calls).toEqual([[expect.stringContaining("time limit")]]);
 });
+
+it("ends what a command left running in the background, outside Windows", async () => {
+  const left = `require("node:child_process").spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" }).on("spawn", function () {
+    require("node:fs").writeFileSync(process.argv[1] + "/pid", String(this.pid));
+    this.unref();
+  });`;
+  command = node(left);
+  notifier.send([message("one")]);
+  await vi.waitFor(() => expect(stubbornPid()).toBeGreaterThan(0), WAIT);
+  await vi.waitFor(() => expect(notifier).toMatchObject({ isBusy: false }), WAIT);
+  await vi.waitFor(() => expect(isAlive(stubbornPid())).toBe(process.platform === "win32"), { timeout: 5000, interval: 20 });
+});
