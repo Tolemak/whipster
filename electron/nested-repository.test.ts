@@ -1,9 +1,9 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import { settleChange } from "./jobs.ts";
 import { gitIn, removeNow } from "./test-home.ts";
-import { commit, fakeCodex, git, GIT_TIMEOUT, home, perform, setUpJobs, shop } from "./test-jobs.ts";
+import { commit, fakeCodex, git, GIT_TIMEOUT, home, LINK_TYPE, perform, setUpJobs, shop } from "./test-jobs.ts";
 
 setUpJobs();
 
@@ -127,5 +127,71 @@ describe("a change with a repository inside", GIT_TIMEOUT, () => {
     const folder = nest("lib", "commit");
     await expect(settle("accept")).rejects.toThrow(/own Git repositor.+: lib\./u);
     expect(readFileSync(join(folder, "code.txt"), "utf8")).toBe("own work");
+  });
+
+  describe("in a folder that Git ignores", () => {
+    beforeEach(() => {
+      writeFileSync(join(shop, ".gitignore"), "dist/\nnode_modules/\n.venv/\n");
+      commit("ignore");
+      copy();
+      writeFileSync(join(place(), "cart.txt"), "new");
+    });
+
+    it.each(["accept", "reject"] as const)("keeps the worktree after %s when it has commits, and says where", async (verdict) => {
+      const folder = nest("dist/deep/my prototype", "commit");
+      const message = await settle(verdict);
+      expect(message).toContain("dist/deep/my prototype");
+      expect(message).toContain(`The worktree stays in ${place()}`);
+      expect(readFileSync(join(folder, "code.txt"), "utf8")).toBe("own work");
+      expect(existsSync(join(folder, ".git", "HEAD"))).toBe(true);
+      expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe(verdict === "accept" ? "new" : "old");
+    });
+
+    it("counts commits that only another branch has", async () => {
+      const folder = nest("dist/prototype", "commit");
+      gitIn(folder, ["checkout", "-q", "--orphan", "next"]);
+      expect(await settle("accept")).toContain("dist/prototype");
+      expect(existsSync(folder)).toBe(true);
+    });
+
+    it.each([
+      ["has no commits", "dist/prototype", "no commit"],
+      ["is a dependency of Node", "node_modules/lib", "commit"],
+      ["is a dependency of Python", ".venv/src/lib", "commit"],
+    ] as const)("goes with the worktree when it %s", async (_name, path, state) => {
+      nest(path, state);
+      expect(await settle("accept")).toMatch(/not committed\.$/u);
+      expect(existsSync(place())).toBe(false);
+    });
+
+    it("is not looked for behind a link", async () => {
+      const outside = join(home, "outside");
+      mkdirSync(join(place(), "dist"));
+      mkdirSync(outside);
+      gitIn(outside, ["init", "-q", "--template="]);
+      writeFileSync(join(outside, "code.txt"), "own work");
+      save(outside);
+      symlinkSync(outside, join(place(), "dist", "linked"), LINK_TYPE);
+      expect(await settle("accept")).toMatch(/not committed\.$/u);
+      expect(existsSync(join(outside, "code.txt"))).toBe(true);
+    });
+
+    it("stays also when the agent changed nothing else", async () => {
+      fakeCodex(`
+        import { mkdirSync, writeFileSync } from "node:fs";
+        import { execFileSync } from "node:child_process";
+        mkdirSync("dist/prototype", { recursive: true });
+        process.chdir("dist/prototype");
+        writeFileSync("code.txt", "own work");
+        const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { stdio: "ignore" });
+        git("init", "--template=");
+        git("add", "-A");
+        git("commit", "-m", "own");
+        console.log("done");
+      `);
+      const result = await perform({ check: "node --version" });
+      expect(result).toMatchObject({ failure: null, report: expect.stringMatching(/No files were changed\..+dist\/prototype/u) });
+      expect(existsSync(join(result.place, "dist", "prototype", "code.txt"))).toBe(true);
+    });
   });
 });

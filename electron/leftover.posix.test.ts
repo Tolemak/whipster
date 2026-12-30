@@ -83,6 +83,17 @@ describe("a child that still holds the output after its parent ended", GIT_TIMEO
     await expectNobodyLeft(1);
   });
 
+  it.each([
+    { job: "read", check: "", report: "parent done" },
+    { job: "change", check: "node --version", report: "attempt 1: passed" },
+  ])("does not turn an agent that ended in time into a late one when the limit of its $job passes meanwhile", async ({ check, report }) => {
+    agent(0);
+    const result = await perform({ check }, {}, 3000);
+    expect(result).toMatchObject({ failure: null, stopReason: null, report: expect.stringContaining(report) });
+    expect(result.report).not.toContain("ran out of time");
+    await expectNobodyLeft(1);
+  });
+
   it("is ended at once when the job is stopped meanwhile", async () => {
     agent(0);
     const finished = Promise.withResolvers<JobResult>();

@@ -1027,6 +1027,9 @@ describe("App", () => {
       expect(shown()).toContain("sprawdzenie trwało za długo · zmiana czeka na decyzję");
       expect(shown()).toContain("Sprawdzenie trwało za długo, więc nie dało wyniku.");
       expect(shown()).toContain("Przyjmij mimo to");
+      show({ state: "done", isStale: true });
+      expect(shown()).toContain("Pliki zmieniły się po udanym sprawdzeniu");
+      expect(shown()).toContain("Przyjmij mimo to");
       show({ failure: "restart" });
       expect(button("Przyjmij").disabled).toBe(true);
       show({ failure: "check", decision: "accept", override: "Brak Javy" });

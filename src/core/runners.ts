@@ -17,7 +17,12 @@ export interface Job {
   readonly output?: string;
   readonly share?: readonly string[];
   readonly token?: string;
+  /** For a judge: the content the check passed on. */
+  readonly seal?: string;
 }
+
+/** The files are no longer the ones that passed the check or were judged. */
+export class StaleChange extends Error {}
 
 export type Mode = "read" | "run" | "edit";
 
@@ -27,6 +32,7 @@ export interface JobResult {
   readonly report: string;
   readonly tokens: number | null;
   readonly place: string;
+  /** The Git tree of the content that was checked or judged. */
   readonly seal?: string;
   readonly checkFailure?: CheckFailure | undefined;
 }

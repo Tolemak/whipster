@@ -102,7 +102,7 @@ const TOOLS = [
       override: {
         type: "string",
         maxLength: 2000,
-        description: "Only with accept, when the report says that the check failed or could not run: why you take the change without a passing check. Read the change and check it another way first. Whipster records the reason and shows it to the user. Without it such a change is refused.",
+        description: "Only with accept, when the report says that the check failed or could not run, or when an accept was refused because the files changed after the check: why you take the change without a passing check. Read the change and check it another way first. Whipster records the reason and shows it to the user. Without it such a change is refused.",
       },
     },
     ["id", "verdict"],

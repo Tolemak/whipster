@@ -28,7 +28,7 @@ import { canOverride, decidedOutcome, describeCheck, isOpen, OVERRIDE_LIMIT, par
 import { clientOf, currentLimits, limitsAfter, type Limits } from "./limits.ts";
 import { isInside } from "./policy.ts";
 import { quietly } from "./quietly.ts";
-import { canDelegate, modeOf, verdictIn, type Job, type JobResult, type Runners } from "./runners.ts";
+import { canDelegate, modeOf, StaleChange, verdictIn, type Job, type JobResult, type Runners } from "./runners.ts";
 import type { Client, RoleText, Session, Source } from "./types.ts";
 
 export interface Request {
@@ -103,6 +103,7 @@ const NO_WINDOW = "Whipster runs without a window, so nobody can approve this he
 const OTHER_WAY = "Send it again with a pool and options that need no approval. Do the work yourself only when there are none.";
 const CORRECT_CHECK = "Correct the check and send the task again. Do the work yourself only when no such check can prove it.";
 
+const ANYWAY = " To accept it anyway, use verdict accept with override and your reason.";
 const CLOSED = "Whipster was closed before the user answered, so the task was not sent. This is not a refusal. Send it again when Whipster runs.";
 const WITHDRAWN =
   "The request was withdrawn before the user answered, because its sender stopped waiting, so the task was not sent. The user has not refused it and the time to answer had not run out.";
@@ -183,6 +184,8 @@ function settledWithin(work: Promise<void>, ms: number, signal: AbortSignal): Pr
 
 function unproven({ failure }: RouterTask): string {
   switch (failure) {
+    case null:
+      return "The files changed after the check passed";
     case "no-report":
       return "The agent ended without a final report and without a passing check";
     case "check-not-run":
@@ -1123,7 +1126,7 @@ export class Router {
     });
   }
 
-  private finished(id: string, { failure, stopReason, report: text, tokens, place: left, checkFailure }: JobResult): void {
+  private finished(id: string, { failure, stopReason, report: text, tokens, place: left, checkFailure, seal }: JobResult): void {
     this.unfinished.delete(id);
     const found = this.find(id);
     if (found === undefined) {
@@ -1133,7 +1136,7 @@ export class Router {
     const isRedo = found.notes !== "";
     const place = left === "" && isRedo && failure !== null ? found.place : left;
     const spent = tokens === null ? found.tokens : (found.tokens ?? 0) + tokens;
-    const task = { ...found, place, tokens: spent, checkFailure };
+    const task = { ...found, place, tokens: spent, checkFailure, seal };
     if (!isOpen(found)) {
       this.settled({ ...task, result: shorten(`${found.result}\n\n${text}`) });
       return;
@@ -1188,7 +1191,7 @@ export class Router {
   private judge(task: RouterTask, source: Source): void {
     this.judges.set(task.id, clientOf(source));
     this.replace(task);
-    const job: Job = { id: task.id, client: clientOf(source), cwd: task.cwd, text: task.brief, check: "", place: task.place, notes: "", judges: true };
+    const job: Job = { id: task.id, client: clientOf(source), cwd: task.cwd, text: task.brief, check: "", place: task.place, notes: "", judges: true, ...(task.seal === undefined ? {} : { seal: task.seal }) };
     const onJudged = ({ failure, stopReason, report: text, seal }: JobResult) => {
       const current = this.find(task.id);
       if (current !== undefined && current.rounds !== task.rounds) {
@@ -1255,9 +1258,8 @@ export class Router {
       this.replace({ ...task, place: "", decision: null });
       return new RouterError("The worktree is no longer available.");
     }
-    const isForced = verdict === "accept" && task.failure !== null;
-    if (isForced && (override === "" || !canOverride(task))) {
-      const anyway = canOverride(task) ? " To accept it anyway, use verdict accept with override and your reason." : "";
+    if (verdict === "accept" && task.failure !== null && (override === "" || !canOverride(task))) {
+      const anyway = canOverride(task) ? ANYWAY : "";
       const text = `${unproven(task)}, so the change cannot be accepted. Send it back with verdict redo and notes, or put it aside with verdict reject.${anyway} It stays in ${task.place}`;
       this.replace({ ...task, earlier: joined(task.earlier, text) });
       return new RouterError(text);
@@ -1267,21 +1269,39 @@ export class Router {
     }
     this.settling.add(id);
     try {
-      const settled = await this.options.settle(task.cwd, task.place, verdict, seal);
+      const { settled, isForced } = await this.settle(task, verdict, seal, override);
       const recorded: { readonly override?: string } = isForced ? { override } : {};
-      const text = joined(settled, isForced ? `Accepted by ${by} without a passing check (${task.failure}). Reason: ${override}` : "");
+      const cause = task.failure ?? "the files changed after it passed";
+      const text = joined(settled, isForced ? `Accepted by ${by} without a passing check (${cause}). Reason: ${override}` : "");
       this.prefixes.delete(id);
       this.decided(task, verdict, isForced ? { override, acceptedBy: by } : {});
       const latest = this.find(id) ?? task;
       this.replace(ratedByDecision({ ...latest, ...recorded, decision: verdict, place: "", earlier: joined(latest.earlier, text) }));
       return text;
     } catch (error) {
-      const text = `The change was not ${verdict}ed: ${error instanceof Error ? error.message : String(error)}`;
+      const isStale = verdict === "accept" && error instanceof StaleChange;
+      const text = `The change was not ${verdict}ed: ${error instanceof Error ? error.message : String(error)}${isStale ? `.${ANYWAY}` : ""}`;
       const latest = this.find(id) ?? task;
-      this.replace({ ...latest, earlier: joined(latest.earlier, text) });
+      this.replace({ ...latest, ...(isStale ? { isStale } : {}), earlier: joined(latest.earlier, text) });
       return new RouterError(`${text}\nIt is still in ${task.place}`);
     } finally {
       this.settling.delete(id);
+    }
+  }
+
+  /** A reason lets in files that changed after the check, and only then it counts as an accept without a passing check. */
+  private async settle(task: RouterTask, verdict: "accept" | "reject", judged: string | undefined, override: string): Promise<{ settled: string; isForced: boolean }> {
+    const { settle } = this.options;
+    const { cwd, place, failure } = task;
+    const isAccept = verdict === "accept";
+    try {
+      const settled = await settle(cwd, place, verdict, judged ?? (isAccept ? task.seal : undefined));
+      return { settled, isForced: isAccept && failure !== null };
+    } catch (error) {
+      if (!isAccept || override === "" || !(error instanceof StaleChange)) {
+        throw error;
+      }
+      return { settled: await settle(cwd, place, verdict), isForced: true };
     }
   }
 
@@ -1297,7 +1317,7 @@ export class Router {
       const missing = heirs.length === 0 ? "Nobody can correct this change now." : "No agent is free to correct this change now, try later.";
       const reason = isLast ? `This change has already been sent back ${MAX_ROUNDS} times.` : missing;
       const failed = canOverride(task) ? "Accept it with override and your reason, reject it or finish it yourself." : "Reject it or finish it yourself.";
-      const own = task.failure === null ? "Accept it, reject it or finish it yourself." : failed;
+      const own = task.failure === null && task.isStale !== true ? "Accept it, reject it or finish it yourself." : failed;
       const options = byManager ? "Leave it to the lead." : own;
       const text = `${reason} ${options}`;
       this.replace({ ...task, earlier: joined(task.earlier, text) });
@@ -1316,7 +1336,7 @@ export class Router {
     }
     this.decided(task, "redo");
     this.judges.delete(task.id);
-    const again = ratedByDecision({ ...task, checkFailure: undefined, state: "queued", failure: null, stopReason: null, decision: null, rounds: task.rounds + 1, notes, returned: false, waitSince: undefined, waitUntil: undefined, startedAt: null, endedAt: null });
+    const again = ratedByDecision({ ...task, checkFailure: undefined, seal: undefined, isStale: undefined, state: "queued", failure: null, stopReason: null, decision: null, rounds: task.rounds + 1, notes, returned: false, waitSince: undefined, waitUntil: undefined, startedAt: null, endedAt: null });
     if (free === undefined) {
       this.replace(again);
       this.dispatch();
@@ -1537,7 +1557,7 @@ export class Router {
     const verb = task.state === "failed" ? "did not finish" : "finished";
     const place = task.place === "" ? "" : `\nThe changes are in a separate worktree: ${task.place}`;
     const refused = canOverride(task) ? `accept needs override with your reason, which Whipster records: ${unproven(task)}` : `accept is unavailable: ${unproven(task)}`;
-    const accept = task.failure === null ? `accept brings it into ${task.cwd} without a commit` : refused;
+    const accept = task.failure === null && task.isStale !== true ? `accept brings it into ${task.cwd} without a commit` : refused;
     const forManager = readerId.startsWith(RUN_SESSION)
       ? `Read it there (git status, git diff and the new files). You may send it back: call decide_change with id ${task.id}, verdict redo and notes, or leave it to the lead. You cannot accept or reject it.`
       : "";

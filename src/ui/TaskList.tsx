@@ -36,6 +36,9 @@ function detailsOf(task: RouterTask, text: Messages, lang: Lang): string {
 }
 
 function blockedBy(task: RouterTask, text: Messages): string {
+  if (task.failure === null) {
+    return text.acceptStale;
+  }
   if (task.stopReason === "no-report") {
     return text.acceptUnknown;
   }
@@ -50,7 +53,7 @@ function blockedBy(task: RouterTask, text: Messages): string {
 
 function Decision({ task, text }: { readonly task: RouterTask; readonly text: Messages }) {
   const { id } = task;
-  const isChecked = task.failure === null;
+  const isChecked = task.failure === null && task.isStale !== true;
   const mayOverride = canOverride(task);
   const [notes, setNotes] = useState("");
   const { length } = notes.trim();

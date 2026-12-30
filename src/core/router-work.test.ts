@@ -5,7 +5,7 @@ import { asObject } from "./json.ts";
 import { OVERRIDE_LIMIT, parseTasks, shorten, TEXT_LIMIT, trimmed, type RouterTask } from "./ledger.ts";
 import { currentLimits, READING_FOR_MS, typedReading, type Reading } from "./limits.ts";
 import { Router, type Request, type RouterOptions } from "./router.ts";
-import { briefOf, judgeBrief, verdictIn, type JobResult, type Runners } from "./runners.ts";
+import { briefOf, judgeBrief, StaleChange, verdictIn, type JobResult, type Runners } from "./runners.ts";
 import { checkLine, isAllowedCommand, isKnownCheck, parseSettings } from "./settings.ts";
 import type { Session } from "./types.ts";
 
@@ -1677,6 +1677,44 @@ describe("a decision about a change", () => {
       expect(router.past().decisions).toHaveLength(1);
     });
 
+    describe("of the files that are there now", () => {
+      const sealed = { ...changed, seal: "tree" };
+      const stale = "the files changed after they were judged or after the check passed";
+
+      beforeEach(async () => {
+        settle.mockImplementation((_cwd, _place, _verdict, seal) =>
+          seal === undefined ? Promise.resolve("It is in.") : Promise.reject(new StaleChange(stale)));
+        await send({ check: "npm test" });
+        end(0, sealed);
+        router = open(JSON.parse(JSON.stringify(router.saved())));
+      });
+
+      it("refuses the change, also after a restart, and takes it only with a reason, which it keeps", async () => {
+        expect(await decide("accept")).toEqual({
+          error: true,
+          text: `The change was not accepted: ${stale}. To accept it anyway, use verdict accept with override and your reason.\nIt is still in C:/runs/a`,
+        });
+        expect(settle).toHaveBeenLastCalledWith(FOLDER, "C:/runs/a", "accept", "tree");
+        router = open(JSON.parse(JSON.stringify(router.saved())));
+        expect(router.snapshot()[0]).toMatchObject({ state: "done", failure: null, decision: "wait", isStale: true, ...changed });
+        expect(await read()).toContain("accept needs override with your reason, which Whipster records: The files changed after the check passed");
+        expect(await force("I read the late files")).toEqual({
+          error: false,
+          text: "It is in.\nAccepted by claude-desktop without a passing check (the files changed after it passed). Reason: I read the late files",
+        });
+        expect(router.snapshot()[0]).toMatchObject({ decision: "accept", override: "I read the late files" });
+      });
+
+      it("lets them be rejected, or sent back and checked again", async () => {
+        await decide("accept");
+        await decide("redo", "Stop the server");
+        expect(router.snapshot()[0]).toMatchObject({ state: "working", seal: undefined, isStale: undefined });
+        end(1, sealed);
+        expect((await decide("reject")).error).toBe(false);
+        expect(settle).toHaveBeenLastCalledWith(FOLDER, "C:/runs/a", "reject", undefined);
+      });
+    });
+
     it.each(["no-report", "restart"])("does not take a reason after %s", async (failure) => {
       await send({ check: "npm test" });
       launch.mock.calls[0]?.[2](changed.place);
@@ -1944,6 +1982,12 @@ describe("a decision about a change", () => {
       expect(text).toContain("now in the project");
       expect(settle.mock.calls).toEqual([[FOLDER, "C:/runs/a", "accept", undefined]]);
       expect(router.snapshot()[0]).toMatchObject({ state: "done", decision: "accept" });
+    });
+
+    it("is about the content that passed the check", async () => {
+      await send({ check: "npm test" });
+      end(0, { ...changed, seal: "tree" });
+      expect(launch.mock.calls[1]?.[0]).toMatchObject({ judges: true, seal: "tree" });
     });
 
     it("can send the change back", async () => {

@@ -109,6 +109,10 @@ export interface RouterTask {
   readonly place: string;
   readonly decision: Verdict | "wait" | null;
   readonly override?: string;
+  /** The Git tree of the content that passed the check. Tasks from older versions have none. */
+  readonly seal?: string | undefined;
+  /** An accept was refused, because the files are no longer the ones that passed the check. */
+  readonly isStale?: boolean | undefined;
   readonly checkFailure?: CheckFailure | undefined;
   readonly rounds: number;
   readonly tokens: number | null;
@@ -160,8 +164,10 @@ export function ratedByDecision(task: RouterTask): RouterTask {
   return { ...task, rating: { outcome } };
 }
 
-export const canOverride = ({ failure, stopReason }: Pick<RouterTask, "failure" | "stopReason">): boolean =>
-  stopReason !== "no-report" && (failure === "check" || failure === "check-not-run" || failure === "check-timeout");
+export const canOverride = ({ failure, stopReason, isStale }: Pick<RouterTask, "failure" | "stopReason" | "isStale">): boolean =>
+  failure === null
+    ? isStale === true
+    : stopReason !== "no-report" && (failure === "check" || failure === "check-not-run" || failure === "check-timeout");
 
 export function shorten(text: string, limit = RESULT_LIMIT): string {
   const clean = text.trim();
@@ -221,6 +227,8 @@ function parseTask(value: unknown): RouterTask | null {
     place: asString(raw.place),
     decision: oneOf([...VERDICTS, "wait"], raw.decision),
     ...(asString(raw.override) === "" ? {} : { override: asString(raw.override) }),
+    ...(asString(raw.seal) === "" ? {} : { seal: asString(raw.seal) }),
+    ...(raw.isStale === true ? { isStale: true } : {}),
     ...(checkFailure === undefined ? {} : { checkFailure }),
     rounds: amount(raw.rounds) ?? 0,
     tokens: amount(raw.tokens),
