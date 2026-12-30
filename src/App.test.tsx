@@ -3,8 +3,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
 import { parseRouting } from "./core/flow.ts";
-import { parseTasks } from "./core/ledger.ts";
-import { currentLimits } from "./core/limits.ts";
+import { OVERRIDE_LIMIT, parseTasks, TEXT_LIMIT } from "./core/ledger.ts";
+import { currentLimits, READING_FOR_MS } from "./core/limits.ts";
 import { parseSettings } from "./core/settings.ts";
 import { currentShift } from "./core/shift.ts";
 import { dayOf } from "./core/usage.ts";
@@ -50,9 +50,12 @@ const STATE: AppState = {
   routerConnected: { claude: false, codex: true, grok: false, opencode: false },
   routing: parseRouting({}),
   limits: currentLimits({}, {}, 0),
+  readings: {},
   tasks: [],
   history: { runs: [], decisions: [], answers: [], kept: [] },
   configProblem: null,
+  damagedTasks: null,
+  unsavedTasks: null,
 };
 
 let container: HTMLDivElement;
@@ -180,6 +183,14 @@ describe("App", () => {
       act(() => container.querySelector<HTMLElement>(`#tab-${id}`)?.click());
       expect(container.querySelector(".panel")?.firstElementChild?.textContent).toContain("line 3");
     }
+  });
+
+  it("says in both languages where the damaged tasks are and why tasks are not saved", () => {
+    act(() => push({ ...STATE, damagedTasks: "C:/data/kept", unsavedTasks: "disk full" }));
+    const problems = () => [...container.querySelectorAll('.problem[role="alert"]')].map(({ textContent }) => textContent);
+    expect(problems()).toEqual([expect.stringMatching(/był uszkodzony.+C:\/data\/kept$/u), expect.stringMatching(/Nie udaje się zapisać.+disk full$/u)]);
+    speak("en");
+    expect(problems()).toEqual([expect.stringMatching(/was damaged.+C:\/data\/kept$/u), expect.stringMatching(/cannot be saved.+disk full$/u)]);
   });
 
   it("orders the dashboard: waiting, at work, folded lists, today", () => {
@@ -573,14 +584,14 @@ describe("App", () => {
       expect(saved().typed.grok?.remaining).toBe(30);
       const codex = {
         remaining: 4,
-        at: 1,
+        at: Date.now(),
         windows: [
           { label: "session", remaining: 100, resetsAt: null },
           { label: "week", remaining: 4, resetsAt: Date.now() + 26 * 3_600_000 },
           { label: "Fable", remaining: 50, resetsAt: Date.now() + 90 * 60_000 },
         ],
       };
-      act(() => push({ ...LINKED, routing: saved(), limits: currentLimits({ codex }, saved().typed, Date.now()) }));
+      act(() => push({ ...LINKED, routing: saved(), readings: { codex }, limits: currentLimits({ codex }, saved().typed, Date.now()) }));
       expect(container.querySelector(".limits")?.textContent).toContain("tydzieńzostało 4%↻ 1 d 2 h");
       expect(container.querySelectorAll(".window.low")).toHaveLength(1);
       openTab("Router");
@@ -597,6 +608,31 @@ describe("App", () => {
       expect(saved().paused).toEqual([]);
       await act(async () => button("Odśwież").click());
       expect(api.refreshLimits).toHaveBeenCalledTimes(1);
+    });
+
+    it("shows how old a reading is and says when the router no longer trusts it", () => {
+      openTab("Zużycie i wyniki");
+      const at = Date.now();
+      const readings = { codex: { remaining: 60, at, windows: [{ label: "week", remaining: 60, resetsAt: at + 50 * 3_600_000 }] } };
+      const show = () => act(() => push({ ...LINKED, readings, limits: currentLimits(readings, {}, Date.now()) }));
+      const age = () => textOf(".limits .age");
+      const field = () => container.querySelector('[aria-label^="Ile % zostało: Codex"]');
+      const pass = (ms: number) => {
+        vi.setSystemTime(Date.now() + ms - 60_000);
+        act(() => vi.advanceTimersByTime(60_000));
+      };
+      show();
+      expect(age()).toBe("Odczyt sprzed: 0 h 0 min");
+      pass(12 * 60_000);
+      expect(age()).toBe("Odczyt sprzed: 0 h 12 min");
+      expect(field()).toBeNull();
+      pass(READING_FOR_MS);
+      show();
+      expect(age()).toBe("Odczyt sprzed: 0 h 32 min. Jest za stary, więc router go nie używa.");
+      expect(textOf(".limits .window")).toContain("zostało 60%");
+      expect(field()).not.toBeNull();
+      speak("en");
+      expect(age()).toBe("Read 0 h 32 min ago. That is too old, so the router does not use it.");
     });
 
     it("saves a weekly reserve per subscription, forgets a cleared one and ignores one above 100", () => {
@@ -969,6 +1005,23 @@ describe("App", () => {
       expect(button("Przyjmij").disabled).toBe(true);
       show({ failure: "check", decision: "accept", override: "Brak Javy" });
       expect(shown()).toContain("nieudane sprawdzenie · zmiana przyjęta bez udanego sprawdzenia");
+    });
+
+    it("keeps too long notes whole, says how long they are and does not send them", () => {
+      const task = { id: "1", fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "failed", failure: "check", decision: "wait", place: "C:/copy" };
+      act(() => push({ ...STATE, tasks: parseTasks([task]) }));
+      const states = () => [button("Przyjmij mimo to").disabled, button("Odeślij").disabled];
+      const field = () => container.querySelector<HTMLInputElement>(".decide input");
+      write(".decide input", "a".repeat(OVERRIDE_LIMIT));
+      expect(states()).toEqual([false, false]);
+      write(".decide input", "a".repeat(OVERRIDE_LIMIT + 1));
+      expect(states()).toEqual([true, false]);
+      expect(textOf(".decide")).toContain("Znaki: 2001. Powód przyjęcia może ich mieć najwyżej 2000.");
+      write(".decide input", "a".repeat(TEXT_LIMIT + 1));
+      expect(states()).toEqual([true, true]);
+      expect(textOf(".decide")).toContain("Znaki: 6001. Uwagi mogą ich mieć najwyżej 6000.");
+      expect(field()?.value).toHaveLength(TEXT_LIMIT + 1);
+      expect(field()?.hasAttribute("maxlength")).toBe(false);
     });
 
     it("shows the role and report of a delegated task and lets the user decide about its change", () => {

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { describeTiers, parseRouting, pickChoice, suggestFlow, type Routing } from "./flow.ts";
+import { TEXT_LIMIT } from "./ledger.ts";
 import { currentLimits, typedReading, type Reading } from "./limits.ts";
 import type { Answer } from "./history.ts";
 import { Router, type Caller, type Request, type RouterOptions } from "./router.ts";
@@ -198,13 +199,13 @@ describe("roles and task ratings", () => {
     expect(confirm.mock.calls.map(([, request]) => request.role)).toEqual([{ name: "tester", text: instructions }, undefined]);
   });
 
-  it("delivers instructions longer than 2000 characters in full without reducing the task allowance", async () => {
+  it("delivers instructions longer than a task may be in full without reducing the task allowance", async () => {
     routing = using({ background: true });
-    const instructions = "Review the cart. ".repeat(125) + "Check prices last.";
-    const task = "a".repeat(2000);
+    const instructions = "Review the cart. ".repeat(400) + "Check prices last.";
+    const task = "a".repeat(TEXT_LIMIT);
     router = new Router({ ...options(), roles: () => new Map([["tester", () => instructions]]) });
     expect(await send(lead, { role: "tester", task: task + "b" })).toEqual({
-      error: true, text: "Give a task of at most 2000 characters. This one has 2001.",
+      error: true, text: "Give a task of at most 6000 characters. This one has 6001.",
     });
     await send(lead, { role: "tester", task });
     expect(launch.mock.calls[0]?.[0].text).toBe(`${instructions}\n\n${task}`);
@@ -462,7 +463,7 @@ describe("the folder and length limits of a task", () => {
     sessions = [lead, person("codex", "C:/work/bank"), person("claude-desktop", "C:/work/other", "claude-desktop:2")];
     const text = await listed(lead);
     expect(text).toContain("you may send work from C:/work/shop and the folders inside, or from a Git worktree of a repository there.");
-    expect(text).toContain("at most 2000 characters for a task and 200 for a check");
+    expect(text).toContain("at most 6000 characters for a task, 6000 for the notes of a redo and 200 for a check");
     expect(text).not.toMatch(/work\/(?:bank|other)/u);
   });
 
@@ -501,7 +502,7 @@ describe("Router", () => {
     expect(router.snapshot().map(({ toSource }) => toSource)).toEqual(["codex", "grok", "grok"]);
     readings = { codex: left(0), grok: left(3) };
     expect((await send(lead)).text).toContain("Nobody can take this now");
-    expect((await router.call(lead, "list_agents", {})).text).toContain("codex (0% of the limit left, has a session in this folder, skipped now)");
+    expect((await router.call(lead, "list_agents", {})).text).toContain("codex (0% of the limit left, read 0 min ago, has a session in this folder, skipped now)");
   });
 
   it("can start with whoever has most of the limit left", async () => {

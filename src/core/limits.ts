@@ -49,6 +49,9 @@ function readingFrom(windows: readonly LimitWindow[], at: number): Reading | nul
 }
 
 const UNDATED_FOR_MS = 10 * 60_000;
+export const LIMITS_EVERY_MS = 5 * 60_000;
+/** Three refreshes in a row may fail before the router stops trusting the last reading. */
+export const READING_FOR_MS = 4 * LIMITS_EVERY_MS;
 
 export function retainReadings(previous: Readings, found: readonly (readonly [Client, Reading | null])[]): Readings {
   const next: Partial<Record<Client, Reading>> = {};
@@ -69,10 +72,21 @@ function validReading(reading: Reading, now: number): Reading | null {
   return readingFrom(reading.windows.filter(({ resetsAt }) => now < (resetsAt ?? fallback)), reading.at);
 }
 
+/** The last readings to show with their age, without windows that have been reset, however old they are. */
+export function validReadings(read: Readings, now: number): Readings {
+  const entries = CLIENTS.flatMap((client) => {
+    const last = read[client];
+    const valid = last === undefined ? null : validReading(last, now);
+    return valid === null ? [] : [[client, valid] as const];
+  });
+  return Object.fromEntries(entries);
+}
+
+/** The limits the router goes by, where a reading older than READING_FOR_MS does not count. */
 export function currentLimits(read: Readings, typed: Readings, now: number): Limits {
   const entries = CLIENTS.map((client) => {
     const last = read[client];
-    const own = last === undefined ? null : validReading(last, now);
+    const own = last === undefined || now - last.at >= READING_FOR_MS ? null : validReading(last, now);
     const given = typed[client];
     if (own !== null) {
       return [client, { ...own, typed: false }];

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claudeReading, clientOf, codexReading, currentLimits, grokReading, percent, retainReadings, typedReading } from "./limits.ts";
+import { claudeReading, clientOf, codexReading, currentLimits, grokReading, LIMITS_EVERY_MS, percent, READING_FOR_MS, retainReadings, typedReading, validReadings } from "./limits.ts";
 
 const NOW = new Date(2026, 11, 16, 15, 0).getTime();
 const HOUR = 3_600_000;
@@ -68,7 +68,7 @@ describe("currentLimits", () => {
   it("prefers what was read, then what was typed within a day", () => {
     const read = {
       remaining: 0,
-      at: NOW - HOUR,
+      at: NOW - LIMITS_EVERY_MS,
       windows: [
         { label: "session", remaining: 0, resetsAt: NOW - 1 },
         { label: "week", remaining: 40, resetsAt: NOW + HOUR },
@@ -81,6 +81,16 @@ describe("currentLimits", () => {
       grok: null,
       opencode: null,
     });
+  });
+
+  it("trusts a reading through three missed refreshes, then falls back to what was typed or to unknown", () => {
+    const read = { claude: { remaining: 40, at: NOW, windows: [{ label: "week", remaining: 40, resetsAt: NOW + 100 * HOUR }] } };
+    const typed = { claude: typedReading(5, NOW) };
+    expect(READING_FOR_MS).toBeGreaterThan(3 * LIMITS_EVERY_MS);
+    expect(currentLimits(read, typed, NOW + READING_FOR_MS - 1).claude).toMatchObject({ remaining: 40, typed: false });
+    expect(currentLimits(read, typed, NOW + READING_FOR_MS).claude).toMatchObject({ remaining: 5, typed: true });
+    expect(currentLimits(read, {}, NOW + READING_FOR_MS).claude).toBeNull();
+    expect(validReadings(read, NOW + READING_FOR_MS)).toEqual(read);
   });
 
   it("knows which subscription a session uses", () => {
@@ -98,10 +108,10 @@ it("expires cached windows independently and bounds undated readings", () => {
   const failed = retainReadings(last, [["claude", null], ["codex", null]]);
   expect(failed).toEqual(last);
   expect(retainReadings(failed, [["codex", typedReading(80, NOW)]])).toEqual({ codex: typedReading(80, NOW) });
-  const at = (age: number) => currentLimits(failed, {}, NOW + age);
+  const at = (age: number) => validReadings(failed, NOW + age);
   expect(at(599999).codex?.remaining).toBe(0);
-  expect(at(600000).codex).toBeNull();
+  expect(at(600000).codex).toBeUndefined();
   expect(at(HOUR - 1).claude?.remaining).toBe(0);
   expect(at(HOUR).claude?.remaining).toBe(20);
-  expect(at(HOUR * 2).claude).toBeNull();
+  expect(at(HOUR * 2)).toEqual({});
 });

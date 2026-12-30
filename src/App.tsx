@@ -37,14 +37,22 @@ function waitingIn(state: AppState | null): number {
   return state === null ? 0 : state.approvals.length + state.tasks.filter((task) => waitsForUser(task, state.routing)).length;
 }
 
+function Problem({ text, detail }: { readonly text: string; readonly detail: string | null }) {
+  return (
+    detail !== null && (
+      <p className="problem" role="alert">
+        {text} {detail}
+      </p>
+    )
+  );
+}
+
 function Panel({ tab, state, text, lang, hit, onTab }: PanelProps) {
   return (
     <>
-      {state.configProblem !== null && (
-        <p className="problem" role="alert">
-          {text.configProblem} {state.configProblem}
-        </p>
-      )}
+      <Problem text={text.configProblem} detail={state.configProblem} />
+      <Problem text={text.damagedTasks} detail={state.damagedTasks} />
+      <Problem text={text.unsavedTasks} detail={state.unsavedTasks} />
       {tab === "home" && <HomeView state={state} text={text} lang={lang} hit={hit} />}
       {tab === "router" && <RouterView state={state} text={text} onConnect={() => onTab("settings")} />}
       {tab === "usage" && <UsageView state={state} text={text} lang={lang} />}

@@ -1224,7 +1224,7 @@ describe("background jobs", () => {
       const made = statSync(folder);
       fakeCodex('import { writeFileSync } from "node:fs";writeFileSync("cart.txt", "new");');
       const results = await Promise.all([perform({ check }), perform({ check })]);
-      expect(results.map(({ failure }) => failure)).toEqual([null, null]);
+      expect(results.map(({ failure, report }) => (failure === null ? null : `${failure}: ${report}`))).toEqual([null, null]);
       expect(new Set(results.map(({ place }) => place)).size).toBe(2);
       expect([statSync(folder).ino, statSync(folder).mtimeMs]).toEqual([made.ino, made.mtimeMs]);
       expect(readdirSync(home).filter((name) => name.startsWith("no-hooks"))).toEqual(["no-hooks"]);

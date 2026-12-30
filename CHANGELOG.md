@@ -20,6 +20,9 @@
 - The README and the guide lead to a first session step by step and say what was tried with real tools.
 - A decision about a change now rates the task by itself: accepted, rework or rejected. A task that was sent back stays rework after a later accept, and `rate_task` can no longer turn rework or rejected into accepted. It still adds the cause and a note. The report asks for a rating only where one is missing.
 - `list_agents` names the folder a session may send work from and the length limits of a task and a check. When one is too long, the refusal gives its real length.
+- A task and the notes that send a change back may have 6000 characters instead of 2000. Longer notes, and a reason to accept anyway above 2000, are refused with their real length. Until now they were cut without a word.
+- A damaged `tasks.json` is kept under another name instead of being replaced, its task numbers are not used again, and the panel says so. The panel also says when tasks cannot be saved.
+- `list_agents` and the **Usage and results** tab show how old a limit reading is. After 20 minutes without a new one the router treats the limit as unknown.
 
 ## 0.2.0 - 2026-12-24
 

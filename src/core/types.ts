@@ -1,7 +1,7 @@
 import type { Routing } from "./flow.ts";
 import type { History } from "./history.ts";
 import type { RouterTask } from "./ledger.ts";
-import type { Limits } from "./limits.ts";
+import type { Limits, Readings } from "./limits.ts";
 import type { Shift } from "./shift.ts";
 
 export const CLIENTS = ["claude", "codex", "grok", "opencode"] as const;
@@ -116,11 +116,14 @@ export interface Snapshot {
 export interface AppState extends Snapshot {
   readonly settings: Settings;
   readonly configProblem: string | null;
+  readonly damagedTasks: string | null;
+  readonly unsavedTasks: string | null;
   readonly shift: Shift;
   readonly connected: Readonly<Record<Client, boolean>>;
   readonly routerConnected: Readonly<Record<Client, boolean>>;
   readonly routing: Routing;
   readonly limits: Limits;
+  readonly readings: Readings;
   readonly tasks: readonly RouterTask[];
   readonly history: History;
 }
