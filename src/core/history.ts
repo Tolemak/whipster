@@ -1,7 +1,7 @@
 import { asArray, asObject, asString } from "./json.ts";
 import { SOURCES, type Source } from "./types.ts";
 
-export const FAILURES = ["agent", "check", "check-not-run", "no-report", "limit", "timeout", "setup", "user", "closed", "restart", "nobody"] as const;
+export const FAILURES = ["agent", "check", "check-not-run", "check-timeout", "no-report", "limit", "timeout", "setup", "user", "closed", "restart", "nobody"] as const;
 export type Failure = (typeof FAILURES)[number];
 
 export const STOP_REASONS = ["max-turns", "permission", "limit", "timeout", "no-report"] as const;
@@ -65,7 +65,7 @@ export interface Score {
 const DAY_MS = 24 * 60 * 60 * 1000;
 const KEPT_DAYS = 31;
 const HEAD_START = 2;
-const OWN_FAULT: ReadonlySet<Failure | null> = new Set([null, "agent", "check", "no-report", "timeout"]);
+const OWN_FAULT: ReadonlySet<Failure | null> = new Set([null, "agent", "check", "check-timeout", "no-report", "timeout"]);
 
 export function oneOf<T extends string>(all: readonly T[], value: unknown): T | null {
   return all.find((item) => item === value) ?? null;

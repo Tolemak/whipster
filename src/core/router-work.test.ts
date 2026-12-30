@@ -1501,14 +1501,27 @@ describe("a decision about a change", () => {
     expect(clients()).toEqual(["codex"]);
   });
 
+  it("tells the lead that the check timed out and keeps the change for a decision", async () => {
+    await send({ check: "npm test" });
+    const checkFailure = { step: "npm test", code: null, signal: "SIGTERM", timedOut: true, output: "waiting" };
+    end(0, { ...changed, failure: "check-timeout", report: "Check timed out", checkFailure });
+    router = open(JSON.parse(JSON.stringify(router.saved())));
+    expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "check-timeout", decision: "wait", ...changed });
+    const text = await read();
+    expect(text).toContain("The check timed out, so it has not passed.");
+    expect(text).toContain("Failed step: npm test\nResult: ran out of time\nEnd of the output:\nwaiting");
+    expect(text).toContain("accept needs override with your reason");
+    expect(clients()).toEqual(["codex"]);
+  });
+
   describe("without a passing check", () => {
     const force = (override: unknown, from: Session = lead, id = "1") => router.call(from, "decide_change", { id, verdict: "accept", override });
-    const fail = async (failure: "check" | "check-not-run") => {
+    const fail = async (failure: "check" | "check-not-run" | "check-timeout") => {
       await send({ check: "npm test" });
       end(0, { ...changed, failure });
     };
 
-    it.each(["check", "check-not-run"] as const)("after %s brings the change in only with a reason, and keeps that reason", async (failure) => {
+    it.each(["check", "check-not-run", "check-timeout"] as const)("after %s brings the change in only with a reason, and keeps that reason", async (failure) => {
       await fail(failure);
       const refused = await Promise.all([decide("accept"), decide("accept", "I looked at it"), force("  "), force(true)]);
       expect(refused.map(({ error }) => error)).toEqual([true, true, true, true]);

@@ -22,12 +22,14 @@ import {
   type JobResult,
   type Runners,
 } from "../src/core/runners.ts";
+import { duration } from "../src/ui/duration.ts";
 import { cannotRun, failureDetails, missingBash, OUTPUT_LIMIT, planCheck, withGitBash, withoutMarks, type Ended } from "./check.ts";
 import { ONLY_FROM_PATH, programOf, shellOf, systemProgram } from "./lookup.ts";
+import { hasError, statedReason, stderrReason } from "./stop-reason.ts";
 
 const PATCH_LIMIT = 60_000;
 const TAIL = 3000;
-const NOT_STARTED = { ok: false, code: null, signal: null, problem: "", stdout: "", stderr: "", errors: "" } as const;
+const NOT_STARTED = { ok: false, code: null, signal: null, problem: "", stdout: "", stderr: "", errors: "", isLeft: false } as const;
 const LISTED = 40;
 const NAMED = 10;
 const ROUNDS = 2;
@@ -41,10 +43,10 @@ const PRIVATE = 0o700;
 const REMOVAL = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 } as const;
 const checks = { running: 0, waiting: new Set<() => void>() };
 const files = { running: 0, waiting: [] as (() => void)[] };
+const leftBehind = new Map<ChildProcess, string>();
 const applying = new Map<string, Promise<string>>();
 const noHooks = { folder: "" };
 const IS_WINDOWS = process.platform === "win32";
-const LIMIT_WORDS = /rate[ _-]?limit|usage limit|hit your limit|quota exceeded|too many requests/iu;
 const TOKENS = /tokens used:?\s+(\d[\d\s.,]*)/giu;
 const SHARED_FILE = "whipster-shared";
 const REBUILT_FOLDER =
@@ -53,12 +55,17 @@ const REBUILT_FILE = /^(?:.+\.(?:pyc|pyo|tsbuildinfo)|\.(?:es|style)lintcache|\.
 const NO_REPOSITORY = /not a git repository \(or any/u;
 const STAYS: Removal = { isGone: false, note: "" };
 const UNVERIFIED = " Could not verify the files.";
+const LEFT =
+  "Whipster could not stop everything it started: a program may still run and change the files. Read the change only after that program has ended.";
 const DROPPED = /^(?:(?:CLAUDECODE|CLAUDE_CODE_|CLAUDE_PID|CODEX_THREAD_ID)|WHIPSTER_(?:RUN_TOKEN|DELEGATE)$)/iu;
 
 export interface JobOptions {
   readonly folder: string;
   readonly runners: Runners;
+  /** The time for the agent, all its tries together. A command of the user's own also runs its check in it. */
   readonly timeoutMs: number;
+  /** The time for each run of the check, never more than `timeoutMs`. Waiting for a free place does not count. */
+  readonly checkTimeoutMs?: number;
   readonly platform?: NodeJS.Platform;
 }
 
@@ -66,6 +73,8 @@ interface Outcome extends Ended {
   readonly ok: boolean;
   readonly signal: string | null;
   readonly errors: string;
+  /** Something still held its output after it was stopped, so a program may still run. */
+  readonly isLeft: boolean;
 }
 
 interface FiledResult extends JobResult {
@@ -95,14 +104,50 @@ interface Run {
   readonly brief: string;
   readonly temp: string;
   readonly signal: AbortSignal;
+  readonly clock: Clock;
   readonly onPlace: (place: string) => void;
 }
 
-export function killTree(child: ChildProcess): void {
-  if (child.pid === undefined || (IS_WINDOWS && child.exitCode !== null)) {
+interface Checked {
+  readonly check: Outcome;
+  readonly timedOut: boolean;
+  readonly ms: number;
+}
+
+/** The time limit of the agent. It stands still while a check waits or runs. */
+class Clock {
+  private readonly late = new AbortController();
+  private timer: NodeJS.Timeout | undefined;
+  private since = 0;
+  private left: number;
+  readonly signal = this.late.signal;
+
+  constructor(ms: number) {
+    this.left = ms;
+    this.resume();
+  }
+
+  resume(): void {
+    this.since = performance.now();
+    this.timer = schedule(() => this.late.abort(), this.left);
+  }
+
+  pause(): void {
+    clearTimeout(this.timer);
+    this.left -= performance.now() - this.since;
+  }
+}
+
+/**
+ * Stops the programs a child started, as far as the system can still find them. Windows finds them only through a child that still runs,
+ * and the id of one that ended may already belong to another program.
+ */
+export function killTree(child: ChildProcess, platform = process.platform): void {
+  const isWindows = platform === "win32";
+  if (child.pid === undefined || (isWindows && child.exitCode !== null)) {
     return;
   }
-  if (IS_WINDOWS) {
+  if (isWindows) {
     spawnSync(systemProgram("taskkill", process.env), ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: TASKKILL_LIMIT_MS });
     return;
   }
@@ -165,6 +210,7 @@ function execute(
   temp?: string,
   extra: NodeJS.ProcessEnv = {},
   onOutput?: (part: string) => void,
+  platform = process.platform,
 ): Promise<Outcome> {
   if (signal.aborted) {
     return Promise.resolve(NOT_STARTED);
@@ -185,18 +231,20 @@ function execute(
     let stderr = "";
     let closing: NodeJS.Timeout | undefined;
     const stop = () => {
-      killTree(child);
+      killTree(child, platform);
       closing = schedule(() => {
+        leftBehind.set(child, cwd);
+        child.once("close", () => leftBehind.delete(child));
         child.stdin.destroy();
-        child.stdout.destroy();
-        child.stderr.destroy();
-        end(child.exitCode, child.signalCode);
+        child.stdout.removeAllListeners("data").resume();
+        child.stderr.removeAllListeners("data").resume();
+        end(child.exitCode, child.signalCode, "", true);
       }, CLOSE_GRACE_MS);
     };
-    const end = (code: number | null, ending: string | null, problem = "") => {
+    const end = (code: number | null, ending: string | null, problem = "", isLeft = false) => {
       clearTimeout(closing);
       signal.removeEventListener("abort", stop);
-      resolve({ ok: code === 0, code, signal: ending, problem, stdout, stderr: problem || stderr.slice(-TAIL), errors: stderr });
+      resolve({ ok: code === 0, code, signal: ending, problem, stdout, stderr: problem || stderr.slice(-TAIL), errors: stderr, isLeft });
     };
     signal.addEventListener("abort", stop, { once: true });
     child.stdout.setEncoding("utf8").on("data", (part: string) => {
@@ -213,7 +261,9 @@ function execute(
   });
 }
 
-async function inTurn(signal: AbortSignal, check: () => Promise<Outcome>): Promise<Outcome> {
+const isLeftIn = (place: string) => Array.from(leftBehind.values()).some((cwd) => isInside(cwd, place));
+
+async function inTurn<T>(signal: AbortSignal, check: () => Promise<T>): Promise<T> {
   if (checks.running >= CHECKS_AT_ONCE && !signal.aborted) {
     await new Promise<void>((resolve) => {
       const wake = () => {
@@ -233,6 +283,16 @@ async function inTurn(signal: AbortSignal, check: () => Promise<Outcome>): Promi
     checks.running -= 1;
     checks.waiting.values().next().value?.();
   }
+}
+
+function runCheck({ options, signal, temp }: Run, command: string, cwd: string): Promise<Checked> {
+  return inTurn(signal, async () => {
+    const late = AbortSignal.timeout(Math.min(options.checkTimeoutMs ?? options.timeoutMs, options.timeoutMs));
+    const since = performance.now();
+    const check = await execute(command, cwd, "", AbortSignal.any([signal, late]), temp, {}, undefined, options.platform);
+    const timedOut = late.aborted && !signal.aborted;
+    return { check: { ...check, ok: check.ok && !timedOut }, timedOut, ms: performance.now() - since };
+  });
 }
 
 async function limited<T>(work: () => Promise<T>): Promise<T> {
@@ -280,10 +340,6 @@ function failureOf(ok: boolean, reason: StopReason | null): Failure | null {
   return ok && reason === null ? null : "agent";
 }
 
-function diagnostic(text: string): StopReason | null {
-  return /permission required/iu.test(text) ? "permission" : LIMIT_WORDS.test(text) ? "limit" : null;
-}
-
 function sum(a: number | null, b: number | null): number | null {
   return b === null ? a : (a ?? 0) + b;
 }
@@ -317,6 +373,7 @@ class GrokStream {
   text = "";
   plain = "";
   problem = "";
+  cause = "";
   failed = false;
   session = "";
   turns = false;
@@ -333,6 +390,9 @@ class GrokStream {
       const event = summaryOf(line);
       if (event === null) {
         this.plain = `${this.plain}\n${line}`.slice(-OUTPUT_LIMIT);
+        if (!this.failed && hasError(line)) {
+          this.cause = "";
+        }
         continue;
       }
       this.session = asString(event.sessionId) || this.session;
@@ -352,11 +412,18 @@ class GrokStream {
           break;
         case "diagnostic":
         case "error":
-          this.failed ||= event.type === "error";
-          this.problem = [this.problem, asString(event.message) || asString(event.data)].join("\n").trim().slice(-TAIL);
+          this.report(asString(event.message) || asString(event.data), event.type === "error");
           break;
       }
     }
+  }
+
+  private report(message: string, isError: boolean): void {
+    this.problem = `${this.problem}\n${message}`.trim().slice(-TAIL);
+    if (isError || !this.failed) {
+      this.cause = message;
+    }
+    this.failed ||= isError;
   }
 }
 
@@ -387,7 +454,7 @@ async function builtIn(run: Run, cwd: string, text: string, session = ""): Promi
     if (stream.turns) {
       stopReason = "max-turns";
     } else if (!ok || answer === "") {
-      stopReason = diagnostic(`${stream.problem}\n${outcome.stderr}`);
+      stopReason = stream.failed || !hasError(outcome.stderr) ? statedReason(stream.cause) : null;
     }
   } else if (job.client === "claude") {
     const result = claudeResult(parts);
@@ -405,13 +472,13 @@ async function builtIn(run: Run, cwd: string, text: string, session = ""): Promi
       if (result.is_error === true) {
         messages.push(result.result);
       }
-      stopReason = diagnostic(messages.map(asString).join("\n"));
+      stopReason = statedReason(messages.map(asString).join("\n"));
     }
   } else {
     tokens = tokensOf(outcome);
   }
   if (!ok) {
-    stopReason ??= diagnostic(outcome.stderr);
+    stopReason ??= stderrReason(outcome.stderr);
   }
   if (stopReason === "max-turns" && session === "" && /^[a-z0-9][a-z0-9_-]*$/iu.test(id) && !signal.aborted) {
     const prompt = "Turn limit reached. Finish only what is needed, then write the final report.";
@@ -440,7 +507,8 @@ function ownResult(outcome: Outcome, fields: readonly string[], check: string): 
   const path = fields.map((field) => asString(summary[field])).find((value) => value !== "") ?? "";
   let stopReason = oneOf(STOP_REASONS, summary.stopReason);
   if (!outcome.ok && stopReason === null) {
-    stopReason = asString(summary.limit) !== "" ? "limit" : diagnostic(outcome.stderr);
+    const printed = summary.tests === "fail" ? null : stderrReason(outcome.stderr);
+    stopReason = asString(summary.limit) === "" ? printed : "limit";
   }
   const place = summary.removed === true ? "" : asString(summary.worktree);
   const unverified = check !== "" && place !== "" && summary.tests !== "pass";
@@ -568,6 +636,9 @@ async function snapshot(place: string, file: string, base?: string, inside = "")
 }
 
 async function writePatch(root: string, cwd: string, place: string, file: string): Promise<string> {
+  if (isLeftIn(place)) {
+    throw new Error("A program left behind by a stopped agent or check may still run and change the files. Decide again when it has ended.");
+  }
   if (canonical(await rootOf(place)) === canonical(root) || (await sharedOf(place)) !== (await sharedOf(root))) {
     throw new Error(`${place} is not a separate worktree of this project`);
   }
@@ -781,6 +852,9 @@ async function removeCopy(folder: string, root: string, place: string, platform 
   if (!isInside(place, folder)) {
     return STAYS;
   }
+  if (isLeftIn(place)) {
+    return { isGone: false, note: kept(place) };
+  }
   const ignored = await ignoredIn(place).catch(() => null);
   const warning = ignored === null ? UNVERIFIED : ignoredNote(ignored);
   const { isGone, note } = warning === "" ? await deleteCopy(root, place, platform) : { isGone: false, note: warning };
@@ -889,7 +963,7 @@ async function change(run: Run): Promise<JobResult> {
 }
 
 async function changeIn(copy: string, root: string, isAgain: boolean, run: Run): Promise<JobResult> {
-  const { job, options, temp, signal } = run;
+  const { job, options, temp, signal, clock } = run;
   const inside = await git(job.cwd, ["rev-parse", "--show-prefix"]);
   await linkShared(job, copy, inside);
   const base = await baseOf(root, copy);
@@ -914,22 +988,27 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
     if (result.failure !== null) {
       return result;
     }
+    clock.pause();
     const plan = planCheck(job.check, `whipster-${randomBytes(8).toString("hex")}`);
     const missing = missingBash(plan, environment(temp), process.platform);
     const command = missing === null ? plan.command : missing.before;
-    const done = command === "" ? NOT_STARTED : await inTurn(signal, () => execute(command, cwd, "", signal, temp));
+    const { check: done, timedOut, ms } = command === "" ? { check: NOT_STARTED, timedOut: false, ms: 0 } : await runCheck(run, command, cwd);
     const reached = missing !== null && (command === "" || done.ok) ? missing : null;
     const check = reached === null ? done : NOT_STARTED;
     const tail = redact(withoutMarks(plan, `${check.stdout}\n${check.stderr}`), process.env).trim().slice(-TAIL) || "(no output)";
-    const found = check.ok || signal.aborted ? null : (reached?.reason ?? cannotRun(plan, check, await changedNames(), process.platform));
+    const wasStopped = signal.aborted || timedOut;
+    const found = check.ok || wasStopped ? null : (reached?.reason ?? cannotRun(plan, check, await changedNames(), process.platform));
     const reason = found === null ? null : redact(found, process.env);
-    if (!check.ok && reason === null && !signal.aborted && round < ROUNDS) {
+    if (!check.ok && reason === null && !wasStopped && round < ROUNDS) {
+      clock.resume();
       return attempt(round + 1, retryOf(job, tail));
     }
-    const unchecked = reason === null ? "check" : "check-not-run";
+    const failed = timedOut ? "check-timeout" : "check";
+    const unchecked = reason === null ? failed : "check-not-run";
     const failure = result.stopReason === "no-report" ? "no-report" : unchecked;
-    const problem = reason === null ? "failed." : `could not run. ${reason}`;
-    const timedOut = signal.aborted && (signal.reason as Error | undefined)?.name === "TimeoutError";
+    const stopped = check.isLeft ? `. ${LEFT}` : " and was stopped.";
+    const ending = timedOut ? `timed out after ${duration(ms)}${stopped}` : "failed.";
+    const problem = reason === null ? ending : `could not run. ${reason}`;
     const exit = { ...check, stderr: check.errors, timedOut };
     return {
       failure: check.ok ? null : failure,
@@ -951,7 +1030,8 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
   return { failure, stopReason, checkFailure, tokens, report: [report, "", ...commits, "Changed files:", files].join("\n"), place: copy };
 }
 
-async function judge({ job, options, name, brief, temp, signal }: Run): Promise<JobResult> {
+async function judge(run: Run): Promise<JobResult> {
+  const { job, options, name } = run;
   const file = join(options.folder, `${name}.patch`);
   try {
     const seal = await writePatch(await rootOf(job.cwd), job.cwd, job.place, file);
@@ -959,7 +1039,7 @@ async function judge({ job, options, name, brief, temp, signal }: Run): Promise<
     if (patch.length > PATCH_LIMIT) {
       return { failure: "setup", stopReason: null, report: "The change is too long to be judged in one piece.", tokens: null, place: job.place };
     }
-    return { ...(await read({ job, options, name, brief, temp, signal, onPlace: () => {} }, judgeBrief(job, patch))), seal };
+    return { ...(await read({ ...run, onPlace: () => {} }, judgeBrief(job, patch))), seal };
   } finally {
     rmSync(file, { force: true });
   }
@@ -1043,7 +1123,8 @@ export function startJob(
   onPlace: (place: string) => void = () => {},
 ): () => void {
   const stopped = new AbortController();
-  const late = AbortSignal.timeout(options.timeoutMs);
+  const clock = new Clock(options.timeoutMs);
+  const late = clock.signal;
   const name = `whipster-${randomBytes(4).toString("hex")}`;
   let place = job.place;
   const run: Run = {
@@ -1053,12 +1134,14 @@ export function startJob(
     brief: join(options.folder, `${name}.md`),
     temp: join(options.folder, `${name}-temp`),
     signal: AbortSignal.any([stopped.signal, late]),
+    clock,
     onPlace: (next) => {
       place = next;
       onPlace(next);
     },
   };
   const complete = ({ file = "", ...result }: FiledResult) => {
+    clock.pause();
     const shown = redact(result.report, process.env);
     const text = late.aborted ? `It ran out of time.\n\n${shown}` : shown;
     const full = job.judges ? text : withFile(text, file);

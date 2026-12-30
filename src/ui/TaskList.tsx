@@ -42,6 +42,9 @@ function blockedBy(task: RouterTask, text: Messages): string {
   if (task.failure === "check-not-run") {
     return text.acceptNotRun;
   }
+  if (task.failure === "check-timeout") {
+    return text.acceptTimedOut;
+  }
   return canOverride(task) ? text.acceptFailed : text.acceptBlocked;
 }
 

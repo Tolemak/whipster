@@ -45,6 +45,7 @@ const APPROVAL_WAIT_MS = 60_000;
 const ROUTER_WAIT_MS = 45_000;
 const LONG_WAIT_MS = 4 * 60_000;
 const JOB_LIMIT_MS = 90 * 60_000;
+const CHECK_LIMIT_MS = 20 * 60_000;
 const USAGE_EVERY_MS = 10 * 60_000;
 const USAGE_FOR_MS = 31 * 24 * 60 * 60_000;
 const PRICES_FOR_MS = 24 * 60 * 60_000;
@@ -127,7 +128,7 @@ const router: Router = new Router({
     }
     return startJob(
       job,
-      { folder: runsFolder, runners: config.commands, timeoutMs: JOB_LIMIT_MS },
+      { folder: runsFolder, runners: config.commands, timeoutMs: JOB_LIMIT_MS, checkTimeoutMs: CHECK_LIMIT_MS },
       (result) => {
         judges.delete(job.id);
         finish(result);
