@@ -15,7 +15,7 @@ const client = asked === "claude" && process.env.GROK_SESSION_ID ? "grok" : aske
 const INSTRUCTIONS = [
   "Whipster passes work to the other AI agents that the user connected.",
   "When a request has a part that another agent can do alone, such as code, tests, a review or research, call list_agents before you start and pass the parts that fit a pool with send_task.",
-  "Check the reports yourself before you rely on them. When a report says that you decide about a change, read the change and call decide_change.",
+  "Check the reports yourself before you rely on them. When a report says that you decide about a change, read the change with read_change and call decide_change with its seal.",
   "If the router is off or nobody can take the work, do it yourself and say so in one line. When no pool can do it, for example because it needs data, tools or access that only you have, a subagent may still start if its prompt has a line \"whipster:local: <why>\"; the user sees the reason.",
   "The user's own rules come first.",
 ].join(" ");
@@ -54,6 +54,11 @@ const TOOLS = [
         items: { type: "string", maxLength: 200 },
         description: "With check: folders of the project that Git ignores and the worktree lacks, such as var, .venv or node_modules. They are linked, not copied: the agent reads the real data, and what it writes there changes it. They never become part of the change and are never deleted.",
       },
+      commit: {
+        type: "string",
+        pattern: "^[0-9a-fA-F]{4,64}$",
+        description: "Without check and output: the full or short hex SHA of a commit to read, such as 1a2b3c4, not a branch name. A background agent then reads exactly that commit in a temporary worktree instead of the live folder, for example for a review. Folders that Git ignores, such as node_modules, are missing there.",
+      },
       folder: {
         type: "string",
         description: "Full path of the project folder when it is not your current folder, such as one project in a folder of many. It must be inside your session's folder, or be a Git worktree of a repository there. Work that changes files needs a Git project.",
@@ -89,8 +94,18 @@ const TOOLS = [
     ["id"],
   ),
   tool(
+    "read_change",
+    "Shows a finished change that waits for your decision: the list of changed files with the number of added and removed lines, then the patch, in pages of a fixed size, and a seal for decide_change. Commits of the agent and new, deleted, renamed and binary files are included. Read every page before you accept.",
+    {
+      id: { type: "string", description: "The task id returned by send_task." },
+      file: { type: "string", description: "Only this file of the change, named as in the list of changed files. Needed for generated and lock files, which the list names but the patch leaves out." },
+      offset: { type: "integer", minimum: 0, description: "Where the next page starts, as named by the last page. Keep file the same. Leave it out for the first page." },
+    },
+    ["id"],
+  ),
+  tool(
     "decide_change",
-    "Decides about a finished change that a background agent made for you. Read the change in its worktree first. An agent that Whipster started may only send the change of its own part back with redo; its lead accepts or rejects.",
+    "Decides about a finished change that a background agent made for you. Read the change with read_change first. An agent that Whipster started may only send the change of its own part back with redo; its lead accepts or rejects.",
     {
       id: { type: "string", description: "The task id returned by send_task." },
       verdict: {
@@ -99,6 +114,10 @@ const TOOLS = [
         description: "accept brings the change into the project folder without a commit, redo sends it back to the agent, reject puts it aside.",
       },
       notes: { type: "string", maxLength: 6000, description: "Required with redo: what is wrong and what done looks like, in at most 6000 characters." },
+      seal: {
+        type: "string",
+        description: "With accept: the seal from read_change. The change is refused when it is no longer the one you read, for example because tests wrote a file into its worktree. Without a seal the change is taken as it is now.",
+      },
       override: {
         type: "string",
         maxLength: 2000,

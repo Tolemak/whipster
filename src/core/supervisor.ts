@@ -1,22 +1,30 @@
 import type { Answer } from "./history.ts";
 import { asString } from "./json.ts";
+import { clientOf, updateWait, waitFrom, type Readings } from "./limits.ts";
+import { QUIET_AFTER_MINUTES, REMIND_AFTER_MINUTES } from "./live.ts";
 import { isInside, isSafeCall } from "./policy.ts";
 import { quietly } from "./quietly.ts";
 import type { Counter } from "./shift.ts";
 import { applyTasks, openTasks } from "./tasks.ts";
-import type { AgentEvent, Approval, Choice, Reply, RoleText, Session, Settings, Snapshot, Task } from "./types.ts";
+import type { AgentEvent, Approval, Choice, EventKind, Reply, RoleText, Session, Settings, Snapshot, Task, Written } from "./types.ts";
 
 export const WHIP_PREFIX = "Whipster:";
 const OWN_TOOLS = /^mcp__whipster__[a-z_]+$/u;
 const NONE: Reply = { type: "none" };
 const NATIVE_ONLY: ReadonlySet<string> = new Set(["AskUserQuestion", "ExitPlanMode"]);
+/** Events that come without any work of the agent, so they do not end a wait for the limit. */
+const PASSIVE: ReadonlySet<EventKind> = new Set(["start", "notification"]);
 const FORGET_AFTER_MS = 12 * 60 * 60 * 1000;
 const FORGET_WITH_TASK_AFTER_MS = 2 * FORGET_AFTER_MS;
 const INACTIVE_AFTER_MS = 2 * 60 * 60 * 1000;
 const DETAIL_LIMIT = 2000;
 const MINUTE_MS = 60_000;
-const SLEEP_GAP_MS = 5 * MINUTE_MS;
-const QUIET_AFTER_MINUTES = 10;
+/** How often `refresh` has to be called. */
+export const REFRESH_EVERY_MS = 30_000;
+const SLEEP_GAP_MS = 4 * REFRESH_EVERY_MS;
+/** One check may come before the computer falls asleep and one after it wakes up but before it says so. */
+const CHECKS_WITHOUT_RESUME = 2;
+const OVERDUE_AFTER_MS = REMIND_AFTER_MINUTES * MINUTE_MS;
 const TOO_FAST_FOR_WORK_MS = 60_000;
 const LOCAL_LINE = /whipster:local:[ \t]*(\S[^\r\n]*)/iu;
 const FENCED_CODE = /```[\s\S]*?```/gu;
@@ -41,7 +49,14 @@ interface Opening {
 interface Silence {
   readonly since: number;
   readonly quiet: number;
-  readonly written: number | undefined;
+  readonly size: number | undefined;
+  /** The silence up to now that was spent waiting for the usage limit, so it does not count towards a reminder. */
+  readonly limited: number;
+}
+
+interface Sleep {
+  readonly from: number;
+  readonly to: number;
 }
 
 export interface SupervisorOptions {
@@ -128,6 +143,15 @@ function waitsForUser(event: AgentEvent): boolean {
   return event.permissionMode === "plan" || asks(event.lastMessage);
 }
 
+/** A transcript of the same size has no new content, whatever its time says. */
+function seenAt({ lastSeen }: Session, knownSize: number | undefined, written: Written | undefined): number {
+  return written === undefined || written.size === knownSize ? lastSeen : Math.max(lastSeen, written.at);
+}
+
+function asleepSince(sleeps: readonly Sleep[], start: number): number {
+  return sleeps.reduce((sum, { from, to }) => sum + Math.max(0, to - Math.max(from, start)), 0);
+}
+
 function doneCount(tasks: readonly Task[]): number {
   return tasks.filter((task) => task.status === "done").length;
 }
@@ -153,6 +177,8 @@ export class Supervisor {
   private whipped: string | null = null;
   private checkedAt: number | null = null;
   private readonly silences = new Map<string, Silence>();
+  private readonly sleeps: Sleep[] = [];
+  private suspended: { readonly at: number; readonly checks: number } | null = null;
 
   constructor(options: SupervisorOptions) {
     this.options = options;
@@ -205,7 +231,7 @@ export class Supervisor {
         return NONE;
       case "error":
       case "limit":
-        this.save({ ...session, state: "waiting", failure: event.kind, armed: false });
+        this.save({ ...session, state: "waiting", failure: event.kind, limit: event.kind === "limit" ? waitFrom(session.lastSeen) : undefined, armed: false });
         return NONE;
       case "permission":
         return this.permission(this.seen(session, event), event, signal);
@@ -273,7 +299,7 @@ export class Supervisor {
     }
     const reply = await this.ask(session, { ...question, handover: true }, waitMs, signal);
     const current = this.sessions.get(session.id);
-    if (current !== undefined) {
+    if (current !== undefined && (reply.type !== "none" || current.limit === undefined)) {
       this.save({ ...current, state: "working" });
     }
     if (reply.type === "allow" || reply.type === "deny") {
@@ -296,44 +322,88 @@ export class Supervisor {
 
   notice(session: Session): Session {
     const known = this.sessions.get(session.id);
-    const seen = { ...(known ?? session), lastSeen: this.options.now(), quietMinutes: 0, inactive: false };
+    const seen = { ...(known ?? session), lastSeen: this.options.now(), quietMinutes: 0, inactive: false, overdue: false };
     if (known !== undefined) {
       this.save(seen);
     }
     return seen;
   }
 
-  refresh(activityAt: (path: string) => number): void {
+  /** Updates the sessions that wait for their limit and returns those that changed. */
+  checkLimits(readings: Readings): readonly Session[] {
     const now = this.options.now();
-    const elapsed = now - (this.checkedAt ?? now);
+    const changed = [...this.sessions.values()].flatMap((session) => {
+      const limit = session.limit && updateWait(session.limit, readings[clientOf(session.source)], now);
+      return limit === session.limit ? [] : [{ ...session, limit }];
+    });
+    changed.forEach((session) => this.sessions.set(session.id, session));
+    if (changed.length > 0) {
+      this.changed();
+    }
+    return changed;
+  }
+
+  /** Marks the sessions whose notice about a renewed limit is stored. */
+  markTold(ids: ReadonlySet<string>): void {
+    for (const session of this.sessions.values()) {
+      if (session.limit !== undefined && ids.has(session.id)) {
+        this.sessions.set(session.id, { ...session, limit: { ...session.limit, isTold: true } });
+      }
+    }
+  }
+
+  /** The computer goes to sleep. A repeated call changes nothing. */
+  suspend(): void {
+    this.suspended ??= { at: this.options.now(), checks: 0 };
+  }
+
+  /** The computer is awake again, so the time since `suspend` does not count as silence. Without `suspend` it does nothing. */
+  resume(): void {
+    if (this.suspended !== null) {
+      this.sleeps.push({ from: this.suspended.at, to: this.options.now() });
+      this.suspended = null;
+    }
+  }
+
+  refresh(writtenAt: (path: string) => Written | undefined): void {
+    const now = this.options.now();
+    const last = this.checkedAt ?? now;
+    const elapsed = now - last;
     this.checkedAt = now;
-    const slept = elapsed < 0 || elapsed > SLEEP_GAP_MS;
+    const sleeps = this.takeSleeps(now);
+    const slept = elapsed < 0 || elapsed - asleepSince(sleeps, last) > SLEEP_GAP_MS;
     const stale: string[] = [];
     let changed = false;
     for (const session of this.sessions.values()) {
       const known = this.silences.get(session.id);
-      const watched = session.state === "working" && session.transcript !== "";
-      const written = watched ? activityAt(session.transcript) : known?.written;
-      const seen = written === undefined || written === known?.written ? session.lastSeen : Math.max(session.lastSeen, written);
+      const watched = session.state !== "idle" && session.transcript !== "";
+      const written = watched ? writtenAt(session.transcript) : undefined;
+      const seen = seenAt(session, known?.size, written);
       const lastSeen = Math.min(seen, now);
       const alive = this.options.isAlive?.(session.id) ?? false;
       const isAsked = [...this.pending.values()].some(({ approval }) => approval.sessionId === session.id);
       const hasTask = this.options.hasTask?.(session.id) === true;
-      const isPaused = slept && (session.state !== "idle" || hasTask);
+      const skipsSleep = session.state !== "idle" || hasTask;
       const isSame = known !== undefined && known.since === seen;
-      const added = isPaused ? 0 : Math.max(0, isSame ? elapsed : now - lastSeen);
+      const start = isSame ? last : lastSeen;
+      const asleep = skipsSleep ? asleepSince(sleeps, start) : 0;
+      const added = slept && skipsSleep ? 0 : Math.max(0, now - start - asleep);
       const quiet = (isSame ? known.quiet : 0) + added;
-      this.silences.set(session.id, { since: lastSeen, quiet, written });
+      const isLimited = session.limit?.isBack === false;
+      const limited = isLimited ? quiet : isSame ? known.limited : 0;
+      this.silences.set(session.id, { since: lastSeen, quiet, size: written?.size ?? known?.size, limited });
       if (quiet >= (hasTask ? FORGET_WITH_TASK_AFTER_MS : FORGET_AFTER_MS) && !alive && !isAsked) {
         stale.push(session.id);
         continue;
       }
       const minutes = Math.floor(quiet / MINUTE_MS);
-      const quietMinutes = watched && minutes >= QUIET_AFTER_MINUTES ? minutes : 0;
-      const isBusy = isAsked || hasTask || (alive && session.state !== "idle");
+      const quietMinutes = watched && session.state === "working" && minutes >= QUIET_AFTER_MINUTES ? minutes : 0;
+      const isBusy = isAsked || hasTask || isLimited || (alive && session.state !== "idle");
       const inactive = quiet >= INACTIVE_AFTER_MS && !isBusy;
-      if (quietMinutes !== session.quietMinutes || inactive !== (session.inactive ?? false) || lastSeen !== session.lastSeen) {
-        this.sessions.set(session.id, { ...session, lastSeen, quietMinutes, inactive });
+      const overdue = session.state === "waiting" && !isLimited && quiet - limited >= OVERDUE_AFTER_MS;
+      const isMarked = inactive === (session.inactive ?? false) && overdue === (session.overdue ?? false);
+      if (quietMinutes !== session.quietMinutes || !isMarked || lastSeen !== session.lastSeen) {
+        this.sessions.set(session.id, { ...session, lastSeen, quietMinutes, inactive, overdue });
         changed = true;
       }
     }
@@ -352,6 +422,17 @@ export class Supervisor {
 
   private count(counter: Counter, amount: number): void {
     quietly(() => this.options.onCount(counter, amount));
+  }
+
+  /** The sleeps since the last check. One without its resume lasts for a few checks only, so that a lost event does not stop the count. */
+  private takeSleeps(now: number): readonly Sleep[] {
+    const sleeps = this.sleeps.splice(0);
+    if (this.suspended === null) {
+      return sleeps;
+    }
+    const { at, checks } = this.suspended;
+    this.suspended = checks + 1 < CHECKS_WITHOUT_RESUME ? { at, checks: checks + 1 } : null;
+    return [...sleeps, { from: at, to: now }];
   }
 
   private crack(id: string): void {
@@ -380,6 +461,7 @@ export class Supervisor {
       transcript: "",
       quietMinutes: 0,
     };
+    const isStillLimited = base.limit !== undefined && (event.fromSubagent || PASSIVE.has(event.kind));
     return {
       ...base,
       cwd: event.cwd || base.cwd,
@@ -387,12 +469,14 @@ export class Supervisor {
       lastSeen: this.options.now(),
       quietMinutes: 0,
       inactive: false,
-      failure: undefined,
+      overdue: false,
+      failure: isStillLimited ? base.failure : undefined,
+      limit: isStillLimited ? base.limit : undefined,
     };
   }
 
   private save(session: Session): void {
-    this.sessions.set(session.id, session.failure !== undefined && session.state !== "waiting" ? { ...session, failure: undefined } : session);
+    this.sessions.set(session.id, session.failure !== undefined && session.state !== "waiting" ? { ...session, failure: undefined, limit: undefined } : session);
     this.changed();
   }
 

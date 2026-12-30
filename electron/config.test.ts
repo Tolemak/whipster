@@ -132,6 +132,17 @@ describe("config.json", () => {
     });
   });
 
+  it("reads the notice command, keeps it after settings are saved and describes it", () => {
+    expect(open().notify).toBeUndefined();
+    const notify = ["/opt/notice", "--to", ""];
+    write({ notify });
+    const config = open();
+    expect(config.notify).toEqual(notify);
+    config.saveSettings({ ...config.settings, sound: false });
+    expect(open().notify).toEqual(notify);
+    expect(readJson("bridge/config.schema.json")).toMatchObject({ properties: { notify: { type: "array", items: { type: "string" } } } });
+  });
+
   it("describes every kind of agent", () => {
     const schema = readFileSync("bridge/config.schema.json", "utf8");
     expect(SOURCES.filter((source) => !schema.includes(`"${source}"`))).toEqual([]);

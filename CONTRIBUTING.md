@@ -11,9 +11,9 @@ npm ci
 npm start
 ```
 
-Quit an installed Whipster before you start one from source. `npm run demo` in a second terminal sends made-up events, so you need no agent.
+Quit an installed Whipster before you start one from source. To see the app at work you need no agent: see [Demo](#demo).
 
-The app uses `~/.whipster` and the settings of your agent tools. To keep yours untouched, point two variables at empty folders before `npm start`: `WHIPSTER_HOME` for Whipster's own data and `WHIPSTER_PERSON` for the home folder with the agent settings. The demo needs the same `WHIPSTER_HOME`. **Connect router** still changes your real settings, because it runs the agent tool itself.
+The app uses `~/.whipster` and the settings of your agent tools. To keep yours untouched, point two variables at empty folders before `npm start`: `WHIPSTER_HOME` for Whipster's own data and `WHIPSTER_PERSON` for the home folder with the agent settings. **Connect router** still changes your real settings, because it runs the agent tool itself.
 
 | Folder | What is in it |
 | --- | --- |
@@ -43,6 +43,16 @@ Lint treats warnings as errors. `npm test` also fails when coverage of lines, fu
 - For a bug, add a test that fails without the fix.
 - Tests must not need a real agent, an account or the network. `electron/jobs.test.ts` shows how to put a fake agent on `PATH`.
 - Use a temporary home from `electron/test-home.ts`. Never touch the real one.
+
+## Demo
+
+The demo lasts 60 seconds and plays `scripts/demo-scenario.mjs` in the real app with made-up agents and projects. It works in a temporary folder that is removed at the end and does not touch your Whipster or agent settings.
+
+1. `npm run demo` plays it in a window.
+2. `npm run capture` records it as numbered frames in `release/demo-frames`. On Linux without a display: `xvfb-run -a -s "-screen 0 1280x1024x24" npm run capture`.
+3. `npm run video` turns the frames into `release/demo.mp4`. It needs [ffmpeg](https://ffmpeg.org/download.html) on `PATH`.
+
+Where Linux does not let Electron start its sandbox, add `-- --no-sandbox` to the first two commands. `npm run stills` makes the pictures in `docs` again.
 
 ## Add a runner
 

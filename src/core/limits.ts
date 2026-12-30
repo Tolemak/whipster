@@ -20,7 +20,22 @@ export interface Limit extends Reading {
 export type Readings = Readonly<Partial<Record<Client, Reading>>>;
 export type Limits = Readonly<Record<Client, Limit | null>>;
 
+export type SpentWindow = Pick<LimitWindow, "label" | "resetsAt">;
+
+/** An open session that stopped because its usage limit ran out. */
+export interface LimitWait {
+  readonly since: number;
+  readonly until: number | null;
+  /** The windows that readings taken after the stop showed as used up and none has shown as renewed. */
+  readonly spent: readonly SpentWindow[];
+  readonly isBack: boolean;
+  /** The notice that the limit is back was given and stored. */
+  readonly isTold: boolean;
+  readonly isRestored?: boolean;
+}
+
 export const SHARED_WINDOWS: readonly string[] = ["session", "week", "month"];
+const CLAUDE_WINDOWS: readonly string[] = ["session", "week"];
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SECONDS_BELOW = 1e12;
 const WEEK_MINUTES = 7 * 24 * 60;
@@ -103,6 +118,65 @@ export function limitsAfter(limits: Limits, at: number): Limits {
     return [client, limit === null || left === null ? null : { ...left, typed: limit.typed }];
   });
   return Object.fromEntries(entries) as Limits;
+}
+
+export function waitFrom(since: number): LimitWait {
+  return { since, until: null, spent: [], isBack: false, isTold: false };
+}
+
+function isSpentWindow(value: unknown): value is SpentWindow {
+  const { label, resetsAt } = asObject(value);
+  return typeof label === "string" && (resetsAt === null || typeof resetsAt === "number");
+}
+
+/** A wait saved without its windows does not say which ran out, so both windows of Claude Code have to be renewed. */
+export function parseWait(value: unknown): LimitWait | undefined {
+  const { since, until, spent, isRead, isBack, isTold } = asObject(value);
+  if (typeof since !== "number" || (until !== null && typeof until !== "number")) {
+    return undefined;
+  }
+  const windows: unknown = spent ?? (isRead === true ? CLAUDE_WINDOWS.map((label) => ({ label, resetsAt: until })) : []);
+  return Array.isArray(windows) && windows.every(isSpentWindow)
+    ? { since, until, spent: windows, isBack: isBack === true, isTold: isBack === true && isTold !== false, isRestored: true }
+    : undefined;
+}
+
+/** A window that a reading leaves out stays used up. A reset time counts only while it is later than the reading that shows no quota. */
+function spentAfter(known: readonly SpentWindow[], { windows, at }: Reading): readonly SpentWindow[] {
+  const unseen = known.filter(({ label }) => !windows.some((window) => window.label === label));
+  const spent = windows.filter(({ label, remaining }) => SHARED_WINDOWS.includes(label) && remaining === 0);
+  return [
+    ...unseen,
+    ...spent.map(({ label, resetsAt }) => {
+      const before = known.find((window) => window.label === label)?.resetsAt;
+      return { label, resetsAt: [resetsAt, before].find((time) => typeof time === "number" && time > at) ?? null };
+    }),
+  ];
+}
+
+/** A used-up window of one model counts too, because it may be the one that stopped the session. */
+function isAllAvailable({ windows }: Reading): boolean {
+  return CLAUDE_WINDOWS.every((label) => windows.some((window) => window.label === label)) && windows.every(({ remaining }) => remaining > 0);
+}
+
+function isSameSpent(a: readonly SpentWindow[], b: readonly SpentWindow[]): boolean {
+  return a.length === b.length && a.every(({ label, resetsAt }, index) => label === b[index]?.label && resetsAt === b[index].resetsAt);
+}
+
+/** Takes the raw last reading, because a window dropped from the current limits would look like a limit that is back. */
+export function updateWait(wait: LimitWait, reading: Reading | undefined, now: number): LimitWait {
+  if (wait.isBack) {
+    return wait;
+  }
+  const fresh = reading === undefined || reading.at < wait.since ? null : reading;
+  const spent = fresh === null ? wait.spent : spentAfter(wait.spent, fresh);
+  if (spent.length === 0) {
+    return wait.spent.length > 0 || (fresh !== null && isAllAvailable(fresh)) ? { ...wait, isBack: true } : wait;
+  }
+  const resets = spent.flatMap(({ resetsAt }) => (resetsAt === null ? [] : [resetsAt]));
+  const until = resets.length === spent.length ? Math.max(...resets) : null;
+  const isBack = until !== null && now >= until;
+  return isSameSpent(spent, wait.spent) && !isBack ? wait : { ...wait, until, spent, isBack };
 }
 
 function claudeTime(value: string, now: number): number | null {

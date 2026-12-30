@@ -1,7 +1,7 @@
 import type { Routing } from "./flow.ts";
 import type { History } from "./history.ts";
 import type { RouterTask } from "./ledger.ts";
-import type { Limits, Readings } from "./limits.ts";
+import type { Limits, LimitWait, Readings } from "./limits.ts";
 import type { Shift } from "./shift.ts";
 
 export const CLIENTS = ["claude", "codex", "grok", "opencode"] as const;
@@ -47,6 +47,7 @@ export interface Session {
   readonly root?: string;
   readonly state: SessionState;
   readonly failure?: "limit" | "error" | undefined;
+  readonly limit?: LimitWait | undefined;
   readonly tasks: readonly Task[];
   readonly whips: number;
   readonly whippedAt?: number | null;
@@ -55,6 +56,8 @@ export interface Session {
   readonly transcript: string;
   readonly quietMinutes: number;
   readonly inactive?: boolean;
+  /** Has waited for the user long enough for a reminder. */
+  readonly overdue?: boolean;
 }
 
 export interface RoleText {
@@ -104,6 +107,12 @@ export interface Settings {
   readonly sound: boolean;
   readonly startAtLogin: boolean;
   readonly hideAtLogin: boolean;
+}
+
+/** The size of a transcript and the time of its last change. */
+export interface Written {
+  readonly size: number;
+  readonly at: number;
 }
 
 export interface Snapshot {

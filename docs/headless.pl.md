@@ -1,6 +1,6 @@
 # Uruchomienie bez okna
 
-Na serwerze bez pulpitu uruchom Whipstera z `--headless`: bez ikony w zasobniku, panelu i powiadomień, a mostek i Router działają dalej. Nikt nie kliknie w panelu, więc prośba, która czekałaby tam na odpowiedź, jest od razu odrzucana, chyba że dopuszczają ją reguły (komendy z listy, zbiorniki, które nie pytają, zapamiętane sprawdzenia). W zbiorniku, który nie pyta i w którym decyduje agent, zwykłe sprawdzenia działają, a odrzucane są tylko [niebezpieczne](router.pl.md#komendy-sprawdzające). Odmowa podaje słowo, które ją wywołało, i mówi, jak poprawić sprawdzenie, żeby agent mógł wysłać zadanie ponownie. Narzędzia, dla których zgody są w Whipsterze wyłączone, dalej pytają we własnym oknie. Zbiornik, w którym to Ty decydujesz o gotowych zmianach, czeka na Ciebie bez końca, więc ustaw w nim, że decyduje prowadzący. Router ustaw w `~/.whipster/config.json`.
+Na serwerze bez pulpitu uruchom Whipstera z `--headless`: bez ikony w zasobniku, panelu i powiadomień systemowych, a mostek i Router działają dalej. Nikt nie kliknie w panelu, więc prośba, która czekałaby tam na odpowiedź, jest od razu odrzucana, chyba że dopuszczają ją reguły (komendy z listy, zbiorniki, które nie pytają, zapamiętane sprawdzenia). W zbiorniku, który nie pyta i w którym decyduje agent, zwykłe sprawdzenia działają, a odrzucane są tylko [niebezpieczne](router.pl.md#komendy-sprawdzające). Odmowa podaje słowo, które ją wywołało, i mówi, jak poprawić sprawdzenie, żeby agent mógł wysłać zadanie ponownie. Narzędzia, dla których zgody są w Whipsterze wyłączone, dalej pytają we własnym oknie. Gotowa zmiana w zbiorniku, w którym decydujesz Ty, czeka na Twoją decyzję, a bez panelu nie ma gdzie jej podjąć, więc ustaw w nim, że decyduje prowadzący. O tym, co czeka, może Ci powiedzieć [własna komenda](#powiadomienia-przez-własną-komendę). Router ustaw w `~/.whipster/config.json`.
 
 Na serwerze z Ubuntu 24.04 lub nowszym najpierw zainstaluj FUSE i biblioteki potrzebne do uruchomienia Electrona. Są potrzebne także bez środowiska graficznego. Bez GTK usługa kończy pracę z błędem `error while loading shared libraries: libgtk-3.so.0`.
 
@@ -28,6 +28,35 @@ Ta opcja działa jak **Podłącz** i **Podłącz router** w panelu. Nie pyta o z
 - Gdy narzędzia nie da się podłączyć, powód jest w logu, a Whipster działa dalej i próbuje ponownie przy następnym starcie. Nieznana nazwa przerywa start.
 - Opcja działa tylko razem z `--headless` i tylko wtedy, gdy Whipster jeszcze nie działa.
 
+## Powiadomienia przez własną komendę
+
+Whipster może przekazać każde powiadomienie Twojej komendzie, a ona wyśle je dalej, np. na telefon. Działa to bez okna i z oknem, także gdy panel jest na wierzchu. Jest wyłączone, dopóki nie dodasz `notify` do `~/.whipster/config.json`:
+
+```json
+{
+  "notify": ["/home/me/bin/whipster-notice"]
+}
+```
+
+Wartość to lista: program i jego argumenty. Whipster uruchamia go bez powłoki, więc potoki i zmienne umieść w skrypcie. W Windows program musi być plikiem `.exe` lub `.com`. Przy każdym powiadomieniu komenda dostaje na standardowe wejście jeden obiekt JSON:
+
+```json
+{ "title": "Whipster", "text": "shop: Sesja czeka na Ciebie", "kind": "waiting" }
+```
+
+Przykładowy skrypt, który wysyła tekst na serwer [ntfy](https://ntfy.sh):
+
+```sh
+#!/bin/sh
+jq -r .text | curl -fsS --data-binary @- https://ntfy.example.com/whipster
+```
+
+- `text` zawiera projekt, a gdy folder nie jest w repozytorium Git, nazwę narzędzia, oraz to, co czeka. Nigdy nie zawiera treści zadania, komendy, ścieżki ani uwag.
+- `kind` to `approval`, `waiting`, `limit`, `limit-back`, `error`, `silence`, `change`, `report` albo `reminder`. [Przewodnik](guide.pl.md#co-robi) mówi, kiedy które przychodzi.
+- Komenda ma 10 sekund, potem Whipster ją kończy. Naraz działa jedna, a czeka do 20 powiadomień. Gdy jest ich więcej, najstarsze przepadają.
+- Skrypt może uruchomić program w tle, np. odtwarzacz dźwięku, i się zakończyć: Whipster zostawia ten program włączony.
+- Nieudane powiadomienie nie jest ponawiane. Log podaje każdą przyczynę błędu raz.
+
 ## Uruchomienie jako usługa
 
 Zapisz to jako `~/.config/systemd/user/whipster.service`:
@@ -40,6 +69,7 @@ Description=Whipster
 ExecStart=/opt/Whipster.AppImage --headless --ozone-platform=headless --connect claude,codex
 Restart=on-failure
 RestartSec=10
+KillMode=mixed
 
 [Install]
 WantedBy=default.target
@@ -53,6 +83,8 @@ journalctl --user -u whipster
 ```
 
 Dzięki `enable-linger` usługa działa także wtedy, gdy nikt nie jest zalogowany. Ostatnia komenda pokazuje log.
+
+Dzięki `KillMode=mixed` sygnał zatrzymania dostaje tylko Whipster i sam zatrzymuje swoich agentów, więc [zadania w tle toczą się dalej po restarcie](router.pl.md#gdy-whipster-uruchamia-się-ponownie). Bez tej linii systemd zatrzymuje agentów w tej samej chwili, a Whipster może uznać to za ich błąd. Dodaj ją do usługi utworzonej wcześniej.
 
 ## Sandbox w Ubuntu
 

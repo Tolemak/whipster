@@ -14,12 +14,19 @@
 4. Otwórz **Pulpit**. Sesja jest w części **Pracuje**, dopóki nie skończy tury, a potem w **Zakończone sesje**.
 5. Na start zgody i bicz działają tylko w Claude Desktop. Dla innych narzędzi zaznacz **Obsługuj zgody** i **Używaj bicza** w **Ustawieniach**, w części **Zgody i bicz**. Grok nie ma zgód.
 
-Żeby zobaczyć działanie bez agenta, przy otwartym Whipsterze uruchom `npm run demo` w drugim terminalu. Potrzebujesz do tego [źródeł](../README.pl.md#instalacja); instalator tego nie zawiera.
+Żeby zobaczyć działanie bez agenta, uruchom `npm ci` i `npm run demo`. Pokaz trwa 60 sekund, z wymyślonymi agentami i w folderze tymczasowym, i nie rusza Twoich ustawień. Potrzebujesz do tego [źródeł](../README.pl.md#instalacja); instalator tego nie zawiera.
 
 ## Co robi
 
 - Zbiera w jednym panelu sesje z Claude Code, Codexa, Groka i OpenCode.
 - Zatwierdza polecenia z listy, np. `npm test` i `git status`, oraz odczyty w projekcie. Inne prośby czekają w panelu na kliknięcie, a gdy panel jest schowany, pojawia się powiadomienie systemowe. Gdy panel jest w tle, Whipster powiadamia też raz o każdej zmianie czekającej na Twoją decyzję, czekającej sesji, wyczerpaniu limitu, błędzie sesji i raporcie nieodebranym przez bezczynnego prowadzącego. Przy starcie pomija wcześniejsze zdarzenia.
+  - Jedno powiadomienie przychodzi też, gdy pracująca sesja milczy od 10 minut, i jedno przypomnienie, gdy sesja lub zmiana czeka na Ciebie od 15 minut. Nowa aktywność w sesji zaczyna oba odliczania od nowa; dla sesji czas uśpienia komputera się nie liczy. Sesja zatrzymana na limicie nie liczy się jako milcząca, a przypomnienie dostaje dopiero 15 minut po odnowieniu limitu.
+  - [Własna komenda](headless.pl.md#powiadomienia-przez-własną-komendę) może przekazać wszystkie te powiadomienia poza komputer. Domyślnie jest wyłączona.
+  - Aktywność to zdarzenie z hooka, wywołanie routera albo nowy wpis w zapisie rozmowy sesji. Długie polecenie, które nic tam nie zapisuje, liczy się jako cisza, podobnie może być z długo pracującym subagentem, który ma własny zapis. Ciszy nie sprawdza się dla narzędzia, które nie podaje Whipsterowi zapisu rozmowy. Po restarcie Whipstera oba odliczania sesji, która nie stała na limicie, zaczynają się dopiero od jej następnego zdarzenia.
+- Pokazuje, że otwarta sesja Claude Code stanęła na limicie i kiedy limit się odnowi, jeśli Claude Code poda ten czas (jeszcze nie w 0.2.0).
+  - Jedno powiadomienie mówi, że limit się odnowił, także po restarcie Whipstera. Gdy panel jest na wierzchu, pokazuje to tylko panel. Whipster nigdy nie wznawia sesji; robisz to Ty.
+  - Po restarcie zna tylko sesje, których proces nadal widzi. Jeśli jakiś hook zadziałał, gdy Whipster był zamknięty, zapomina zapisane sesje.
+  - Codex, Grok i OpenCode nie mówią Whipsterowi, że sesja stanęła na limicie, więc dla nich tego nie pokazuje.
 - Strzela z bicza, gdy agent kończy turę, a w planie zostały otwarte kroki, i odsyła go do pracy. Ciosy z patrolu są tylko na pokaz.
 - Wypuszcza kotodziewczynkę na pulpit, jeśli włączysz to w **Ustawieniach**. Pokazuje, ile zgód czeka. Kliknij ją, żeby otworzyć panel, albo złap i rzuć (Windows; macOS niesprawdzony, nie na Linuksie).
 - Liczy każdą zmianę (zgody, strzały, zadania skończone po strzale) i oznacza agenta, który milczy od dziesięciu minut.

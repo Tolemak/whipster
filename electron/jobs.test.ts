@@ -959,6 +959,33 @@ describe("background jobs", () => {
     expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("old");
   });
 
+  it("does not take an own command that was stopped for a finished run, unless its check passed", async () => {
+    const tool = join(home, "own.mjs");
+    const command = [process.execPath, tool];
+    const runners = { codex: { read: command, run: [], edit: command, report: [] } };
+    const stopped = async (job: Partial<Job>, summary: object) => {
+      writeFileSync(tool, `
+        import { writeFileSync } from "node:fs";
+        process.on("SIGTERM", () => {
+          console.log(${JSON.stringify(JSON.stringify(summary))});
+          process.exit(0);
+        });
+        writeFileSync("ready", "waiting");
+        setTimeout(() => {}, 20000);
+      `);
+      const finished = Promise.withResolvers<JobResult>();
+      const stop = start({ ...JOB, cwd: shop, ...job }, { folder: join(home, "runs"), runners, timeoutMs: 20_000 }, finished.resolve);
+      await vi.waitFor(() => expect(readFileSync(join(shop, "ready"), "utf8")).toBe("waiting"), 15_000);
+      removeNow(join(shop, "ready"));
+      stop();
+      return (await finished.promise).failure;
+    };
+    expect(await stopped({}, {})).toBe("agent");
+    expect(await stopped({ check: "npm test" }, {})).toBe("agent");
+    const passed = await stopped({ check: "npm test" }, { worktree: "C:/copy", tests: "pass" });
+    expect(passed).toBe(process.platform === "win32" ? "agent" : null);
+  });
+
   it("does not start the agent when it is stopped while the worktree is made", GIT_TIMEOUT, async () => {
     const mark = join(home, "started");
     fakeCodex(`import { writeFileSync } from "node:fs";writeFileSync(${JSON.stringify(mark)}, "");`);
@@ -1334,6 +1361,163 @@ describe("background jobs", () => {
       writeFileSync(join(place, "long.txt"), "x\n".repeat(40_000));
       expect(await perform({ place, judges: true })).toMatchObject({ failure: "setup", place });
       expect(readdirSync(join(home, "runs"))).toHaveLength(1);
+    });
+  });
+
+  describe("work that a stopped run left unfinished", GIT_TIMEOUT, () => {
+    const check = "node -e \"process.exit(require('fs').readFileSync('cart.txt','utf8')==='half and rest'?0:1)\"";
+    const runs = () => join(home, "runs");
+    const copies = () => git("worktree", "list", "--porcelain").match(/^worktree /gmu)?.length;
+    const half = 'import { writeFileSync } from "node:fs";writeFileSync("cart.txt", "half");writeFileSync("menu.txt", "menu");';
+    const rest = `
+      import { appendFileSync, readFileSync } from "node:fs";
+      const brief = readFileSync(0, "utf8");
+      if (readFileSync("cart.txt", "utf8") === "half") appendFileSync("cart.txt", " and rest");
+      console.log(brief);
+    `;
+    const stopped = async (cwd = shop) => {
+      fakeCodex(`${half}console.error("You hit your limit");process.exitCode = 1;`);
+      const result = await perform({ check, cwd });
+      expect(result).toMatchObject({ failure: "limit", place: expect.stringContaining(runs()) });
+      return result.place;
+    };
+
+    it("is continued in the same worktree, reviewed first and checked in full", async () => {
+      const place = await stopped();
+      fakeCodex(rest);
+      const result = await perform({ check, place, unfinished: true });
+      expect(result).toMatchObject({ failure: null, place });
+      expect(result.report).toContain("The work in this folder is unfinished. An earlier run");
+      expect(result.report).toContain("attempt 1: passed");
+      expect(result.report).toContain("M\tcart.txt\nA\tmenu.txt");
+      expect(copies()).toBe(2);
+      expect(await settleChange(runs(), shop, place, "accept")).toContain("not committed");
+      expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("half and rest");
+      expect(readdirSync(runs())).toEqual([]);
+    });
+
+    it("does not pass when the next agent adds nothing and the check fails", async () => {
+      const place = await stopped();
+      fakeCodex('console.log("looks finished");');
+      expect(await perform({ check, place, unfinished: true })).toMatchObject({ failure: "check", place });
+    });
+
+    it("is continued after a timeout with the notes", async () => {
+      fakeCodex(`${half}setTimeout(() => {}, 60000);`);
+      const late = await perform({ check }, {}, 4000);
+      expect(late).toMatchObject({ failure: "timeout", place: expect.stringContaining(runs()) });
+      fakeCodex(rest);
+      const result = await perform({ check, place: late.place, notes: "Add the rest", unfinished: true });
+      expect(result).toMatchObject({ failure: null, place: late.place });
+      expect(result.report).toContain("these notes:\nAdd the rest\n\nThe work in this folder is unfinished.");
+      expect(copies()).toBe(2);
+    });
+
+    it.each([
+      ["is gone", (place: string) => removeNow(place)],
+      ["lost its link to the repository", (place: string) => removeNow(join(place, ".git"))],
+      ["has a broken index", (place: string) => writeFileSync(git("-C", place, "rev-parse", "--path-format=absolute", "--git-path", "index").trim(), "broken")],
+      ["belongs to another repository", (place: string) => {
+        removeNow(join(place, ".git"));
+        git("init", "-q", "--template=", place);
+      }],
+    ])("gives way to a clean start when its worktree %s", async (_name, spoil) => {
+      const place = await stopped();
+      spoil(place);
+      fakeCodex('import { readFileSync, writeFileSync } from "node:fs";const was = readFileSync("cart.txt", "utf8");writeFileSync("cart.txt", "half and rest");console.log("was", was, readFileSync(0, "utf8"));');
+      const places: string[] = [];
+      const result = await new Promise<JobResult>((resolve) => {
+        start({ ...JOB, cwd: shop, check, place, unfinished: true }, { folder: runs(), runners: {}, timeoutMs: 50_000 }, resolve, (next) => places.push(next));
+      });
+      expect(result.failure).toBeNull();
+      expect(result.place).not.toBe(place);
+      expect(places).toEqual([result.place]);
+      expect(result.report).toContain("was old");
+      expect(result.report).not.toContain("unfinished");
+      expect(result.report.includes(`The worktree stays in ${place}`)).toBe(existsSync(place));
+    });
+
+    it("gives way to a clean start with its notes when the folder of the task or a shared link cannot be used", async () => {
+      const cwd = join(shop, "app");
+      mkdirSync(join(cwd, "var"), { recursive: true });
+      writeFileSync(join(cwd, "cart.txt"), "old");
+      writeFileSync(join(shop, ".gitignore"), "var/\n");
+      commit("app");
+      const again = async (place: string, share: readonly string[] = []) =>
+        perform({ check: "node --version", cwd, place, notes: "Add prices", unfinished: true, share });
+      const first = await stopped(cwd);
+      removeNow(join(first, "app"));
+      const second = await stopped(cwd);
+      mkdirSync(join(second, "app", "var"));
+      fakeCodex('import { readFileSync, writeFileSync } from "node:fs";writeFileSync("added.txt", "new");console.log(readFileSync(0, "utf8"));');
+      for (const result of [await again(first), await again(second, ["var"])]) {
+        expect(result.failure).toBeNull();
+        expect([first, second]).not.toContain(result.place);
+        expect(result.report).toContain("An earlier attempt is no longer available. It was sent back with these notes:\nAdd prices");
+      }
+    });
+
+    describe("and cannot be continued", () => {
+      const again = async (extra: Partial<Job>, timeoutMs = 50_000) => {
+        const places: string[] = [];
+        const result = await new Promise<JobResult>((resolve) => {
+          start({ ...JOB, cwd: shop, check, ...extra }, { folder: runs(), runners: {}, timeoutMs }, resolve, (next) => places.push(next));
+        });
+        return { result, places };
+      };
+
+      it.each([
+        ["after a limit", { unfinished: true }],
+        ["after a timeout with notes", { unfinished: true, notes: "Add prices" }],
+        ["in an ordinary correction", { notes: "Add prices" }],
+      ])("is still named when the new run cannot be prepared %s", async (_name, extra) => {
+        writeFileSync(join(shop, "var"), "a file in the last commit");
+        writeFileSync(join(shop, ".gitignore"), "var/\n");
+        commit("var");
+        const place = await stopped();
+        git("rm", "-q", "var");
+        mkdirSync(join(shop, "var"));
+        const { result, places } = await again({ place, share: ["var"], ...extra });
+        expect(result).toMatchObject({ failure: "setup", place, report: expect.stringContaining(`The worktree stays in ${place}`) });
+        expect(places).toEqual([expect.stringContaining(runs()), place]);
+        expect(readFileSync(join(place, "cart.txt"), "utf8")).toBe("half");
+        expect(copies()).toBe(2);
+      });
+
+      it("is named next to the new worktree when that one fails with work in it", async () => {
+        const place = await stopped();
+        writeFileSync(git("-C", place, "rev-parse", "--path-format=absolute", "--git-path", "index").trim(), "broken");
+        fakeCodex('import { rmSync, writeFileSync } from "node:fs";writeFileSync("cart.txt", "half and rest");rmSync(".git");');
+        const { result, places } = await again({ place, unfinished: true });
+        expect(result).toMatchObject({ failure: "setup", place: places[0], report: expect.stringContaining(`The worktree stays in ${place}`) });
+        expect(result.place).not.toBe(place);
+        expect(places).toHaveLength(1);
+      });
+
+      it("is named when the new run is stopped", async () => {
+        const place = await stopped();
+        writeFileSync(git("-C", place, "rev-parse", "--path-format=absolute", "--git-path", "index").trim(), "broken");
+        fakeCodex(`${half}setTimeout(() => {}, 60000);`);
+        const { result } = await again({ place, unfinished: true }, 4000);
+        expect(result).toMatchObject({ failure: "timeout", report: expect.stringContaining(`The worktree stays in ${place}`) });
+      });
+
+      it("is named without the new worktree when that one was removed unchanged", async () => {
+        const place = await stopped();
+        writeFileSync(git("-C", place, "rev-parse", "--path-format=absolute", "--git-path", "index").trim(), "broken");
+        fakeCodex("process.exitCode = 1;");
+        const { result, places } = await again({ place, unfinished: true, notes: "Add prices" });
+        expect(result).toMatchObject({ failure: "agent", place: "", report: expect.stringContaining(`The worktree stays in ${place}`) });
+        expect(places).toEqual([expect.stringContaining(runs()), ""]);
+      });
+    });
+
+    it("leaves no worktree when the next agent takes everything back and fails", async () => {
+      const place = await stopped();
+      fakeCodex('import { rmSync, writeFileSync } from "node:fs";writeFileSync("cart.txt", "old");rmSync("menu.txt");process.exitCode = 1;');
+      expect(await perform({ check, place, unfinished: true })).toMatchObject({ failure: "agent", place: "" });
+      expect(copies()).toBe(1);
+      expect(readdirSync(runs())).toEqual([]);
     });
   });
 

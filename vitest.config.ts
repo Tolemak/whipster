@@ -32,7 +32,7 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["{src,electron}/**/*.{ts,tsx}"],
-      exclude: ["**/*.test.{ts,tsx}", "src/main.tsx", "src/cat.tsx", "electron/{main,preload,cat-window,test-home,test-jobs}.ts", "src/tolemak-bar/**"],
+      exclude: ["**/*.test.{ts,tsx}", "src/main.tsx", "src/cat.tsx", "electron/{main,preload,cat-window,test-demo,test-home,test-jobs}.ts", "src/tolemak-bar/**"],
       reporter: ["text", "cobertura"],
       thresholds: { lines: 80, functions: 80, branches: 80, statements: 80 },
     },
