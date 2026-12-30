@@ -1881,12 +1881,115 @@ describe("a decision about a change", () => {
       expect(router.snapshot()[2]?.state).toBe("queued");
     });
 
-    it("stops with the task", async () => {
+    it.each([
+      ["the user stops the task", () => router.cancel("1")],
+      ["the lead is gone", () => leave()],
+    ])("stops when %s, and the change that passed its check waits with its report", async (_name, stop) => {
+      const stopped = vi.fn<() => void>();
+      launch.mockReturnValue(stopped);
       await work();
-      router.cancel("1");
+      stop();
+      expect(stopped).toHaveBeenCalledTimes(1);
       end(1, { report: "VERDICT: accept" });
-      expect(router.snapshot()[0]).toMatchObject({ failure: "user", place: "C:/runs/a", decision: null });
       expect(settle).not.toHaveBeenCalled();
+      const waiting = { state: "done", failure: null, result: "done", decision: "wait", ...changed };
+      expect(router.snapshot()[0]).toMatchObject(waiting);
+      router = open(JSON.parse(JSON.stringify(router.saved())));
+      expect(router.snapshot()[0]).toMatchObject(waiting);
+      expect((await decide("accept")).error).toBe(false);
+    });
+  });
+
+  describe("of a task that ends by something else than the check", () => {
+    const force = () => router.call(lead, "decide_change", { id: "1", verdict: "accept", override: "It passed before" });
+    const reload = () => {
+      router = open(JSON.parse(JSON.stringify(router.saved())));
+    };
+    const sendBack = async (extra: object = {}) => {
+      await send({ check: "npm test", to: "codex", ...extra });
+      end(0, { ...changed, report: "Prices added" });
+      await decide("redo", "Add taxes");
+    };
+    const expectUndecided = async (failure: string) => {
+      const waiting = { state: "failed", failure, decision: "wait", ...changed, result: expect.stringContaining("Prices added") };
+      expect(router.snapshot()[0]).toMatchObject(waiting);
+      reload();
+      expect(router.snapshot()[0]).toMatchObject(waiting);
+      expect(await read()).toContain("accept is unavailable: The check has not passed");
+      expect((await decide("accept")).error).toBe(true);
+      expect((await force()).error).toBe(true);
+      expect(settle).not.toHaveBeenCalled();
+      expect((await decide("reject")).error).toBe(false);
+    };
+
+    it.each(["timeout", "agent", "limit", "setup"] as const)("waits when a correction ends by %s, with the last report, and the old pass does not count", async (failure) => {
+      await sendBack();
+      end(1, { failure, report: "It broke off", place: "" });
+      expect(router.snapshot()[0]?.result).toBe("It broke off\nPrices added");
+      await expectUndecided(failure);
+    });
+
+    it("can be sent back again after a timeout", async () => {
+      await sendBack();
+      end(1, { ...changed, failure: "timeout" });
+      expect((await decide("redo", "Only taxes")).error).toBe(false);
+      expect(launch.mock.calls[2]?.[0]).toMatchObject({ ...changed, notes: "Only taxes" });
+      end(2, changed);
+      expect((await decide("accept")).error).toBe(false);
+    });
+
+    it.each([
+      ["the user", "user", () => router.cancel("1")],
+      ["the end of the lead", "closed", () => leave()],
+    ] as const)("waits once the agent stopped by %s has ended, and tells the lead again", async (_name, failure, stop) => {
+      await sendBack();
+      stop();
+      expect(router.snapshot()[0]).toMatchObject({ failure, decision: null, ...changed });
+      expect(await read()).not.toContain("call decide_change");
+      expect((await decide("redo", "Too early")).error).toBe(true);
+      end(1, { ...changed, failure: "agent", report: "Half of the taxes" });
+      expect(router.snapshot()[0]).toMatchObject({ returned: false, result: expect.stringContaining("Half of the taxes") });
+      await expectUndecided(failure);
+    });
+
+    it("waits when a correction is stopped in the queue", async () => {
+      await send({ check: "npm test", to: "codex" });
+      end(0, { ...changed, report: "Prices added" });
+      await send({ to: "codex" });
+      await decide("redo", "Add taxes");
+      expect(router.snapshot()[0]?.state).toBe("queued");
+      router.cancel("1");
+      await expectUndecided("user");
+    });
+
+    it("waits when Whipster closes before the stopped agent has ended", async () => {
+      await sendBack();
+      router.cancel("1");
+      expect(router.snapshot()[0]?.decision).toBeNull();
+      reload();
+      await expectUndecided("user");
+    });
+
+    it("waits when the first round is stopped with changes", async () => {
+      await send({ check: "npm test" });
+      launch.mock.calls[0]?.[2](changed.place);
+      router.cancel("1");
+      expect(router.snapshot()[0]?.decision).toBeNull();
+      end(0, { ...changed, failure: "agent", report: "Prices added" });
+      await expectUndecided("user");
+    });
+
+    it("just closes a task stopped before any change", async () => {
+      await send({ check: "npm test" });
+      launch.mock.calls[0]?.[2](changed.place);
+      router.cancel("1");
+      end(0, { failure: "agent", report: "No files were changed.", place: "" });
+      expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "user", decision: null, place: "" });
+      expect(await read()).not.toContain("decide_change");
+      await send({ check: "npm test", to: "codex" });
+      await send({ check: "npm test", to: "codex" });
+      router.cancel("3");
+      expect(router.snapshot()[2]).toMatchObject({ failure: "user", decision: null, result: "The user stopped this task." });
     });
   });
 

@@ -89,7 +89,6 @@ const PLAIN_PATH = /^(?![\\/]|[a-z]:)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$))[^\r\n*?"<>
 export const LOCAL_MARK = "whipster:local:";
 const RUN_SESSION = "background:";
 const RUN_TOOLS: ReadonlySet<string> = new Set(["list_agents", "send_task", "wait_for_result", "decide_change"]);
-const RECOVERABLE: ReadonlySet<Failure> = new Set(["check", "check-not-run", "check-timeout", "no-report", "restart"]);
 const TREE_TOTAL = 16;
 const TREE_OPEN = 8;
 const MAY_PASS_ON = "This task may pass work on to other agents.";
@@ -273,6 +272,8 @@ export class Router {
   private sequence: number;
   private readonly waiters = new Set<() => void>();
   private readonly running = new Map<string, () => void>();
+  /** Tasks whose agent has not reported its end yet, stopped ones too. Until then its files may still change. */
+  private readonly unfinished = new Set<string>();
   private readonly prefixes = new Map<string, string>();
   private readonly settling = new Set<string>();
   private readonly judges = new Map<string, Client>();
@@ -297,7 +298,7 @@ export class Router {
     this.tasks = found.map((task) => {
       const waiting = task.background && task.state === "queued" && !isNested(task) &&
         task.waitSince !== undefined && (task.waitUntil ?? task.waitSince) <= task.waitSince + DAY_MS;
-      return this.pending(isOpen(task) && !waiting ? this.interrupted(task) : task);
+      return this.offered(isOpen(task) && !waiting ? this.interrupted(task) : task);
     });
     this.asleep = this.tasks.some(isWaiting);
     if (found.some(isOpen)) {
@@ -428,10 +429,7 @@ export class Router {
   }
 
   cancel(id: string): void {
-    const task = this.find(id);
-    if (task !== undefined && isOpen(task) && !this.settling.has(id)) {
-      this.close(task, "user", "The user stopped this task.");
-    }
+    this.halt(id, "The user stopped this task.", "user");
   }
 
   async decideByUser(id: string, verdict: unknown, notes: unknown = "", seen?: unknown): Promise<void> {
@@ -1023,7 +1021,7 @@ export class Router {
     }
   }
 
-  private halt(id: string, reason: string): void {
+  private halt(id: string, reason: string, failure: Failure = "closed"): void {
     const task = this.find(id);
     if (task === undefined || !isOpen(task) || this.settling.has(id)) {
       return;
@@ -1031,7 +1029,7 @@ export class Router {
     if (task.decision === "wait") {
       this.close(task, null, task.result);
     } else {
-      this.close(task, "closed", reason);
+      this.close(task, failure, reason);
     }
   }
 
@@ -1096,6 +1094,7 @@ export class Router {
         this.replace({ ...current, place });
       }
     };
+    this.unfinished.add(task.id);
     this.running.set(task.id, this.options.launch(job, (result) => this.ended(task.id, result), onPlace));
   }
 
@@ -1117,6 +1116,7 @@ export class Router {
   }
 
   private finished(id: string, { failure, stopReason, report: text, tokens, place: left, checkFailure }: JobResult): void {
+    this.unfinished.delete(id);
     const found = this.find(id);
     if (found === undefined) {
       return;
@@ -1127,7 +1127,7 @@ export class Router {
     const spent = tokens === null ? found.tokens : (found.tokens ?? 0) + tokens;
     const task = { ...found, place, tokens: spent, checkFailure };
     if (!isOpen(found)) {
-      this.replace({ ...task, result: shorten(`${found.result}\n\n${text}`) });
+      this.settled({ ...task, result: shorten(`${found.result}\n\n${text}`) });
       return;
     }
     this.running.delete(id);
@@ -1596,15 +1596,7 @@ export class Router {
   }
 
   private withdraw(sent: readonly RouterTask[]): void {
-    const idle = sent.filter(({ id }) => !this.settling.has(id));
-    const queued = idle.filter(({ state }) => state === "queued");
-    const started = idle.filter(({ background, state }) => background && state === "working");
-    for (const { id } of [...queued, ...started]) {
-      const task = this.find(id);
-      if (task !== undefined && isOpen(task)) {
-        this.close(task, "closed", SENDER_CLOSED);
-      }
-    }
+    sent.filter(({ background, state }) => background || state === "queued").forEach(({ id }) => this.halt(id, SENDER_CLOSED));
   }
 
   private takeTask(sessionId: string): string | null {
@@ -1630,14 +1622,28 @@ export class Router {
   }
 
   private pending(task: RouterTask): RouterTask {
-    const recover = task.failure !== null && RECOVERABLE.has(task.failure);
-    if (task.decision !== "wait" && !(recover && task.decision === null && task.check !== "" && task.place !== "")) {
+    const isUndecided = task.failure !== null && task.decision === null && task.check !== "" && task.place !== "";
+    if (task.decision !== "wait" && (!isUndecided || this.unfinished.has(task.id))) {
       return task;
     }
     if (task.place === "" || this.options.realPath(task.place) === null) {
       return { ...task, place: "", decision: null };
     }
     return { ...task, decision: "wait" };
+  }
+
+  /** Its sender hears about a change that starts to wait only now, even after reading an earlier report. */
+  private offered(task: RouterTask): RouterTask {
+    const next = this.pending(task);
+    return next.decision === "wait" && task.decision !== "wait" ? { ...next, returned: false } : next;
+  }
+
+  private settled(task: RouterTask): void {
+    const next = this.offered(task);
+    if (next.decision !== "wait" && !this.unfinished.has(task.id)) {
+      this.prefixes.delete(task.id);
+    }
+    this.replace(next);
   }
 
   private interrupted(task: RouterTask): RouterTask {
@@ -1668,11 +1674,9 @@ export class Router {
     this.running.delete(task.id);
     this.asking.delete(task.id);
     const state = failure === null ? "done" : "failed";
-    const closed = this.pending({ ...task, waitUntil: undefined, state, failure, decision: failure === null ? task.decision : null, result: shorten(result), endedAt: this.options.now() });
-    if (closed.decision !== "wait") {
-      this.prefixes.delete(task.id);
-    }
-    this.replace(closed);
+    const isWhole = failure === null || canOverride({ failure, stopReason: task.stopReason });
+    const text = shorten(isWhole ? result : joined(result, task.result));
+    this.settled({ ...task, waitUntil: undefined, state, failure, decision: failure === null ? task.decision : null, result: text, endedAt: this.options.now() });
     stop?.();
     this.dispatch();
   }
