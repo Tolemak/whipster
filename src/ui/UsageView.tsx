@@ -5,6 +5,7 @@ import { CLIENTS, type AppState, type Client } from "../core/types.ts";
 import { dayOf, totalsOf, type UsageReport, type UsageRow } from "../core/usage.ts";
 import { CLIENT_NAMES, type Lang, type Messages } from "../i18n.ts";
 import { RouterStats } from "./RouterStats.tsx";
+import { useNow } from "./useNow.ts";
 import "./UsageView.css";
 
 interface Props {
@@ -74,11 +75,7 @@ function Window({ window: item, text }: { window: LimitWindow; text: Messages })
 }
 
 function Age({ at, isUsed, text }: { readonly at: number; readonly isUsed: boolean; readonly text: Messages }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), MINUTE_MS);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useNow();
   const time = timeBetween(at, now);
   return <small className="age">{isUsed ? text.readAgo(time) : text.readTooOld(time)}</small>;
 }

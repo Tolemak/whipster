@@ -1,4 +1,4 @@
-import { useEffect, useState, type DragEvent } from "react";
+import { useState, type DragEvent } from "react";
 import { choiceOf, DECIDERS, DIFFICULTIES, EFFORTS, PICKS, PRESETS, isUsable, preferred, type Decider, type Difficulty, type Flow, type Pick, type Pool } from "../core/flow.ts";
 import { trustIn } from "../core/history.ts";
 import { clientOf, remainingOf } from "../core/limits.ts";
@@ -6,6 +6,7 @@ import { CLIENTS, SOURCES, type AppState, type Source } from "../core/types.ts";
 import { SOURCE_NAMES, type Messages } from "../i18n.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import { saveOnEnter } from "./enter.ts";
+import { useNow } from "./useNow.ts";
 
 interface Props {
   readonly flow: Flow;
@@ -61,16 +62,10 @@ function freeName(pools: readonly Pool[], base: string): string {
   return names.find((name) => !taken.has(name.toLowerCase())) ?? base;
 }
 
-const MINUTE_MS = 60_000;
-
 export function Pools({ flow, state, text, onChange, onConnect }: Props) {
   const [held, setHeld] = useState<Held | null>(null);
   const [over, setOver] = useState<string | null>(null);
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), MINUTE_MS);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useNow();
   const { limits, routing, connected } = state;
   const available = SOURCES.filter((source) => connected[clientOf(source)]);
   const picks: Readonly<Record<Pick, string>> = { smart: text.bySmart, limit: text.byLimit, order: text.byOrder };

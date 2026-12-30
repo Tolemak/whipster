@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import { isOld, isStuck, OLD_AFTER_DAYS, type Hold, type SavedTask } from "../core/backlog.ts";
 import { PRESETS } from "../core/flow.ts";
 import type { Lang, Messages } from "../i18n.ts";
@@ -8,6 +7,7 @@ import { PagedList } from "./PagedList.tsx";
 import { RequestText } from "./RequestText.tsx";
 import { titleOf } from "./title.ts";
 import { useGuard } from "./useGuard.ts";
+import { useNow } from "./useNow.ts";
 import "./TaskList.css";
 
 const MINUTE_MS = 60_000;
@@ -45,11 +45,7 @@ function ApproveButton({ label, onApprove }: { readonly label: string; readonly 
 }
 
 export function Backlog({ tasks, text, lang }: Props) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), MINUTE_MS);
-    return () => clearInterval(timer);
-  }, []);
+  const now = useNow();
   const items = tasks.map((task) => {
     const { id, cwd, hold, kind, savedAt = task.sentAt } = task;
     const preset = PRESETS.find((name) => name === kind);
