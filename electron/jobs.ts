@@ -1,7 +1,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, type Dirent } from "node:fs";
-import { lstat, opendir, readlink, rm, rmdir, stat, symlink, unlink } from "node:fs/promises";
+import { lstat, opendir, readFile, readlink, rm, rmdir, stat, symlink, unlink } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { setTimeout as schedule } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
@@ -35,6 +35,7 @@ const ROUNDS = 2;
 const CHECKS_AT_ONCE = 2;
 const FILES_AT_ONCE = 16;
 const GIT_LIMIT_MS = 60_000;
+const READ_FOR_MS = 5 * 60_000;
 const KILL_GRACE_MS = 1000;
 const CLOSE_GRACE_MS = 2000;
 const TASKKILL_LIMIT_MS = 5000;
@@ -44,6 +45,7 @@ const checks = { running: 0, waiting: new Set<() => void>() };
 const files = { running: 0, waiting: [] as (() => void)[] };
 const applying = new Map<string, Promise<string>>();
 const noHooks = { folder: "" };
+const reading: { last: LastRead | null } = { last: null };
 const IS_WINDOWS = process.platform === "win32";
 const LIMIT_WORDS = /rate[ _-]?limit|usage limit|hit your limit|quota exceeded|too many requests/iu;
 const TOKENS = /tokens used:?\s+(\d[\d\s.,]*)/giu;
@@ -82,6 +84,20 @@ interface Link {
 interface Removal {
   readonly isGone: boolean;
   readonly note: string;
+}
+
+interface ChangeState {
+  readonly base: string;
+  readonly tree: string;
+  readonly seal: string;
+}
+
+interface LastRead {
+  readonly place: string;
+  readonly seal: string;
+  readonly name: string;
+  readonly text: string;
+  readonly timer: NodeJS.Timeout;
 }
 
 interface Ignored {
@@ -568,16 +584,20 @@ async function snapshot(place: string, file: string, base?: string, inside = "")
   }
 }
 
-async function writePatch(root: string, cwd: string, place: string, file: string): Promise<string> {
+async function stateOf(root: string, cwd: string, place: string, file: string): Promise<ChangeState> {
   if (canonical(await rootOf(place)) === canonical(root) || (await sharedOf(place)) !== (await sharedOf(root))) {
     throw new Error(`${place} is not a separate worktree of this project`);
   }
   const base = await baseOf(root, place);
   const inside = await git(cwd, ["rev-parse", "--show-prefix"]);
   const tree = await snapshot(place, file, base, inside);
+  return { base, tree, seal: `${base}..${tree}` };
+}
+
+/** Only a patch with "--binary" can be applied. With "--full-index" Git names binary files without their content. */
+async function writePatch(place: string, { base, tree }: ChangeState, file: string, content: "--binary" | "--full-index"): Promise<void> {
   const plain = ["--no-color", "--no-textconv", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"];
-  await git(place, ["diff", "--binary", ...plain, `--output=${file}`, base, tree]);
-  return tree;
+  await git(place, ["diff", content, ...plain, `--output=${file}`, base, tree]);
 }
 
 async function removeEmptyFolders(place: string, attempt = 0): Promise<boolean> {
@@ -837,11 +857,11 @@ export async function settleChange(
   prepare(folder, platform);
   const root = await rootOf(cwd);
   const file = join(folder, `change-${randomBytes(4).toString("hex")}.patch`);
-  const found = await writePatch(root, cwd, place, file);
-  if (seal !== undefined && seal !== found) {
-    rmSync(file, { force: true });
-    throw new Error("the files changed after they were judged or read. Read the change again with read_change and use its new seal.");
+  const found = await stateOf(root, cwd, place, file);
+  if (seal !== undefined && seal !== found.seal) {
+    throw new Error("the files or their base changed after they were judged or read. Read the change again with read_change and use its new seal.");
   }
+  await writePatch(place, found, file, "--binary");
   if (verdict === "accept") {
     try {
       if (statSync(file).size === 0) {
@@ -852,10 +872,27 @@ export async function settleChange(
       rmSync(file, { force: true });
     }
   }
-  const left = await retireCopy(folder, root, place, file, found, platform);
+  const left = await retireCopy(folder, root, place, file, found.tree, platform);
   return verdict === "accept"
     ? `The change is now in ${root}, not committed.${left}`
     : `The change was put aside. You can bring it back with: git apply "${file}"${left}`;
+}
+
+function forgetRead(): void {
+  clearTimeout(reading.last?.timer);
+  reading.last = null;
+}
+
+function keepRead(read: Omit<LastRead, "timer">): void {
+  forgetRead();
+  reading.last = { ...read, timer: setTimeout(forgetRead, READ_FOR_MS).unref() };
+}
+
+/** Drops the text kept for the next pages of this change. */
+export function forgetChange(place: string): void {
+  if (reading.last?.place === place) {
+    forgetRead();
+  }
 }
 
 /** Reads a change without settling it. A null text means that the file is not part of the change. */
@@ -863,12 +900,23 @@ export async function readChange(folder: string, cwd: string, place: string, nam
   prepare(folder);
   const root = await rootOf(cwd);
   const file = join(folder, `read-${randomBytes(4).toString("hex")}.patch`);
+  const state = await stateOf(root, cwd, place, file);
+  const { base, tree, seal } = state;
+  const { last } = reading;
+  if (last?.place === place && last.seal === seal && last.name === name) {
+    last.timer.refresh();
+    return { seal, text: last.text };
+  }
   try {
-    const seal = await writePatch(root, cwd, place, file);
-    const names = await git(place, ["diff", "--name-status", "-z", await baseOf(root, place), seal]);
-    return { seal, text: changeText(names, readFileSync(file, "utf8"), name, process.env) };
+    await writePatch(place, state, file, "--full-index");
+    const names = await git(place, ["diff", "--name-status", "-z", base, tree]);
+    const text = changeText(names, await readFile(file, "utf8"), name, process.env);
+    if (text !== null) {
+      keepRead({ place, seal, name, text });
+    }
+    return { seal, text };
   } finally {
-    rmSync(file, { force: true });
+    await rm(file, { force: true });
   }
 }
 
@@ -969,12 +1017,13 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
 async function judge({ job, options, name, brief, temp, signal }: Run): Promise<JobResult> {
   const file = join(options.folder, `${name}.patch`);
   try {
-    const seal = await writePatch(await rootOf(job.cwd), job.cwd, job.place, file);
-    const patch = readFileSync(file, "utf8");
+    const state = await stateOf(await rootOf(job.cwd), job.cwd, job.place, file);
+    await writePatch(job.place, state, file, "--binary");
+    const patch = await readFile(file, "utf8");
     if (patch.length > PATCH_LIMIT) {
       return { failure: "setup", stopReason: null, report: "The change is too long to be judged in one piece.", tokens: null, place: job.place };
     }
-    return { ...(await read({ job, options, name, brief, temp, signal, onPlace: () => {} }, judgeBrief(job, patch))), seal };
+    return { ...(await read({ job, options, name, brief, temp, signal, onPlace: () => {} }, judgeBrief(job, patch))), seal: state.seal };
   } finally {
     rmSync(file, { force: true });
   }

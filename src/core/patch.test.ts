@@ -56,6 +56,25 @@ describe("the text of a change", () => {
     expect(() => changeText(listed("M", "cart.txt"), patch, "", {})).toThrow("does not match");
   });
 
+  it.each([
+    ["data", "GIT binary patch\ndelta 5\nMcmZQzU|?YY0RR91\n\ndelta 3\nKcmZQzWMTjS\n\n"],
+    ["a mark of Git", "Binary files a/photo.bin and /dev/null differ\n"],
+  ])("leaves out binary content given as %s only in its own section, on either side of a link", (_name, content) => {
+    const head = "diff --git a/photo.bin b/photo.bin\nindex 1..2";
+    const link = edit("photo.bin", "+../outside/target");
+    const read = (patch: string) => changeText(listed("T", "photo.bin"), patch, "", {}) ?? "";
+    const hidden = `${head}\nThe binary content is not shown.\n`;
+    const first = read(`${head}\n${content}${link}`);
+    expect(first).toContain("T photo.bin | binary\n");
+    expect(first.endsWith(`\n\n${hidden}${link}`)).toBe(true);
+    expect(read(`${link}${head}\n${content}`).endsWith(`\n\n${link}${hidden}`)).toBe(true);
+  });
+
+  it("takes no line of a text file for binary content", () => {
+    const patch = edit("notes.txt", "+GIT binary patch", " Binary files a and b differ", "+end");
+    expect(changeText(listed("M", "notes.txt"), patch, "", {})).toBe(`Changed files: 1.\nM notes.txt | +2 -0\n\n${patch}`);
+  });
+
   it("hides secrets, says where, and lets an open key hide nothing of the next file", () => {
     const patch = edit("a.txt", "+-----BEGIN PRIVATE KEY-----", "+abc") + edit("b.txt", "+value hunter-22") + edit("c.txt", "+plain");
     const text = changeText(listed("A", "a.txt", "A", "b.txt", "A", "c.txt"), patch, "", { SHOP_TOKEN: "hunter-22" }) ?? "";

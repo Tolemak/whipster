@@ -24,6 +24,7 @@ const result = (extra: Partial<JobResult> = {}): JobResult => ({ failure: null, 
 const confirm = vi.fn<(session: Session, request: Request) => Promise<Answer | "nobody">>();
 const launch = vi.fn<RouterOptions["launch"]>();
 const readChange = vi.fn<RouterOptions["readChange"]>();
+const forgetChange = vi.fn<(place: string) => void>();
 const settle = vi.fn<RouterOptions["settle"]>();
 const realPath = vi.fn<RouterOptions["realPath"]>();
 const rememberCheck = vi.fn<RouterOptions["rememberCheck"]>();
@@ -61,6 +62,7 @@ const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}) =
     canLaunch: (client) => client !== "opencode" || opencode,
     launch,
     readChange,
+    forgetChange,
     settle,
     onChange,
     waitMs: () => 20,
@@ -104,6 +106,7 @@ beforeEach(() => {
   confirm.mockReset().mockResolvedValue("allow");
   launch.mockReset().mockReturnValue(() => {});
   readChange.mockReset().mockResolvedValue({ seal: "tree-1", text: "M cart.txt | +1 -1\n" });
+  forgetChange.mockReset();
   settle.mockReset().mockResolvedValue("The change is now in the project.");
   realPath.mockReset().mockImplementation((path) => path);
   rememberCheck.mockReset();
@@ -1492,11 +1495,33 @@ describe("reading a change", () => {
     expect((await ask({ offset: 500 })).text).toContain("nothing at this offset");
     readChange.mockResolvedValue({ seal: "tree-1", text: null });
     expect(await ask({ file: "../secret.txt" })).toEqual({ error: true, text: expect.stringContaining("not part of the change") });
-    readChange.mockRejectedValue(new Error("git broke"));
-    expect(await ask()).toEqual({ error: true, text: "The change could not be read: git broke" });
     realPath.mockReturnValue(null);
     expect((await ask()).text).toContain("no longer available");
     expect(router.snapshot()[0]).toMatchObject({ decision: null, place: "" });
+  });
+
+  it("keeps the words of Git out of the answer and writes them to the log", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      readChange.mockRejectedValue(new Error("fatal: cannot open 'C:/Users/someone/private/index'"));
+      const { text, error } = await ask();
+      expect(error).toBe(true);
+      expect(text).toContain("The change could not be read.");
+      expect(text).not.toMatch(/fatal|someone/u);
+      expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("C:/Users/someone/private/index"));
+      expect(router.snapshot()[0]).toMatchObject({ decision: "wait", place: "C:/runs/a" });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each(["accept", "reject", "redo"])("lets the kept text go after %s, but not while the change still waits", async (verdict) => {
+    await ask();
+    settle.mockRejectedValueOnce(new Error("does not fit"));
+    await decide("accept");
+    expect(forgetChange).not.toHaveBeenCalled();
+    await decide(verdict, "Fix the test");
+    expect(forgetChange).toHaveBeenCalledExactlyOnceWith("C:/runs/a");
   });
 
   it("waits for no decision that is being made, and a seal never stops a rejection", async () => {

@@ -62,6 +62,7 @@ export interface RouterOptions {
   readonly canLaunch: (client: Client) => boolean;
   readonly launch: (job: Job, finish: (result: JobResult) => void, onPlace: (place: string) => void) => () => void;
   readonly readChange: (cwd: string, place: string, file: string) => Promise<{ readonly seal: string; readonly text: string | null }>;
+  readonly forgetChange?: (place: string) => void;
   readonly settle: (cwd: string, place: string, verdict: "accept" | "reject", seal?: string) => Promise<string>;
   readonly onChange: () => void;
   readonly waitMs: (source: Source) => number;
@@ -110,6 +111,7 @@ const CLOSED = "Whipster was closed before the user answered, so the task was no
 const WITHDRAWN =
   "The request was withdrawn before the user answered, because its sender stopped waiting, so the task was not sent. The user has not refused it and the time to answer had not run out.";
 const DIFFERENT = "The change may differ from what you read before. Read it again from the start: call read_change with the id alone.";
+const UNREADABLE = "The change could not be read. Nothing was decided. Try again. If it fails again, tell the user that the details are in the log of Whipster.";
 const SENDER_CLOSED = "The session that sent this task was closed.";
 const GONE = "The folder you work in is gone, so a part cannot read it.";
 const ROLE_CHANGED = "The role of this task was changed or removed while it waited, or Whipster cannot confirm that it is the approved one, so the task was not started. Send it again if it is still needed.";
@@ -1226,7 +1228,8 @@ export class Router {
       throw this.gone(task);
     }
     const { seal, text } = await this.options.readChange(task.cwd, task.place, file).catch((error: unknown) => {
-      throw new RouterError(`The change could not be read: ${error instanceof Error ? error.message : String(error)}`);
+      console.error(`The change of task ${task.id} could not be read: ${String(error)}`);
+      throw new RouterError(UNREADABLE);
     });
     const seals = this.seals.get(task.id) ?? new Map<string, string>();
     const known = seals.get(session.id);
@@ -1350,8 +1353,9 @@ export class Router {
     return `Task ${task.id} went back with your notes. Call wait_for_result with id ${task.id} until the new report arrives.`;
   }
 
-  private decided({ id, toSource: source, kind: pool }: RouterTask, verdict: Verdict, recorded: Pick<DecisionRecord, "override" | "acceptedBy"> = {}): void {
+  private decided({ id, toSource: source, kind: pool, place }: RouterTask, verdict: Verdict, recorded: Pick<DecisionRecord, "override" | "acceptedBy"> = {}): void {
     this.seals.delete(id);
+    this.options.forgetChange?.(place);
     this.remember({ decisions: [...this.history.decisions, { at: this.options.now(), source, pool, verdict, ...recorded }] });
   }
 

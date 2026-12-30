@@ -1,7 +1,7 @@
 import { redact } from "./redact.ts";
 
 export const PAGE_SIZE = 20_000;
-const BINARY = "\nGIT binary patch\n";
+const BINARY = /\n(?:GIT binary patch\n[\s\S]*|Binary files [^\n]* differ\n)$/u;
 const HUNK = "\n@@ ";
 const SECTION = /(?<=\n)(?=diff --git )/u;
 const TWO_NAMES = /^[RC]/u;
@@ -41,7 +41,7 @@ function filesOf(listed: string, patch: string): readonly ChangedFile[] {
 }
 
 function countsOf(patch: string): string {
-  if (patch.includes(BINARY)) {
+  if (patch.split(SECTION).some((section) => BINARY.test(section))) {
     return "binary";
   }
   let added = 0;
@@ -56,8 +56,10 @@ function countsOf(patch: string): string {
 }
 
 function withoutBinary(patch: string): string {
-  const at = patch.indexOf(BINARY);
-  return at < 0 ? patch : `${patch.slice(0, at)}\nThe binary content is not shown.\n`;
+  return patch
+    .split(SECTION)
+    .map((section) => section.replace(BINARY, "\nThe binary content is not shown.\n"))
+    .join("");
 }
 
 /** The diffstat and the patch of a whole change, or of one of its files. Gives null for a file that is not part of it. */
