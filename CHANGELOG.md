@@ -25,6 +25,7 @@
 - `list_agents` and the **Usage and results** tab show how old a limit reading is. After 20 minutes without a new one the router treats the limit as unknown.
 - The check of a background task has its own time limit of 20 minutes, apart from the 90 minutes of the agent. When a check hangs, Whipster stops it with the programs it started and keeps the change for a decision. The task then says **check timed out**, not that the agent ran out of time. A program can outlive this, for example on Windows when the shell of the check has already ended. When it still holds the output of the check, the report says that it may still run, and the change can be accepted, rejected or judged only after it has ended.
 - A background agent counts as out of its limit only when its own result or its last error line says so. Words such as "too many requests" in the output of a test, or a file named `rate_limit`, no longer count, and neither does a warning that a limit is near. A last line such as `HTTP 429 Too Many Requests` counts.
+- Stopping an agent while it waits in a router tool, for example with Esc, now ends the wait at once. Until now the call lived on for up to 4 minutes and could swallow a report or a task, or send a task that you approved after the stop. Start a new session to load the current bridge.
 
 ## 0.2.0 - 2026-12-24
 

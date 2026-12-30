@@ -158,6 +158,13 @@ function isSame(known: string, given: string): boolean {
   return difference === 0;
 }
 
+/** Refuses to send work whose sender cancelled the call or closed the connection. */
+function checkWaits(signal?: AbortSignal): void {
+  if (signal?.aborted === true) {
+    throw new RouterError(WITHDRAWN);
+  }
+}
+
 function settledWithin(work: Promise<void>, ms: number, signal: AbortSignal): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   const settle = () => {
@@ -731,6 +738,7 @@ export class Router {
   }
 
   private async send(session: Caller, flow: Flow, args: JsonObject, signal?: AbortSignal): Promise<string> {
+    checkWaits(signal);
     const text = asString(args.task).trim();
     if (text === "" || text.length > TEXT_LIMIT) {
       throw new BadCall(`Give a task of at most ${TEXT_LIMIT} characters.${lengthOver(text.length, TEXT_LIMIT)}`);
@@ -944,6 +952,7 @@ export class Router {
     if (answer === "expired") {
       throw new RouterError("The user did not answer in time, so the task was not sent. This is not a refusal. Carry on with other work and tell the user that the task needs their approval in Whipster; send it again when they are back.");
     }
+    checkWaits(signal);
   }
 
   private async askFor(id: string, token: string, session: Session, request: Request, reason: string, signal?: AbortSignal): Promise<void> {
@@ -1679,8 +1688,9 @@ export class Router {
     waiting.forEach((attempt) => attempt());
   }
 
+  /** Waits for a value to hand over. A caller that has gone takes nothing, so a task or report stays for later. */
   private until(session: Session, check: () => string | null, late: () => string, signal?: AbortSignal): Promise<string> {
-    const ready = check();
+    const ready = signal?.aborted === true ? late() : check();
     if (ready !== null) {
       return Promise.resolve(ready);
     }

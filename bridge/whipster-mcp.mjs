@@ -129,7 +129,10 @@ function bridge() {
   throw new Error("Whipster is not running.");
 }
 
-function ask(body) {
+/** The calls without an answer yet, by the id of their request. */
+const open = new Map();
+
+function ask(body, signal) {
   return new Promise((resolve, reject) => {
     const { port, token } = bridge();
     const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" };
@@ -143,20 +146,28 @@ function ask(body) {
       }, reject);
     });
     req.on("error", ({ code }) => reject(new Error(code === "ECONNREFUSED" ? "Whipster is not running." : CLOSED)));
+    signal.addEventListener("abort", () => req.destroy(), { once: true });
     req.end(JSON.stringify(body));
   });
 }
 
-async function call({ name, arguments: args = {} }) {
+/** Gives no result when the client cancelled the call, because MCP wants no answer then. */
+async function call({ name, arguments: args = {} }, id) {
+  const gone = new AbortController();
+  open.set(id, gone);
   try {
     const { WHIPSTER_RUN: started, WHIPSTER_DELEGATE: delegates, WHIPSTER_RUN_TOKEN: run } = process.env;
     if (started && !(delegates === "1" && run)) {
       throw new Error("This task was started by Whipster. Do it yourself.");
     }
-    const reply = await ask({ tool: name, args, pid: process.ppid, cwd: process.cwd(), hash: HASH, ...(started ? { run } : {}) });
+    const reply = await ask({ tool: name, args, pid: process.ppid, cwd: process.cwd(), hash: HASH, ...(started ? { run } : {}) }, gone.signal);
     return { content: [{ type: "text", text: reply.text }], isError: reply.error };
   } catch (error) {
-    return { content: [{ type: "text", text: error.message }], isError: true };
+    return gone.signal.aborted ? undefined : { content: [{ type: "text", text: error.message }], isError: true };
+  } finally {
+    if (open.get(id) === gone) {
+      open.delete(id);
+    }
   }
 }
 
@@ -176,12 +187,20 @@ function send(message) {
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 }
 
-createInterface({ input: process.stdin }).on("line", async (line) => {
+const input = createInterface({ input: process.stdin });
+
+input.on("close", () => open.forEach((gone) => gone.abort()));
+
+input.on("line", async (line) => {
   let message;
   try {
     message = JSON.parse(line);
   } catch {
     send({ id: null, error: { code: -32700, message: "Parse error" } });
+    return;
+  }
+  if (message.method === "notifications/cancelled") {
+    open.get(message.params?.requestId)?.abort();
     return;
   }
   if (message.id === undefined) {
@@ -190,7 +209,10 @@ createInterface({ input: process.stdin }).on("line", async (line) => {
   const method = Object.hasOwn(METHODS, message.method) ? METHODS[message.method] : undefined;
   if (method === undefined) {
     send({ id: message.id, error: { code: -32601, message: "Method not found" } });
-  } else {
-    send({ id: message.id, result: await method(message.params ?? {}) });
+    return;
+  }
+  const result = await method(message.params ?? {}, message.id);
+  if (result !== undefined) {
+    send({ id: message.id, result });
   }
 });

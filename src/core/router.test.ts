@@ -582,6 +582,86 @@ describe("Router", () => {
     expect(router.snapshot()[0]?.state).toBe("queued");
   });
 
+  describe("when the caller stops waiting", () => {
+    const wait = (from: Session, tool: string, signal: AbortSignal) => router.call(from, tool, { id: "1" }, signal);
+    const sendWith = (signal: AbortSignal) => router.call(lead, "send_task", { kind: "Tests", task: "Test the cart" }, signal);
+
+    it("does not hand a queued task to a call that was cancelled before it began", async () => {
+      await send(lead);
+      await wait(codex, "wait_for_task", AbortSignal.abort());
+      expect(router.snapshot()[0]).toMatchObject({ state: "queued", startedAt: null });
+      router.onStop(codex, "An unrelated answer", true);
+      expect(router.snapshot()[0]).toMatchObject({ state: "queued", result: "" });
+      expect((await router.call(codex, "wait_for_task", {})).text).toContain("Test the cart");
+    });
+
+    it("keeps a task that comes after a double cancel for the end of the turn", async () => {
+      const gone = new AbortController();
+      const waiting = wait(codex, "wait_for_task", gone.signal);
+      gone.abort();
+      gone.abort();
+      await send(lead);
+      await waiting;
+      expect(router.onStop(codex, "An unrelated answer", false)).toContain("Test the cart");
+      expect(router.snapshot()[0]).toMatchObject({ state: "working", result: "" });
+    });
+
+    it.each(["before", "during"])("brings a report at the end of the turn when the cancel came %s the wait", async (moment) => {
+      const gone = new AbortController();
+      await send(lead);
+      await router.call(codex, "wait_for_task", {});
+      const early = moment === "during" ? wait(lead, "wait_for_result", gone.signal) : null;
+      gone.abort();
+      await router.call(codex, "finish_task", { report: "All tests pass" });
+      await (early ?? wait(lead, "wait_for_result", gone.signal));
+      expect(router.snapshot()[0]).toMatchObject({ state: "done", returned: false });
+      expect(router.onStop(lead, "", false)).toContain("All tests pass");
+      expect(router.onStop(lead, "", false)).toBeNull();
+    });
+
+    it("does not bring a report again when the cancel comes after it", async () => {
+      const gone = new AbortController();
+      await send(lead);
+      await router.call(codex, "wait_for_task", {});
+      const waiting = wait(lead, "wait_for_result", gone.signal);
+      await router.call(codex, "finish_task", { report: "All tests pass" });
+      gone.abort();
+      expect((await waiting).text).toContain("All tests pass");
+      expect(router.onStop(lead, "", false)).toBeNull();
+    });
+
+    it.each([true, false])("sends nothing and asks nobody when the call was cancelled before it began, with ask %s", async (ask) => {
+      routing = using({ background: true, ask });
+      expect(await sendWith(AbortSignal.abort())).toEqual({ error: true, text: expect.stringContaining("was withdrawn") });
+      expect(confirm).not.toHaveBeenCalled();
+      expect(launch).not.toHaveBeenCalled();
+      expect(router.snapshot()).toEqual([]);
+    });
+
+    it("does not start a task whose sender left just as the user approved it", async () => {
+      routing = using({ background: true, ask: true });
+      const gone = new AbortController();
+      confirm.mockImplementationOnce(() => {
+        gone.abort();
+        return Promise.resolve("allow");
+      });
+      expect(await sendWith(gone.signal)).toEqual({ error: true, text: expect.stringContaining("was withdrawn") });
+      expect(launch).not.toHaveBeenCalled();
+      expect(router.snapshot()).toEqual([]);
+    });
+
+    it("lets a started task run on and brings its report at the end of the turn", async () => {
+      routing = using({ background: true });
+      const gone = new AbortController();
+      await sendWith(gone.signal);
+      gone.abort();
+      expect(stop).not.toHaveBeenCalled();
+      expect(router.snapshot()[0]?.state).toBe("working");
+      launch.mock.calls[0]?.[1](ended("All tests pass"));
+      expect(router.onStop(lead, "", false)).toContain("All tests pass");
+    });
+  });
+
   it("asks the user when the link says so", async () => {
     routing = using({ ask: true });
     confirm.mockResolvedValueOnce("deny");
