@@ -426,39 +426,82 @@ describe("background jobs", () => {
             if (existsSync("cart.txt") && process.argv[2] === "write") writeFileSync("cart.txt", "late");
             process.exit(0);
           }, 50);
+          if (process.argv[2] === "soon") setTimeout(() => { writeFileSync("cart.txt", "late"); process.exit(0); }, 1500);
           setTimeout(() => process.exit(0), 60000);
         `);
         writeFileSync(parent, `
           const options = { detached: true, stdio: ["ignore", "inherit", "inherit"] };
           require("child_process").spawn(process.execPath, [${JSON.stringify(child)}, process.argv[2]], options).unref();
+          const { existsSync } = require("fs");
+          if (process.argv[3] === "fail") process.exitCode = 1;
+          if (process.argv[3] === "wait") setInterval(() => existsSync(${JSON.stringify(gate())}) && process.exit(0), 50);
         `);
-        return (mode: string) => perform({ check: `node "${parent}" ${mode}` }, {}, 50_000, platform, 2000);
+        return (mode: string, limitMs = 12_000, job: Partial<Job> = {}) => perform({ ...job, check: `node "${parent}" ${mode}` }, {}, 50_000, platform, limitMs);
       };
-      const settled = (place: string, verdict: "accept" | "reject") => settleChange(join(home, "runs"), shop, place, verdict);
+      const warning = "Whipster could not stop everything it started: a program may still run and change the files.";
+      const settled = (place: string, verdict: "accept" | "reject", seal?: string) => settleChange(join(home, "runs"), shop, place, verdict, seal);
 
       afterEach(() => writeFileSync(gate(), ""));
 
-      it("says so and lets the change be read only after that program ended", async () => {
+      it("says so, waits until that program ended and does not accept what it wrote after the check", async () => {
         fakeCodex(work("cart.txt"));
-        const { failure, report, place } = await lateOn()("write");
-        expect(failure).toBe("check-timeout");
-        expect(report).toMatch(/attempt 1: timed out after \d+ s\. Whipster could not stop everything it started: a program may still run and change the files\./u);
-        expect(report).not.toContain("was stopped");
+        const { failure, report, place, seal } = await lateOn()("write");
+        expect(failure).toBeNull();
+        expect(report).toContain("attempt 1: passed");
+        expect(report).toContain(warning);
         await expect(settled(place, "accept")).rejects.toThrow("may still run");
         await expect(settled(place, "reject")).rejects.toThrow("may still run");
         expect(await perform({ judges: true, place })).toMatchObject({ failure: "setup", report: expect.stringContaining("may still run") });
         expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("old");
         writeFileSync(gate(), "");
-        await vi.waitFor(async () => expect(await settled(place, "accept")).toContain("not committed"), { timeout: 20_000, interval: 200 });
-        expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("late");
+        await vi.waitFor(() => expect(settled(place, "accept", seal)).rejects.toThrow("after the check passed"), { timeout: 20_000, interval: 200 });
+        expect(await perform({ judges: true, place, seal: seal ?? "" })).toMatchObject({ failure: "setup", report: expect.stringContaining("after the check passed") });
+        expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("old");
+        expect(readdirSync(join(home, "runs"))).toHaveLength(1);
+        writeFileSync(join(place, "cart.txt"), "new");
+        expect(await settled(place, "accept", seal)).toContain("not committed");
+        expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("new");
+      });
+
+      it("does not accept what that program wrote while Whipster waited for its output", async () => {
+        fakeCodex(work("cart.txt"));
+        const { failure, place, seal } = await lateOn()("soon");
+        expect(failure).toBeNull();
+        expect(readFileSync(join(place, "cart.txt"), "utf8")).toBe("late");
+        await expect(settled(place, "accept", seal)).rejects.toThrow("after the check passed");
+        expect(await settled(place, "accept")).toContain("not committed");
+      });
+
+      it("starts no agent next to that program, neither for the second try nor after a redo", async () => {
+        fakeCodex(work("cart.txt"));
+        const check = lateOn();
+        const first = await check("idle fail");
+        expect(first).toMatchObject({ failure: "check", checkFailure: { code: 1 }, report: expect.stringContaining("attempt 1: failed.") });
+        expect(first.report).toContain(warning);
+        expect(runs()).toBe("+");
+        const again = { place: first.place, notes: "Add prices" };
+        expect(await check("idle", 12_000, again)).toMatchObject({ failure: "setup", place: first.place, report: expect.stringContaining(warning) });
+        expect(runs()).toBe("+");
+        writeFileSync(gate(), "");
+        await vi.waitFor(async () => expect(await perform({ check: "node --version", ...again })).toMatchObject({ failure: null }), { timeout: 20_000, interval: 200 });
+        expect(runs()).toBe("++");
       });
 
       it("keeps a worktree without changes", async () => {
         fakeCodex('console.log("nothing to do");');
         const { failure, report, place } = await lateOn()("idle");
-        expect(failure).toBe("check-timeout");
+        expect(failure).toBeNull();
         expect(report).toContain(`No files were changed. The worktree stays in ${place}`);
         expect(existsSync(place)).toBe(true);
+      });
+
+      it("says so once when the check itself ran out of time", async () => {
+        fakeCodex(work("cart.txt"));
+        const { failure, report } = await lateOn()("idle wait", 2000);
+        expect(failure).toBe("check-timeout");
+        expect(report).toMatch(/attempt 1: timed out after \d+ s\. Whipster could not stop everything/u);
+        expect(report.split(warning)).toHaveLength(2);
+        expect(report).not.toContain("was stopped");
       });
     });
 
@@ -1396,9 +1439,13 @@ describe("background jobs", () => {
       expect(existsSync(mark)).toBe(false);
     });
 
-    it("ends at the time limit when a detached child still holds the output", async () => {
+    it.each([
+      { platform: "win32", code: 0, failure: null },
+      { platform: "linux", code: 3, failure: "agent" },
+    ] as const)("ends soon after an agent with exit code $code on $platform when a detached child still holds the output, and says so", async ({ platform, code, failure }) => {
       const pid = join(home, "pid");
       fakeCodex(`
+        process.exitCode = ${code};
         import { spawn } from "node:child_process";
         import { writeFileSync } from "node:fs";
         const options = { detached: true, stdio: ["ignore", "inherit", "inherit"], cwd: ${JSON.stringify(tmpdir())} };
@@ -1408,10 +1455,10 @@ describe("background jobs", () => {
         console.log("finished early");
       `);
       const begin = Date.now();
-      const result = await perform({}, {}, 2500);
+      const result = await perform({}, {}, 40_000, platform);
       const took = Date.now() - begin;
       process.kill(Number(readFileSync(pid, "utf8")));
-      expect(result).toMatchObject({ failure: "timeout", stopReason: "timeout", report: "It ran out of time.\n\nfinished early" });
+      expect(result).toMatchObject({ failure, stopReason: null, report: expect.stringMatching(/^Whipster could not stop everything it started: .+\n\nfinished early$/u) });
       expect(took).toBeLessThan(20_000);
     });
 

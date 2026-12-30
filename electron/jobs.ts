@@ -2,7 +2,7 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, type Dirent } from "node:fs";
 import { lstat, opendir, readlink, rm, rmdir, stat, symlink, unlink } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as schedule } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
 import { amount, oneOf, STOP_REASONS, type Failure, type StopReason } from "../src/core/history.ts";
@@ -18,6 +18,7 @@ import {
   ownCommand,
   ownRunner,
   retryOf,
+  StaleChange,
   type Job,
   type JobResult,
   type Runners,
@@ -29,7 +30,7 @@ import { hasError, statedReason, stderrReason } from "./stop-reason.ts";
 
 const PATCH_LIMIT = 60_000;
 const TAIL = 3000;
-const NOT_STARTED = { ok: false, code: null, signal: null, problem: "", stdout: "", stderr: "", errors: "", isLeft: false } as const;
+const NOT_STARTED = { ok: false, code: null, signal: null, problem: "", stdout: "", stderr: "", errors: "", isLeft: false, isCut: false } as const;
 const LISTED = 40;
 const NAMED = 10;
 const ROUNDS = 2;
@@ -37,6 +38,7 @@ const CHECKS_AT_ONCE = 2;
 const FILES_AT_ONCE = 16;
 const GIT_LIMIT_MS = 60_000;
 const KILL_GRACE_MS = 1000;
+const EXIT_GRACE_MS = 3000;
 const CLOSE_GRACE_MS = 2000;
 const TASKKILL_LIMIT_MS = 5000;
 const PRIVATE = 0o700;
@@ -51,12 +53,15 @@ const TOKENS = /tokens used:?\s+(\d[\d\s.,]*)/giu;
 const SHARED_FILE = "whipster-shared";
 const REBUILT_FOLDER =
   /^(?:node_modules|vendor|\.?venv|dist|build|target|coverage|__pycache__|\.cache|\.(?:pytest|mypy|ruff)_cache|\.next|\.nuxt|\.output|\.svelte-kit|\.turbo|\.vite|\.gradle|\.tox|\.nox|\.npm|\.pnpm-store)$/u;
+const INSTALLED_FOLDER = /^(?:node_modules|\.?venv|__pycache__|\.cache|\.(?:pytest|mypy|ruff)_cache|\.gradle|\.tox|\.nox|\.npm|\.pnpm-store)$/u;
 const REBUILT_FILE = /^(?:.+\.(?:pyc|pyo|tsbuildinfo)|\.(?:es|style)lintcache|\.DS_Store|Thumbs\.db)$/u;
 const NO_REPOSITORY = /not a git repository \(or any/u;
 const STAYS: Removal = { isGone: false, note: "" };
 const UNVERIFIED = " Could not verify the files.";
+const UNSEALED = "unknown";
+const CHANGED = "the files changed after they were judged or after the check passed";
 const LEFT =
-  "Whipster could not stop everything it started: a program may still run and change the files. Read the change only after that program has ended.";
+  "Whipster could not stop everything it started: a program may still run and change the files. Do not rely on them before that program has ended.";
 const DROPPED = /^(?:(?:CLAUDECODE|CLAUDE_CODE_|CLAUDE_PID|CODEX_THREAD_ID)|WHIPSTER_(?:RUN_TOKEN|DELEGATE)$)/iu;
 
 export interface JobOptions {
@@ -75,6 +80,25 @@ interface Outcome extends Ended {
   readonly errors: string;
   /** Something still held its output after it was stopped, so a program may still run. */
   readonly isLeft: boolean;
+  /** It was stopped before it ended by itself, so its exit code says nothing. */
+  readonly isCut: boolean;
+}
+
+interface Listeners {
+  readonly output?: (part: string) => void;
+  readonly exit?: (code: number | null) => void;
+}
+
+interface Content {
+  readonly base: string;
+  readonly repositories: readonly string[];
+  readonly tree: string;
+}
+
+interface Patch {
+  readonly tree: string;
+  /** The folders with a Git repository of their own, whose files are not in the patch. */
+  readonly nested: readonly string[];
 }
 
 interface FiledResult extends JobResult {
@@ -95,6 +119,8 @@ interface Removal {
 interface Ignored {
   readonly names: readonly string[];
   readonly count: number;
+  /** The folders with a Git repository that has commits. */
+  readonly repositories: readonly string[];
 }
 
 interface Run {
@@ -112,9 +138,11 @@ interface Checked {
   readonly check: Outcome;
   readonly timedOut: boolean;
   readonly ms: number;
+  /** The content at the moment the check ended with 0. */
+  readonly seal: string;
 }
 
-/** The time limit of the agent. It stands still while a check waits or runs. */
+/** The time limit of the agent. It stands still from the moment the agent ends until it starts again. */
 class Clock {
   private readonly late = new AbortController();
   private timer: NodeJS.Timeout | undefined;
@@ -128,13 +156,18 @@ class Clock {
   }
 
   resume(): void {
-    this.since = performance.now();
-    this.timer = schedule(() => this.late.abort(), this.left);
+    if (this.timer === undefined) {
+      this.since = performance.now();
+      this.timer = schedule(() => this.late.abort(), this.left);
+    }
   }
 
   pause(): void {
-    clearTimeout(this.timer);
-    this.left -= performance.now() - this.since;
+    if (this.timer !== undefined) {
+      clearTimeout(this.timer);
+      this.timer = undefined;
+      this.left -= performance.now() - this.since;
+    }
   }
 }
 
@@ -209,7 +242,7 @@ function execute(
   signal: AbortSignal,
   temp?: string,
   extra: NodeJS.ProcessEnv = {},
-  onOutput?: (part: string) => void,
+  on: Listeners = {},
   platform = process.platform,
 ): Promise<Outcome> {
   if (signal.aborted) {
@@ -229,8 +262,14 @@ function execute(
         : spawn(program, command.slice(1), options);
     let stdout = "";
     let stderr = "";
+    let isCut = false;
+    let leaving: NodeJS.Timeout | undefined;
     let closing: NodeJS.Timeout | undefined;
     const stop = () => {
+      clearTimeout(leaving);
+      if (closing !== undefined) {
+        return;
+      }
       killTree(child, platform);
       closing = schedule(() => {
         leftBehind.set(child, cwd);
@@ -241,20 +280,29 @@ function execute(
         end(child.exitCode, child.signalCode, "", true);
       }, CLOSE_GRACE_MS);
     };
-    const end = (code: number | null, ending: string | null, problem = "", isLeft = false) => {
-      clearTimeout(closing);
-      signal.removeEventListener("abort", stop);
-      resolve({ ok: code === 0, code, signal: ending, problem, stdout, stderr: problem || stderr.slice(-TAIL), errors: stderr, isLeft });
+    const cut = () => {
+      isCut = child.exitCode === null && child.signalCode === null;
+      stop();
     };
-    signal.addEventListener("abort", stop, { once: true });
+    const end = (code: number | null, ending: string | null, problem = "", isLeft = false) => {
+      clearTimeout(leaving);
+      clearTimeout(closing);
+      signal.removeEventListener("abort", cut);
+      resolve({ ok: code === 0, code, signal: ending, problem, stdout, stderr: problem || stderr.slice(-TAIL), errors: stderr, isLeft, isCut });
+    };
+    signal.addEventListener("abort", cut, { once: true });
     child.stdout.setEncoding("utf8").on("data", (part: string) => {
-      onOutput?.(part);
+      on.output?.(part);
       stdout = (stdout + part).slice(-OUTPUT_LIMIT);
     });
     child.stderr.setEncoding("utf8").on("data", (part: string) => {
       stderr = (stderr + part).slice(-OUTPUT_LIMIT);
     });
     child.on("error", (error) => end(null, null, error.message));
+    child.on("exit", (code) => {
+      leaving = schedule(stop, EXIT_GRACE_MS);
+      on.exit?.(code);
+    });
     child.on("close", (code, ending) => end(code, ending));
     child.stdin.on("error", () => {});
     child.stdin.end(input);
@@ -262,6 +310,8 @@ function execute(
 }
 
 const isLeftIn = (place: string) => Array.from(leftBehind.values()).some((cwd) => isInside(cwd, place));
+
+const withLeft = (report: string, isLeft: boolean) => (isLeft && !report.includes(LEFT) ? `${LEFT}\n\n${report}`.trim() : report);
 
 async function inTurn<T>(signal: AbortSignal, check: () => Promise<T>): Promise<T> {
   if (checks.running >= CHECKS_AT_ONCE && !signal.aborted) {
@@ -285,13 +335,18 @@ async function inTurn<T>(signal: AbortSignal, check: () => Promise<T>): Promise<
   }
 }
 
-function runCheck({ options, signal, temp }: Run, command: string, cwd: string): Promise<Checked> {
+function runCheck({ options, signal, temp }: Run, command: string, cwd: string, sealNow: () => Promise<string>): Promise<Checked> {
   return inTurn(signal, async () => {
     const late = AbortSignal.timeout(Math.min(options.checkTimeoutMs ?? options.timeoutMs, options.timeoutMs));
     const since = performance.now();
-    const check = await execute(command, cwd, "", AbortSignal.any([signal, late]), temp, {}, undefined, options.platform);
-    const timedOut = late.aborted && !signal.aborted;
-    return { check: { ...check, ok: check.ok && !timedOut }, timedOut, ms: performance.now() - since };
+    let sealing = Promise.resolve("");
+    const exit = (code: number | null) => {
+      sealing = code === 0 ? sealNow() : sealing;
+    };
+    const check = await execute(command, cwd, "", AbortSignal.any([signal, late]), temp, {}, { exit }, options.platform);
+    const ms = performance.now() - since;
+    const timedOut = check.isCut && late.aborted && !signal.aborted;
+    return { check: { ...check, ok: check.ok && !timedOut }, timedOut, ms, seal: await sealing };
   });
 }
 
@@ -428,16 +483,19 @@ class GrokStream {
 }
 
 async function builtIn(run: Run, cwd: string, text: string, session = ""): Promise<JobResult> {
-  const { job, brief, signal, temp } = run;
+  const { job, brief, signal, temp, options, clock } = run;
   writeFileSync(brief, text, { mode: 0o600 });
   const stream = job.client === "grok" ? new GrokStream() : null;
   const parts: string[] = [];
-  const outcome = await execute(defaultCommand(job, brief, session), cwd, text, signal, temp, agentEnvironment(job), (part) => {
+  const output = (part: string) => {
     stream?.push(part);
     if (job.client === "claude") {
       parts.push(part);
     }
-  });
+  };
+  clock.resume();
+  const on = { output, exit: () => clock.pause() };
+  const outcome = await execute(defaultCommand(job, brief, session), cwd, text, signal, temp, agentEnvironment(job), on, options.platform);
   let { ok } = outcome;
   let report = reportOf(outcome);
   let answer = outcome.stdout.trim();
@@ -483,11 +541,11 @@ async function builtIn(run: Run, cwd: string, text: string, session = ""): Promi
   if (stopReason === "max-turns" && session === "" && /^[a-z0-9][a-z0-9_-]*$/iu.test(id) && !signal.aborted) {
     const prompt = "Turn limit reached. Finish only what is needed, then write the final report.";
     const resumed = await builtIn(run, cwd, prompt, id);
-    return { ...resumed, tokens: sum(tokens, resumed.tokens) };
+    return { ...resumed, report: withLeft(resumed.report, outcome.isLeft), tokens: sum(tokens, resumed.tokens) };
   }
   const failure = failureOf(ok && !signal.aborted, stopReason);
   const isSilent = failure === null && answer === "" && job.check !== "";
-  return { failure, stopReason: isSilent ? "no-report" : stopReason, report, tokens, place: "" };
+  return { failure, stopReason: isSilent ? "no-report" : stopReason, report: withLeft(report, outcome.isLeft), tokens, place: "" };
 }
 
 function textIn(path: string): string {
@@ -524,7 +582,7 @@ function ownResult(outcome: Outcome, fields: readonly string[], check: string): 
     ...(isUnproven ? { checkFailure: parseCheckFailure(summary.failedCheck, hide) ?? byCommand } : {}),
     failure: isSilent ? "no-report" : failure,
     stopReason: isSilent ? "no-report" : stopReason,
-    report: written || reportOf(outcome),
+    report: withLeft(written || reportOf(outcome), outcome.isLeft),
     file: written === "" ? "" : path,
     tokens: amount(summary.tokens) ?? tokensOf(outcome),
     place,
@@ -540,12 +598,13 @@ async function git(
 ): Promise<string> {
   const command = ["git", "-c", `core.hooksPath=${noHooks.folder}`, "-c", "core.fsmonitor=false", "-C", cwd, ...args];
   const limit = AbortSignal.timeout(GIT_LIMIT_MS);
-  const output: string[] = [];
-  const { ok, stderr } = await execute(command, cwd, input, limit, undefined, { ...ONLY_FROM_PATH, ...extra }, onOutput ?? ((part) => output.push(part)));
+  const parts: string[] = [];
+  const output = onOutput ?? ((part: string) => void parts.push(part));
+  const { ok, stderr } = await execute(command, cwd, input, limit, undefined, { ...ONLY_FROM_PATH, ...extra }, { output });
   if (!ok) {
     throw new Error(stderr.trim());
   }
-  return output.join("").trim();
+  return parts.join("").trim();
 }
 
 const rootOf = (folder: string) => git(folder, ["rev-parse", "--show-toplevel"], { LC_ALL: "C" });
@@ -613,7 +672,17 @@ async function baseOf(root: string, copy: string): Promise<string> {
   return first || git(root, ["merge-base", await headOf(root), await headOf(copy)]);
 }
 
-async function snapshot(place: string, file: string, base?: string, inside = ""): Promise<string> {
+async function repositoriesIn(place: string, inside: string): Promise<readonly string[]> {
+  const others = await git(place, ["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", inside || "."]);
+  return others.split("\0").filter((path) => path.endsWith("/")).map((path) => path.slice(0, -1));
+}
+
+async function changedGitlinks(place: string, base: string, tree: string): Promise<readonly string[]> {
+  const fields = (await git(place, ["diff", "--raw", "-z", "--no-renames", "--ignore-submodules=none", base, tree])).split("\0");
+  return fields.filter((_, at) => at % 2 === 1 && /^:\d+ 160000 /u.test(fields[at - 1] ?? ""));
+}
+
+async function snapshot(place: string, file: string, base?: string, inside = "", without: readonly string[] = []): Promise<string> {
   const index = await git(place, ["rev-parse", "--path-format=absolute", "--git-path", "index"]);
   const draft = { GIT_INDEX_FILE: `${file}.index` };
   try {
@@ -624,7 +693,8 @@ async function snapshot(place: string, file: string, base?: string, inside = "")
     } else if (inside !== "" && base !== undefined) {
       await git(place, ["read-tree", base], draft);
     }
-    await git(place, ["--literal-pathspecs", "add", "--all", "--", inside || "."], draft);
+    const excluded = without.map((path) => `:(exclude,literal)${path}`);
+    await git(place, ["add", "--all", "--", `:(literal)${inside || "."}`, ...excluded], draft);
     const shared = await sharedIn(place);
     if (shared.length > 0) {
       await git(place, ["--literal-pathspecs", "rm", "--cached", "-r", "-q", "--ignore-unmatch", "--", ...shared], draft);
@@ -635,19 +705,28 @@ async function snapshot(place: string, file: string, base?: string, inside = "")
   }
 }
 
-async function writePatch(root: string, cwd: string, place: string, file: string): Promise<string> {
+async function contentOf(root: string, cwd: string, place: string, file: string): Promise<Content> {
+  const base = await baseOf(root, place);
+  const inside = await git(cwd, ["rev-parse", "--show-prefix"]);
+  const repositories = await repositoriesIn(place, inside);
+  return { base, repositories, tree: await snapshot(place, file, base, inside, repositories) };
+}
+
+const nestedNote = (nested: readonly string[]) =>
+  `Git keeps only a link to a folder with its own Git repository, not its files: ${firstOf(nested, NAMED).join(", ")}.`;
+
+async function writePatch(root: string, cwd: string, place: string, file: string): Promise<Patch> {
   if (isLeftIn(place)) {
-    throw new Error("A program left behind by a stopped agent or check may still run and change the files. Decide again when it has ended.");
+    throw new Error("A program left behind by an agent or a check may still run and change the files. Decide again when it has ended.");
   }
   if (canonical(await rootOf(place)) === canonical(root) || (await sharedOf(place)) !== (await sharedOf(root))) {
     throw new Error(`${place} is not a separate worktree of this project`);
   }
-  const base = await baseOf(root, place);
-  const inside = await git(cwd, ["rev-parse", "--show-prefix"]);
-  const tree = await snapshot(place, file, base, inside);
+  const { base, repositories, tree } = await contentOf(root, cwd, place, file);
+  const nested = Array.from(new Set([...repositories, ...(await changedGitlinks(place, base, tree))]));
   const plain = ["--no-color", "--no-textconv", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/"];
   await git(place, ["diff", "--binary", ...plain, `--output=${file}`, base, tree]);
-  return tree;
+  return { tree, nested };
 }
 
 async function removeEmptyFolders(place: string, attempt = 0): Promise<boolean> {
@@ -801,9 +880,16 @@ function isLink(path: string): boolean {
   }
 }
 
+const hasCommits = (place: string, path: string) =>
+  git(place, ["--git-dir", join(place, path, ".git"), "rev-list", "--all", "-n", "1"]).then(
+    (commit) => commit !== "",
+    () => true,
+  );
+
 async function ignoredIn(place: string): Promise<Ignored> {
   const names: string[] = [];
   const folders: string[] = [];
+  const nested: string[] = [];
   let count = 0;
   let pending = "";
   const add = (path: string) => {
@@ -812,41 +898,53 @@ async function ignoredIn(place: string): Promise<Ignored> {
     names.sort();
     names.splice(NAMED);
   };
+  const isRebuilt = (path: string) => dirname(path).split("/").some((parent) => REBUILT_FOLDER.test(parent));
+  const addFile = (path: string) => {
+    if (!isRebuilt(path) && !REBUILT_FILE.test(basename(path))) {
+      add(path);
+    }
+  };
   const read = (part: string) => {
     const lines = (pending + part).split("\0");
     pending = lines.pop() ?? "";
     for (const line of lines.filter((text) => text.startsWith("!! "))) {
-      const path = line.slice(3);
-      const parents = path.split("/");
-      const name = parents.pop() ?? "";
-      if (parents.some((parent) => REBUILT_FOLDER.test(parent)) || REBUILT_FILE.test(name)) {
+      const path = line.slice(3).replace(/\/$/u, "");
+      if (isLink(join(place, path))) {
         continue;
       }
-      if (name === "") {
+      if (!line.endsWith("/")) {
+        addFile(path);
+      } else if (!path.split("/").some((part) => INSTALLED_FOLDER.test(part))) {
         folders.push(join(place, path));
-      } else if (!isLink(join(place, path))) {
-        add(path);
       }
     }
   };
   await git(place, ["status", "--porcelain", "-z", "--no-renames", "--ignored=matching", "--untracked-files=all"], {}, "", read);
   const goesInto = (entry: Dirent, path: string) => {
-    if (entry.isDirectory()) {
-      return !REBUILT_FOLDER.test(entry.name);
+    const inside = path.slice(place.length + 1).replaceAll("\\", "/");
+    if (entry.name === ".git") {
+      nested.push(dirname(inside));
     }
-    if (!entry.isSymbolicLink() && !REBUILT_FILE.test(entry.name)) {
-      add(path.slice(place.length + 1).replaceAll("\\", "/"));
+    if (entry.isDirectory()) {
+      return !INSTALLED_FOLDER.test(entry.name) && !(entry.name === ".git" && isRebuilt(inside));
+    }
+    if (!entry.isSymbolicLink()) {
+      addFile(inside);
     }
     return false;
   };
   await allOf(folders.map((folder) => walk(folder, goesInto)));
-  return { names, count };
+  const own = await allOf(nested.map((path) => hasCommits(place, path)));
+  return { names, count, repositories: nested.filter((_, at) => own[at]).sort() };
 }
 
 const kept = (path: string) => ` The worktree stays in ${path}`;
 
-const ignoredNote = ({ names, count }: Ignored) =>
-  count === 0 ? "" : ` Files that Git ignores are only in the worktree: ${firstOf(names, NAMED, count).join(", ")}.`;
+const ignoredNote = ({ names, count, repositories }: Ignored) =>
+  [
+    count === 0 ? "" : ` Files that Git ignores are only in the worktree: ${firstOf(names, NAMED, count).join(", ")}.`,
+    repositories.length === 0 ? "" : ` Git repositories with commits in ignored folders are only in the worktree: ${firstOf(repositories, NAMED).join(", ")}.`,
+  ].join("");
 
 async function removeCopy(folder: string, root: string, place: string, platform = process.platform): Promise<Removal> {
   if (!isInside(place, folder)) {
@@ -910,25 +1008,35 @@ export async function settleChange(
   prepare(folder, platform);
   const root = await rootOf(cwd);
   const file = join(folder, `change-${randomBytes(4).toString("hex")}.patch`);
-  const found = await writePatch(root, cwd, place, file);
-  if (seal !== undefined && seal !== found) {
+  const { tree, nested } = await writePatch(root, cwd, place, file);
+  if (seal !== undefined && seal !== tree) {
     rmSync(file, { force: true });
-    throw new Error("the files changed after they were judged");
+    throw new StaleChange(CHANGED);
   }
   if (verdict === "accept") {
-    try {
-      if (statSync(file).size === 0) {
-        throw new Error("There are no changes to apply.");
-      }
-      await applyPatch(root, file);
-    } finally {
-      rmSync(file, { force: true });
-    }
+    await bringIn(root, file, nested);
+    return `The change is now in ${root}, not committed.${await retireCopy(folder, root, place, file, tree, platform)}`;
   }
-  const left = await retireCopy(folder, root, place, file, found, platform);
-  return verdict === "accept"
-    ? `The change is now in ${root}, not committed.${left}`
-    : `The change was put aside. You can bring it back with: git apply "${file}"${left}`;
+  const isEmpty = statSync(file).size === 0;
+  if (isEmpty) {
+    rmSync(file);
+  }
+  const left = nested.length === 0 ? await retireCopy(folder, root, place, file, tree, platform) : ` ${nestedNote(nested)}${kept(place)}`;
+  return `The change was put aside.${isEmpty ? "" : ` You can bring it back with: git apply "${file}"`}${left}`;
+}
+
+async function bringIn(root: string, file: string, nested: readonly string[]): Promise<void> {
+  try {
+    if (nested.length > 0) {
+      throw new Error(`${nestedNote(nested)} Nothing was applied. Send the change back, for example to take out the .git inside, or reject it.`);
+    }
+    if (statSync(file).size === 0) {
+      throw new Error("There are no changes to apply.");
+    }
+    await applyPatch(root, file);
+  } finally {
+    rmSync(file, { force: true });
+  }
 }
 
 function firstOf(all: readonly string[], limit: number, count = all.length): readonly string[] {
@@ -939,12 +1047,17 @@ function listed(lines: string): string {
   return firstOf(lines.split("\n").filter((line) => line !== ""), LISTED).join("\n");
 }
 
+const refused = ({ place }: Job, report: string): JobResult => ({ failure: "setup", stopReason: null, report, tokens: null, place });
+
 async function change(run: Run): Promise<JobResult> {
   const { job, options, name, onPlace } = run;
   const root = await rootOf(job.cwd);
   await checkShared(job);
   if (job.notes !== "" && job.place !== "" && isInside(job.place, options.folder)) {
     onPlace(job.place);
+    if (isLeftIn(job.place)) {
+      return refused(job, `${LEFT}\n\nThe agent was not started again.`);
+    }
     return changeIn(job.place, root, true, run);
   }
   const copy = join(options.folder, name);
@@ -963,7 +1076,7 @@ async function change(run: Run): Promise<JobResult> {
 }
 
 async function changeIn(copy: string, root: string, isAgain: boolean, run: Run): Promise<JobResult> {
-  const { job, options, temp, signal, clock } = run;
+  const { job, options, name, temp, signal } = run;
   const inside = await git(job.cwd, ["rev-parse", "--show-prefix"]);
   await linkShared(job, copy, inside);
   const base = await baseOf(root, copy);
@@ -982,25 +1095,38 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
     return `${tracked}\n${added}`.split("\n").flatMap(paths).filter((path) => path !== "");
   };
 
-  const attempt = async (round: number, text: string): Promise<Pick<JobResult, "failure" | "stopReason" | "report" | "checkFailure">> => {
-    const result = await builtIn(run, cwd, text);
-    tokens = sum(tokens, result.tokens);
-    if (result.failure !== null) {
-      return result;
-    }
-    clock.pause();
+  const sealNow = () => contentOf(root, job.cwd, copy, join(options.folder, name)).then(({ tree }) => tree, () => UNSEALED);
+
+  const verify = async () => {
     const plan = planCheck(job.check, `whipster-${randomBytes(8).toString("hex")}`);
     const missing = missingBash(plan, environment(temp), process.platform);
     const command = missing === null ? plan.command : missing.before;
-    const { check: done, timedOut, ms } = command === "" ? { check: NOT_STARTED, timedOut: false, ms: 0 } : await runCheck(run, command, cwd);
+    const { check: done, timedOut, ms, seal } =
+      command === "" ? { check: NOT_STARTED, timedOut: false, ms: 0, seal: "" } : await runCheck(run, command, cwd, sealNow);
     const reached = missing !== null && (command === "" || done.ok) ? missing : null;
     const check = reached === null ? done : NOT_STARTED;
     const tail = redact(withoutMarks(plan, `${check.stdout}\n${check.stderr}`), process.env).trim().slice(-TAIL) || "(no output)";
     const wasStopped = signal.aborted || timedOut;
     const found = check.ok || wasStopped ? null : (reached?.reason ?? cannotRun(plan, check, await changedNames(), process.platform));
     const reason = found === null ? null : redact(found, process.env);
-    if (!check.ok && reason === null && !wasStopped && round < ROUNDS) {
-      clock.resume();
+    return { plan, check, reached, tail, reason, wasStopped, timedOut, ms, seal };
+  };
+
+  const attempt = async (round: number, text: string): Promise<Pick<JobResult, "failure" | "stopReason" | "report" | "checkFailure" | "seal">> => {
+    const result = await builtIn(run, cwd, text);
+    tokens = sum(tokens, result.tokens);
+    if (result.failure !== null) {
+      return result;
+    }
+    const { plan, check, reached, tail, reason, wasStopped, timedOut, ms, seal } = await verify();
+    const isLeft = isLeftIn(copy);
+    const reportWith = (outcome: string) =>
+      withLeft(`${result.report}\n\nCheck "${redact(job.check, process.env)}", attempt ${round}: ${outcome}`, isLeft);
+    if (check.ok) {
+      const passed = seal === UNSEALED ? `passed.${UNVERIFIED}` : "passed";
+      return { failure: null, stopReason: null, report: reportWith(passed), seal };
+    }
+    if (reason === null && !wasStopped && !isLeft && round < ROUNDS) {
       return attempt(round + 1, retryOf(job, tail));
     }
     const failed = timedOut ? "check-timeout" : "check";
@@ -1011,33 +1137,41 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
     const problem = reason === null ? ending : `could not run. ${reason}`;
     const exit = { ...check, stderr: check.errors, timedOut };
     return {
-      failure: check.ok ? null : failure,
-      stopReason: !check.ok && failure === "no-report" ? failure : null,
-      report: `${result.report}\n\nCheck "${redact(job.check, process.env)}", attempt ${round}: ${check.ok ? "passed" : problem}`,
-      ...(check.ok ? {} : { checkFailure: reached === null ? failureDetails(plan, exit, process.env) : notStarted(reached.step) }),
+      failure,
+      stopReason: failure === "no-report" ? failure : null,
+      report: reportWith(problem),
+      checkFailure: reached === null ? failureDetails(plan, exit, process.env) : notStarted(reached.step),
     };
   };
 
-  const { failure, stopReason, report, checkFailure } = await attempt(1, briefOf(job, isAgain));
+  const { failure, stopReason, checkFailure, seal, ...attempted } = await attempt(1, briefOf(job, isAgain));
+  const report = withLeft(attempted.report, isLeftIn(copy));
   const head = await headOf(copy);
   const { tracked, added } = await changes();
+  const ended = { failure, stopReason, checkFailure, tokens, ...(seal === undefined ? {} : { seal }) };
   if (head === base && tracked === "" && added === "") {
     const { isGone, note } = isAgain && failure !== null ? STAYS : await removeCopy(options.folder, root, copy, options.platform);
-    return { failure, stopReason, checkFailure, tokens, report: `${report}\n\nNo files were changed.${note}`, place: isGone ? "" : copy };
+    return { ...ended, report: `${report}\n\nNo files were changed.${note}`, place: isGone ? "" : copy };
   }
   const commits = head === base ? [] : [`The agent committed its work in the worktree, up to ${head.slice(0, 12)}.`];
   const files = listed(`${tracked}\n${added.replace(/^(?=.)/gmu, "A\t")}`);
-  return { failure, stopReason, checkFailure, tokens, report: [report, "", ...commits, "Changed files:", files].join("\n"), place: copy };
+  return { ...ended, report: [report, "", ...commits, "Changed files:", files].join("\n"), place: copy };
 }
 
 async function judge(run: Run): Promise<JobResult> {
   const { job, options, name } = run;
   const file = join(options.folder, `${name}.patch`);
   try {
-    const seal = await writePatch(await rootOf(job.cwd), job.cwd, job.place, file);
+    const { tree: seal, nested } = await writePatch(await rootOf(job.cwd), job.cwd, job.place, file);
     const patch = readFileSync(file, "utf8");
+    if (nested.length > 0) {
+      return refused(job, `${nestedNote(nested)} The change was not judged, because it cannot be accepted like this.`);
+    }
+    if (job.seal !== undefined && job.seal !== seal) {
+      return refused(job, `The change was not judged: ${CHANGED}.`);
+    }
     if (patch.length > PATCH_LIMIT) {
-      return { failure: "setup", stopReason: null, report: "The change is too long to be judged in one piece.", tokens: null, place: job.place };
+      return refused(job, "The change is too long to be judged in one piece.");
     }
     return { ...(await read({ ...run, onPlace: () => {} }, judgeBrief(job, patch))), seal };
   } finally {
@@ -1046,11 +1180,13 @@ async function judge(run: Run): Promise<JobResult> {
 }
 
 async function read(run: Run, text: string): Promise<FiledResult> {
-  const { job, options, name, brief, signal } = run;
+  const { job, options, name, brief, signal, clock } = run;
   const own = ownRunner(options.runners, job);
   if (own !== undefined) {
     writeFileSync(brief, text, { mode: 0o600 });
-    const result = ownResult(await execute(ownCommand(own, job, brief, name), job.cwd, "", signal, undefined, agentEnvironment(job)), own.report, job.check);
+    const exit = () => clock.pause();
+    const outcome = await execute(ownCommand(own, job, brief, name), job.cwd, "", signal, undefined, agentEnvironment(job), { exit }, options.platform);
+    const result = ownResult(outcome, own.report, job.check);
     return signal.aborted ? { ...result, report: `${result.report}\n\nThe stopped run was called ${name}.` } : result;
   }
   return builtIn(run, job.cwd, text);

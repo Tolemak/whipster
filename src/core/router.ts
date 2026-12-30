@@ -27,7 +27,8 @@ import { asArray, asObject, asString, type JsonObject } from "./json.ts";
 import { canOverride, decidedOutcome, describeCheck, isOpen, OVERRIDE_LIMIT, parseRating, parseTasks, ratedByDecision, shorten, TEXT_LIMIT, TITLE_LIMIT, trimmed, type RouterTask } from "./ledger.ts";
 import { clientOf, currentLimits, limitsAfter, type Limits } from "./limits.ts";
 import { isInside } from "./policy.ts";
-import { canDelegate, modeOf, verdictIn, type Job, type JobResult, type Runners } from "./runners.ts";
+import { quietly } from "./quietly.ts";
+import { canDelegate, modeOf, StaleChange, verdictIn, type Job, type JobResult, type Runners } from "./runners.ts";
 import type { Client, RoleText, Session, Source } from "./types.ts";
 
 export interface Request {
@@ -89,7 +90,6 @@ const PLAIN_PATH = /^(?![\\/]|[a-z]:)(?!.*(?:^|[\\/])\.\.(?:[\\/]|$))[^\r\n*?"<>
 export const LOCAL_MARK = "whipster:local:";
 const RUN_SESSION = "background:";
 const RUN_TOOLS: ReadonlySet<string> = new Set(["list_agents", "send_task", "wait_for_result", "decide_change"]);
-const RECOVERABLE: ReadonlySet<Failure> = new Set(["check", "check-not-run", "check-timeout", "no-report", "restart"]);
 const TREE_TOTAL = 16;
 const TREE_OPEN = 8;
 const MAY_PASS_ON = "This task may pass work on to other agents.";
@@ -103,6 +103,7 @@ const NO_WINDOW = "Whipster runs without a window, so nobody can approve this he
 const OTHER_WAY = "Send it again with a pool and options that need no approval. Do the work yourself only when there are none.";
 const CORRECT_CHECK = "Correct the check and send the task again. Do the work yourself only when no such check can prove it.";
 
+const ANYWAY = " To accept it anyway, use verdict accept with override and your reason.";
 const CLOSED = "Whipster was closed before the user answered, so the task was not sent. This is not a refusal. Send it again when Whipster runs.";
 const WITHDRAWN =
   "The request was withdrawn before the user answered, because its sender stopped waiting, so the task was not sent. The user has not refused it and the time to answer had not run out.";
@@ -158,6 +159,13 @@ function isSame(known: string, given: string): boolean {
   return difference === 0;
 }
 
+/** Refuses to send work whose sender cancelled the call or closed the connection. */
+function checkWaits(signal?: AbortSignal): void {
+  if (signal?.aborted === true) {
+    throw new RouterError(WITHDRAWN);
+  }
+}
+
 function settledWithin(work: Promise<void>, ms: number, signal: AbortSignal): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   const settle = () => {
@@ -176,6 +184,8 @@ function settledWithin(work: Promise<void>, ms: number, signal: AbortSignal): Pr
 
 function unproven({ failure }: RouterTask): string {
   switch (failure) {
+    case null:
+      return "The files changed after the check passed";
     case "no-report":
       return "The agent ended without a final report and without a passing check";
     case "check-not-run":
@@ -266,6 +276,8 @@ export class Router {
   private sequence: number;
   private readonly waiters = new Set<() => void>();
   private readonly running = new Map<string, () => void>();
+  /** Tasks whose agent has not reported its end yet, stopped ones too. Until then its files may still change. */
+  private readonly unfinished = new Set<string>();
   private readonly prefixes = new Map<string, string>();
   private readonly settling = new Set<string>();
   private readonly judges = new Map<string, Client>();
@@ -278,6 +290,8 @@ export class Router {
   private readonly asking = new Set<string>();
   private wake?: ReturnType<typeof setTimeout> | undefined;
   private held = false;
+  private batches = 0;
+  private hasNews = false;
   private asleep: boolean;
   private readonly options: RouterOptions;
 
@@ -290,11 +304,11 @@ export class Router {
     this.tasks = found.map((task) => {
       const waiting = task.background && task.state === "queued" && !isNested(task) &&
         task.waitSince !== undefined && (task.waitUntil ?? task.waitSince) <= task.waitSince + DAY_MS;
-      return this.pending(isOpen(task) && !waiting ? this.interrupted(task) : task);
+      return this.offered(isOpen(task) && !waiting ? this.interrupted(task) : task);
     });
     this.asleep = this.tasks.some(isWaiting);
     if (found.some(isOpen)) {
-      queueMicrotask(options.onChange);
+      queueMicrotask(() => quietly(options.onChange));
     }
   }
 
@@ -359,7 +373,7 @@ export class Router {
 
   keepLocal(session: Session, reason: string): void {
     this.remember({ kept: [...this.history.kept, { at: this.options.now(), source: session.source, reason: shorten(reason, REASON_LIMIT) }] });
-    this.options.onChange();
+    this.changed();
   }
 
   release(sessionId: string): void {
@@ -406,14 +420,16 @@ export class Router {
   }
 
   private leave(sessionId: string, end: () => void): void {
-    this.held = true;
-    try {
-      end();
-    } finally {
-      this.held = false;
-    }
-    this.renew(sessionId);
-    this.dispatch();
+    this.batch(() => {
+      this.held = true;
+      try {
+        end();
+      } finally {
+        this.held = false;
+      }
+      this.renew(sessionId);
+      this.dispatch();
+    });
   }
 
   limitHit(sessionId: string): void {
@@ -421,10 +437,7 @@ export class Router {
   }
 
   cancel(id: string): void {
-    const task = this.find(id);
-    if (task !== undefined && isOpen(task) && !this.settling.has(id)) {
-      this.close(task, "user", "The user stopped this task.");
-    }
+    this.halt(id, "The user stopped this task.", "user");
   }
 
   async decideByUser(id: string, verdict: unknown, notes: unknown = "", seen?: unknown): Promise<void> {
@@ -492,12 +505,14 @@ export class Router {
       return;
     }
     const now = this.options.now();
-    for (const { id } of this.tasks.filter((task) => task.background && task.state === "queued")) {
-      const task = this.find(id);
-      if (task?.state === "queued" && !(this.asleep && isWaiting(task))) {
-        this.dispatchTask(task, this.moment());
+    this.batch(() => {
+      for (const { id } of this.tasks.filter((task) => task.background && task.state === "queued")) {
+        const task = this.find(id);
+        if (task?.state === "queued" && !(this.asleep && isWaiting(task))) {
+          this.dispatchTask(task, this.moment());
+        }
       }
-    }
+    });
     this.scheduleWake(now);
   }
 
@@ -731,6 +746,7 @@ export class Router {
   }
 
   private async send(session: Caller, flow: Flow, args: JsonObject, signal?: AbortSignal): Promise<string> {
+    checkWaits(signal);
     const text = asString(args.task).trim();
     if (text === "" || text.length > TEXT_LIMIT) {
       throw new BadCall(`Give a task of at most ${TEXT_LIMIT} characters.${lengthOver(text.length, TEXT_LIMIT)}`);
@@ -835,7 +851,7 @@ export class Router {
       }
     }
     if (remembers) {
-      this.options.rememberCheck(place.cwd, allowed);
+      quietly(() => this.options.rememberCheck(place.cwd, allowed));
     }
     this.checkOpen(session);
     if (manager !== undefined) {
@@ -937,13 +953,14 @@ export class Router {
     }
     const at = this.options.now();
     this.remember({ answers: [...this.history.answers, { at, answer, ms: at - asked }] });
-    this.options.onChange();
+    this.changed();
     if (answer === "deny") {
       throw new RouterError("The user did not approve passing this task on. Do not send it again unless the user asks.");
     }
     if (answer === "expired") {
       throw new RouterError("The user did not answer in time, so the task was not sent. This is not a refusal. Carry on with other work and tell the user that the task needs their approval in Whipster; send it again when they are back.");
     }
+    checkWaits(signal);
   }
 
   private async askFor(id: string, token: string, session: Session, request: Request, reason: string, signal?: AbortSignal): Promise<void> {
@@ -1014,7 +1031,7 @@ export class Router {
     }
   }
 
-  private halt(id: string, reason: string): void {
+  private halt(id: string, reason: string, failure: Failure = "closed"): void {
     const task = this.find(id);
     if (task === undefined || !isOpen(task) || this.settling.has(id)) {
       return;
@@ -1022,7 +1039,7 @@ export class Router {
     if (task.decision === "wait") {
       this.close(task, null, task.result);
     } else {
-      this.close(task, "closed", reason);
+      this.close(task, failure, reason);
     }
   }
 
@@ -1087,6 +1104,8 @@ export class Router {
         this.replace({ ...current, place });
       }
     };
+    this.unfinished.add(task.id);
+    this.flush();
     this.running.set(task.id, this.options.launch(job, (result) => this.ended(task.id, result), onPlace));
   }
 
@@ -1107,7 +1126,8 @@ export class Router {
     });
   }
 
-  private finished(id: string, { failure, stopReason, report: text, tokens, place: left, checkFailure }: JobResult): void {
+  private finished(id: string, { failure, stopReason, report: text, tokens, place: left, checkFailure, seal }: JobResult): void {
+    this.unfinished.delete(id);
     const found = this.find(id);
     if (found === undefined) {
       return;
@@ -1116,9 +1136,9 @@ export class Router {
     const isRedo = found.notes !== "";
     const place = left === "" && isRedo && failure !== null ? found.place : left;
     const spent = tokens === null ? found.tokens : (found.tokens ?? 0) + tokens;
-    const task = { ...found, place, tokens: spent, checkFailure };
+    const task = { ...found, place, tokens: spent, checkFailure, seal };
     if (!isOpen(found)) {
-      this.replace({ ...task, result: shorten(`${found.result}\n\n${text}`) });
+      this.settled({ ...task, result: shorten(`${found.result}\n\n${text}`) });
       return;
     }
     this.running.delete(id);
@@ -1171,7 +1191,7 @@ export class Router {
   private judge(task: RouterTask, source: Source): void {
     this.judges.set(task.id, clientOf(source));
     this.replace(task);
-    const job: Job = { id: task.id, client: clientOf(source), cwd: task.cwd, text: task.brief, check: "", place: task.place, notes: "", judges: true };
+    const job: Job = { id: task.id, client: clientOf(source), cwd: task.cwd, text: task.brief, check: "", place: task.place, notes: "", judges: true, ...(task.seal === undefined ? {} : { seal: task.seal }) };
     const onJudged = ({ failure, stopReason, report: text, seal }: JobResult) => {
       const current = this.find(task.id);
       if (current !== undefined && current.rounds !== task.rounds) {
@@ -1238,9 +1258,8 @@ export class Router {
       this.replace({ ...task, place: "", decision: null });
       return new RouterError("The worktree is no longer available.");
     }
-    const isForced = verdict === "accept" && task.failure !== null;
-    if (isForced && (override === "" || !canOverride(task))) {
-      const anyway = canOverride(task) ? " To accept it anyway, use verdict accept with override and your reason." : "";
+    if (verdict === "accept" && task.failure !== null && (override === "" || !canOverride(task))) {
+      const anyway = canOverride(task) ? ANYWAY : "";
       const text = `${unproven(task)}, so the change cannot be accepted. Send it back with verdict redo and notes, or put it aside with verdict reject.${anyway} It stays in ${task.place}`;
       this.replace({ ...task, earlier: joined(task.earlier, text) });
       return new RouterError(text);
@@ -1250,21 +1269,39 @@ export class Router {
     }
     this.settling.add(id);
     try {
-      const settled = await this.options.settle(task.cwd, task.place, verdict, seal);
+      const { settled, isForced } = await this.settle(task, verdict, seal, override);
       const recorded: { readonly override?: string } = isForced ? { override } : {};
-      const text = joined(settled, isForced ? `Accepted by ${by} without a passing check (${task.failure}). Reason: ${override}` : "");
+      const cause = task.failure ?? "the files changed after it passed";
+      const text = joined(settled, isForced ? `Accepted by ${by} without a passing check (${cause}). Reason: ${override}` : "");
       this.prefixes.delete(id);
       this.decided(task, verdict, isForced ? { override, acceptedBy: by } : {});
       const latest = this.find(id) ?? task;
       this.replace(ratedByDecision({ ...latest, ...recorded, decision: verdict, place: "", earlier: joined(latest.earlier, text) }));
       return text;
     } catch (error) {
-      const text = `The change was not ${verdict}ed: ${error instanceof Error ? error.message : String(error)}`;
+      const isStale = verdict === "accept" && error instanceof StaleChange;
+      const text = `The change was not ${verdict}ed: ${error instanceof Error ? error.message : String(error)}${isStale ? `.${ANYWAY}` : ""}`;
       const latest = this.find(id) ?? task;
-      this.replace({ ...latest, earlier: joined(latest.earlier, text) });
+      this.replace({ ...latest, ...(isStale ? { isStale } : {}), earlier: joined(latest.earlier, text) });
       return new RouterError(`${text}\nIt is still in ${task.place}`);
     } finally {
       this.settling.delete(id);
+    }
+  }
+
+  /** A reason lets in files that changed after the check, and only then it counts as an accept without a passing check. */
+  private async settle(task: RouterTask, verdict: "accept" | "reject", judged: string | undefined, override: string): Promise<{ settled: string; isForced: boolean }> {
+    const { settle } = this.options;
+    const { cwd, place, failure } = task;
+    const isAccept = verdict === "accept";
+    try {
+      const settled = await settle(cwd, place, verdict, judged ?? (isAccept ? task.seal : undefined));
+      return { settled, isForced: isAccept && failure !== null };
+    } catch (error) {
+      if (!isAccept || override === "" || !(error instanceof StaleChange)) {
+        throw error;
+      }
+      return { settled: await settle(cwd, place, verdict), isForced: true };
     }
   }
 
@@ -1280,7 +1317,7 @@ export class Router {
       const missing = heirs.length === 0 ? "Nobody can correct this change now." : "No agent is free to correct this change now, try later.";
       const reason = isLast ? `This change has already been sent back ${MAX_ROUNDS} times.` : missing;
       const failed = canOverride(task) ? "Accept it with override and your reason, reject it or finish it yourself." : "Reject it or finish it yourself.";
-      const own = task.failure === null ? "Accept it, reject it or finish it yourself." : failed;
+      const own = task.failure === null && task.isStale !== true ? "Accept it, reject it or finish it yourself." : failed;
       const options = byManager ? "Leave it to the lead." : own;
       const text = `${reason} ${options}`;
       this.replace({ ...task, earlier: joined(task.earlier, text) });
@@ -1299,7 +1336,7 @@ export class Router {
     }
     this.decided(task, "redo");
     this.judges.delete(task.id);
-    const again = ratedByDecision({ ...task, checkFailure: undefined, state: "queued", failure: null, stopReason: null, decision: null, rounds: task.rounds + 1, notes, returned: false, waitSince: undefined, waitUntil: undefined, startedAt: null, endedAt: null });
+    const again = ratedByDecision({ ...task, checkFailure: undefined, seal: undefined, isStale: undefined, state: "queued", failure: null, stopReason: null, decision: null, rounds: task.rounds + 1, notes, returned: false, waitSince: undefined, waitUntil: undefined, startedAt: null, endedAt: null });
     if (free === undefined) {
       this.replace(again);
       this.dispatch();
@@ -1520,7 +1557,7 @@ export class Router {
     const verb = task.state === "failed" ? "did not finish" : "finished";
     const place = task.place === "" ? "" : `\nThe changes are in a separate worktree: ${task.place}`;
     const refused = canOverride(task) ? `accept needs override with your reason, which Whipster records: ${unproven(task)}` : `accept is unavailable: ${unproven(task)}`;
-    const accept = task.failure === null ? `accept brings it into ${task.cwd} without a commit` : refused;
+    const accept = task.failure === null && task.isStale !== true ? `accept brings it into ${task.cwd} without a commit` : refused;
     const forManager = readerId.startsWith(RUN_SESSION)
       ? `Read it there (git status, git diff and the new files). You may send it back: call decide_change with id ${task.id}, verdict redo and notes, or leave it to the lead. You cannot accept or reject it.`
       : "";
@@ -1587,15 +1624,7 @@ export class Router {
   }
 
   private withdraw(sent: readonly RouterTask[]): void {
-    const idle = sent.filter(({ id }) => !this.settling.has(id));
-    const queued = idle.filter(({ state }) => state === "queued");
-    const started = idle.filter(({ background, state }) => background && state === "working");
-    for (const { id } of [...queued, ...started]) {
-      const task = this.find(id);
-      if (task !== undefined && isOpen(task)) {
-        this.close(task, "closed", SENDER_CLOSED);
-      }
-    }
+    sent.filter(({ background, state }) => background || state === "queued").forEach(({ id }) => this.halt(id, SENDER_CLOSED));
   }
 
   private takeTask(sessionId: string): string | null {
@@ -1621,14 +1650,28 @@ export class Router {
   }
 
   private pending(task: RouterTask): RouterTask {
-    const recover = task.failure !== null && RECOVERABLE.has(task.failure);
-    if (task.decision !== "wait" && !(recover && task.decision === null && task.check !== "" && task.place !== "")) {
+    const isUndecided = task.failure !== null && task.decision === null && task.check !== "" && task.place !== "";
+    if (task.decision !== "wait" && (!isUndecided || this.unfinished.has(task.id))) {
       return task;
     }
     if (task.place === "" || this.options.realPath(task.place) === null) {
       return { ...task, place: "", decision: null };
     }
     return { ...task, decision: "wait" };
+  }
+
+  /** Its sender hears about a change that starts to wait only now, even after reading an earlier report. */
+  private offered(task: RouterTask): RouterTask {
+    const next = this.pending(task);
+    return next.decision === "wait" && task.decision !== "wait" ? { ...next, returned: false } : next;
+  }
+
+  private settled(task: RouterTask): void {
+    const next = this.offered(task);
+    if (next.decision !== "wait" && !this.unfinished.has(task.id)) {
+      this.prefixes.delete(task.id);
+    }
+    this.replace(next);
   }
 
   private interrupted(task: RouterTask): RouterTask {
@@ -1659,13 +1702,42 @@ export class Router {
     this.running.delete(task.id);
     this.asking.delete(task.id);
     const state = failure === null ? "done" : "failed";
-    const closed = this.pending({ ...task, waitUntil: undefined, state, failure, decision: failure === null ? task.decision : null, result: shorten(result), endedAt: this.options.now() });
-    if (closed.decision !== "wait") {
-      this.prefixes.delete(task.id);
+    const isWhole = failure === null || canOverride({ failure, stopReason: task.stopReason });
+    const text = shorten(isWhole ? result : joined(result, task.result));
+    this.settled({ ...task, waitUntil: undefined, state, failure, decision: failure === null ? task.decision : null, result: text, endedAt: this.options.now() });
+    if (stop !== undefined) {
+      this.flush();
+      stop();
     }
-    this.replace(closed);
-    stop?.();
     this.dispatch();
+  }
+
+  /** Saves and shows all changes of one pass together. The pass is synchronous, so no answer leaves before the save. */
+  private batch(pass: () => void): void {
+    this.batches += 1;
+    try {
+      pass();
+    } finally {
+      this.batches -= 1;
+      if (this.batches === 0) {
+        this.flush();
+      }
+    }
+  }
+
+  private changed(): void {
+    this.hasNews = true;
+    if (this.batches === 0) {
+      this.flush();
+    }
+  }
+
+  /** Called also inside a pass, before an agent starts or stops, so that the file never lags behind a real process. */
+  private flush(): void {
+    if (this.hasNews) {
+      this.hasNews = false;
+      quietly(this.options.onChange);
+    }
   }
 
   private replace(next: RouterTask): void {
@@ -1674,13 +1746,14 @@ export class Router {
 
   private update(tasks: readonly RouterTask[]): void {
     this.tasks = tasks;
-    this.options.onChange();
+    this.changed();
     const waiting = Array.from(this.waiters);
     waiting.forEach((attempt) => attempt());
   }
 
+  /** Waits for a value to hand over. A caller that has gone takes nothing, so a task or report stays for later. */
   private until(session: Session, check: () => string | null, late: () => string, signal?: AbortSignal): Promise<string> {
-    const ready = check();
+    const ready = signal?.aborted === true ? late() : check();
     if (ready !== null) {
       return Promise.resolve(ready);
     }

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach,describe, expect, it, vi } from "vitest";
 import { liveAgents } from "./live.ts";
 import { normalize } from "./normalize.ts";
 import { parseSettings } from "./settings.ts";
@@ -140,6 +140,55 @@ describe("approvals", () => {
     const reply = fire("PermissionRequest", { tool_name: "Write", tool_input: { content: "x".repeat(3000) } });
     expect(supervisor.snapshot().approvals[0]?.detail).toMatch(/\[\+\d+\]$/u);
     await reply;
+  });
+});
+
+describe("when the numbers or the panel cannot be updated", () => {
+  const fail = () => {
+    throw new Error("ENOSPC: no space left on device");
+  };
+  let onChange: () => void;
+
+  beforeEach(() => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    onChange = () => {};
+    supervisor = new Supervisor({ settings: () => settings, onChange: () => onChange(), onCount: fail, now: () => now, waitMs: WAIT_MS });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each(["allow", "deny"] as const)("still hands over the decision %s", async (choice) => {
+    const reply = ask("npm install x");
+    expect(() => supervisor.decide(supervisor.snapshot().approvals[0]?.id ?? "", choice)).not.toThrow();
+    expect((await reply).type).toBe(choice);
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("ENOSPC"));
+  });
+
+  it("still allows a listed command, cracks the whip and keeps the finished steps", async () => {
+    expect(await ask("npm test")).toEqual({ type: "allow" });
+    await plan("pending", "pending");
+    expect((await fire("Stop", { last_assistant_message: "Done for now." })).type).toBe("continue");
+    await plan("completed", "pending");
+    expect(session()?.tasks[0]?.status).toBe("done");
+  });
+
+  it("still denies at once without a window", async () => {
+    supervisor = new Supervisor({ settings: () => settings, onChange: fail, onCount: fail, now: () => now, waitMs: 60_000, headless: true });
+    expect((await ask("npm install x")).type).toBe("deny");
+  });
+
+  it("still hands over a decision when the panel cannot be told", async () => {
+    const reply = ask("npm install x");
+    onChange = fail;
+    supervisor.decide(supervisor.snapshot().approvals[0]?.id ?? "", "allow");
+    expect(await reply).toEqual({ type: "allow" });
+  });
+
+  it("still hands over a report when the panel cannot be told", async () => {
+    supervisor = new Supervisor({ settings: () => settings, onChange: fail, onCount: fail, now: () => now, waitMs: WAIT_MS, handOver: () => "report" });
+    expect(await fire("Stop")).toEqual({ type: "continue", reason: "report" });
   });
 });
 

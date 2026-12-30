@@ -89,7 +89,7 @@ The router is off until you turn on a flow. Then an agent can pass a task with a
 
 ### Data and network
 
-- Tasks and reports are plain text in `~/.whipster/tasks.json`. Rejected changes stay as patches in `~/.whipster/runs`. A worktree with files that Git ignores also stays there until you delete it. Dependencies, caches and build output, such as `node_modules`, `.venv`, `.cache`, `dist` or `*.pyc`, do not count: when nothing else is left, they are deleted with the worktree.
+- Tasks and reports are plain text in `~/.whipster/tasks.json`. Rejected changes stay as patches in `~/.whipster/runs`. A worktree with files that Git ignores, or of a rejected change with a Git repository inside, also stays there until you delete it. Dependencies, caches and build output, such as `node_modules`, `.venv`, `.cache`, `dist` or `*.pyc`, do not count: when nothing else is left, they are deleted with the worktree.
 - Whipster reads the Claude Code and Codex logs to count tokens, and the cc-switch database if there is one. The logs also hold your conversations, but Whipster keeps only the numbers.
 - It reads the list of running processes and does not send it anywhere.
 - Routed tasks, with changes and check output, go to the agents in the pool.

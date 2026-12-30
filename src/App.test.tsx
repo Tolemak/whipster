@@ -991,6 +991,23 @@ describe("App", () => {
       expect(shown()).toContain("did not start");
     });
 
+    it.each([
+      ["user", "zatrzymane przez Ciebie · zmiana czeka na decyzję", "stopped by you · change waits for a decision"],
+      ["closed", "zmiana czeka na decyzję", "change waits for a decision"],
+      ["timeout", "zmiana czeka na decyzję", "change waits for a decision"],
+    ])("shows that a task ended by %s has a change to decide", (failure, polish, english) => {
+      const task = { id: "1", fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "failed", decision: "wait", place: "C:/copy", failure };
+      act(() => push({ ...STATE, tasks: parseTasks([task]) }));
+      const shown = () => container.querySelector(".tasks")?.textContent ?? "";
+      expect(shown()).toContain(polish);
+      expect(["Przyjmij", "Odrzuć", "Odeślij"].map((label) => button(label).disabled)).toEqual([true, false, true]);
+      write(".decide input", "Dodaj ceny");
+      expect(button("Odeślij").disabled).toBe(false);
+      speak("en");
+      expect(shown()).toContain(english);
+      expect(shown()).toContain("The check has not passed, so you cannot accept the change. Send it back with notes or reject it.");
+    });
+
     it("tells a check that could not run from a failed one and accepts either only with a reason", () => {
       const base = { id: "1", fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "failed", decision: "wait", place: "C:/copy" };
       const show = (extra: object) => act(() => push({ ...STATE, tasks: parseTasks([{ ...base, ...extra }]) }));
@@ -1009,6 +1026,9 @@ describe("App", () => {
       show({ failure: "check-timeout" });
       expect(shown()).toContain("sprawdzenie trwało za długo · zmiana czeka na decyzję");
       expect(shown()).toContain("Sprawdzenie trwało za długo, więc nie dało wyniku.");
+      expect(shown()).toContain("Przyjmij mimo to");
+      show({ state: "done", isStale: true });
+      expect(shown()).toContain("Pliki zmieniły się po udanym sprawdzeniu");
       expect(shown()).toContain("Przyjmij mimo to");
       show({ failure: "restart" });
       expect(button("Przyjmij").disabled).toBe(true);

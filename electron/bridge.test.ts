@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { request, type Server } from "node:http";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRouting } from "../src/core/flow.ts";
 import { currentLimits } from "../src/core/limits.ts";
@@ -217,20 +218,36 @@ describe("hook bridge", () => {
 });
 
 describe("router over MCP", () => {
-  function speak(client: string, lines: readonly unknown[], env: Record<string, string> = {}, cwd = home): Promise<Record<string, unknown>[]> {
-    return new Promise((done, fail) => {
-      const child = spawn(process.execPath, [resolve("bridge/whipster-mcp.mjs"), client], {
-        cwd,
-        env: { ...process.env, WHIPSTER_HOME: home, HOME: home, USERPROFILE: home, GROK_SESSION_ID: "", ...env },
-      });
-      let output = "";
-      child.stdout.on("data", (data: Buffer) => {
-        output += data.toString();
-      });
-      child.on("error", fail);
-      child.on("close", () => done(output.trim().split("\n").map((line) => JSON.parse(line) as Record<string, unknown>)));
-      child.stdin.end(lines.map((line) => (typeof line === "string" ? line : JSON.stringify(line))).join("\n"));
+  function open(client: string, env: Record<string, string> = {}, cwd = home) {
+    const child = spawn(process.execPath, [resolve("bridge/whipster-mcp.mjs"), client], {
+      cwd,
+      env: { ...process.env, WHIPSTER_HOME: home, HOME: home, USERPROFILE: home, GROK_SESSION_ID: "", ...env },
     });
+    const replies: Record<string, unknown>[] = [];
+    const output = createInterface({ input: child.stdout }).on("line", (line) => replies.push(JSON.parse(line) as Record<string, unknown>));
+    const closed = new Promise<void>((done, fail) => {
+      child.on("error", fail);
+      child.on("close", () => done());
+    });
+    const say = (line: unknown) => child.stdin.write(`${typeof line === "string" ? line : JSON.stringify(line)}\n`);
+    const end = () => {
+      child.stdin.end();
+      return closed;
+    };
+    return { replies, output, closed, say, end };
+  }
+
+  async function speak(client: string, lines: readonly unknown[], env: Record<string, string> = {}, cwd = home): Promise<Record<string, unknown>[]> {
+    const { replies, output, closed, say, end } = open(client, env, cwd);
+    const expected = lines.filter((line) => typeof line === "string" || asObject(line).id !== undefined).length;
+    output.on("line", () => {
+      if (replies.length === expected) {
+        void end();
+      }
+    });
+    lines.forEach((line) => say(line));
+    await closed;
+    return replies;
   }
   const call = (name: string, args: object = {}) => ({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } });
 
@@ -295,6 +312,109 @@ describe("router over MCP", () => {
     server.closeAllConnections();
     expect((await sent)[0]).toMatchObject({ result: { isError: true, content: [{ text: "Whipster was closed before it answered. This is not a refusal by the user. Try again when Whipster runs." }] } });
     expect((await send())[0]).toMatchObject({ result: { isError: true, content: [{ text: "Whipster is not running." }] } });
+  });
+
+  describe("when the client cancels a call", () => {
+    const cancel = (requestId: unknown) => ({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId, reason: "Esc" } });
+    const asks = (id: unknown, name: string, args: object = {}) => ({ ...call(name, args), id });
+    const task = { kind: "menu work", task: "Build the menu" };
+    const sessionOf = (source: string) => {
+      const found = supervisor.snapshot().sessions.find((session) => session.source === source);
+      if (found === undefined) {
+        throw new Error(`no session of ${source}`);
+      }
+      return found;
+    };
+    const useOpenPool = () => {
+      routing = { active: "f", flows: [{ id: "f", main: "claude-desktop", pools: [{ id: "p", name: "menu work", providers: ["grok"], ask: false }] }] };
+    };
+
+    beforeEach(async () => {
+      await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
+      await runHook("grok", { hook_event_name: "UserPromptSubmit", cwd: home, session_id: "g" });
+    });
+
+    it.each([[7, "7"], ["7", 7]])("leaves the report of a wait with id %j for the end of the turn, and does not mix it up with %j", async (id, other) => {
+      useOpenPool();
+      await router.call(sessionOf("claude-desktop"), "send_task", task);
+      const calls = vi.spyOn(router, "call");
+      const bridge = open("claude");
+      bridge.say(asks(id, "wait_for_result", { id: "1" }));
+      await vi.waitFor(() => expect(calls).toHaveBeenCalledTimes(1), 20_000);
+      [other, "unknown", undefined].forEach((wrong) => bridge.say(cancel(wrong)));
+      bridge.say({ method: "notifications/cancelled" });
+      bridge.say({ id: "still open", method: "ping" });
+      await vi.waitFor(() => expect(bridge.replies).toHaveLength(1), 20_000);
+      expect(calls.mock.calls[0]?.[3]?.aborted).toBe(false);
+      bridge.say(cancel(id));
+      bridge.say(cancel(id));
+      await calls.mock.results[0]?.value;
+      expect(calls.mock.calls[0]?.[3]?.aborted).toBe(true);
+      await router.call(sessionOf("grok"), "wait_for_task", {});
+      await router.call(sessionOf("grok"), "finish_task", { report: "The menu is built" });
+      expect(router.snapshot()[0]).toMatchObject({ state: "done", returned: false });
+      expect(await runHook("claude", { hook_event_name: "Stop", cwd: home })).toContain("The menu is built");
+      await bridge.end();
+      expect(bridge.replies.map((reply) => reply.id)).toEqual(["still open"]);
+    });
+
+    it("leaves a task that comes after a cancelled wait_for_task in the queue", async () => {
+      useOpenPool();
+      const calls = vi.spyOn(router, "call");
+      const bridge = open("grok");
+      bridge.say(asks(1, "wait_for_task"));
+      await vi.waitFor(() => expect(calls).toHaveBeenCalledTimes(1), 20_000);
+      bridge.say(cancel(1));
+      await calls.mock.results[0]?.value;
+      expect(calls.mock.calls[0]?.[3]?.aborted).toBe(true);
+      await router.call(sessionOf("claude-desktop"), "send_task", task);
+      expect(router.snapshot()[0]?.state).toBe("queued");
+      expect(await runHook("grok", { hook_event_name: "Stop", cwd: home, session_id: "g" })).toContain("Build the menu");
+      await bridge.end();
+      expect(bridge.replies).toEqual([]);
+    });
+
+    it("withdraws a task that still waits for the approval", async () => {
+      const calls = vi.spyOn(router, "call");
+      const bridge = open("claude");
+      bridge.say(asks(1, "send_task", task));
+      await vi.waitFor(() => expect(supervisor.snapshot().approvals).toHaveLength(1), 20_000);
+      bridge.say(cancel(1));
+      expect(await calls.mock.results[0]?.value).toMatchObject({ error: true, text: expect.stringContaining("was withdrawn") });
+      expect(supervisor.snapshot().approvals).toEqual([]);
+      expect(router.snapshot()).toEqual([]);
+      await bridge.end();
+      expect(bridge.replies).toEqual([]);
+    });
+
+    it("ignores a cancel that comes after the answer, also twice, and takes the same id again", async () => {
+      useOpenPool();
+      const bridge = open("claude");
+      const count = (length: number) => vi.waitFor(() => expect(bridge.replies).toHaveLength(length), 20_000);
+      bridge.say(asks(1, "send_task", task));
+      await count(1);
+      bridge.say(cancel(1));
+      bridge.say(cancel(1));
+      bridge.say(asks(1, "list_agents"));
+      await count(2);
+      await bridge.end();
+      expect(router.snapshot()).toMatchObject([{ id: "1", state: "queued" }]);
+      expect(JSON.stringify(bridge.replies[1])).toContain("You are claude-desktop");
+    });
+
+    it("ends the open calls when the client closes its side", async () => {
+      useOpenPool();
+      await router.call(sessionOf("claude-desktop"), "send_task", task);
+      const calls = vi.spyOn(router, "call");
+      const bridge = open("claude");
+      bridge.say(asks(1, "wait_for_result", { id: "1" }));
+      bridge.say(asks(2, "wait_for_result", { id: "1" }));
+      await vi.waitFor(() => expect(calls).toHaveBeenCalledTimes(2), 20_000);
+      await bridge.end();
+      await Promise.all(calls.mock.results.map(({ value }) => value as Promise<unknown>));
+      expect(calls.mock.calls.map(([, , , signal]) => signal?.aborted)).toEqual([true, true]);
+      expect(bridge.replies).toEqual([]);
+    });
   });
 
   it("keeps Claude's subagent back until the router cannot help", async () => {
