@@ -64,9 +64,9 @@ async function stopAll(): Promise<void> {
   await Promise.all(ended);
 }
 
-export function perform(job: Partial<Job>, runners: Runners = {}, timeoutMs = 50_000, platform = process.platform): Promise<JobResult> {
+export function perform(job: Partial<Job>, runners: Runners = {}, timeoutMs = 50_000, platform = process.platform, checkTimeoutMs = timeoutMs): Promise<JobResult> {
   return new Promise((resolve) => {
-    start({ ...JOB, cwd: shop, ...job }, { folder: join(home, "runs"), runners, timeoutMs, platform }, resolve);
+    start({ ...JOB, cwd: shop, ...job }, { folder: join(home, "runs"), runners, timeoutMs, checkTimeoutMs, platform }, resolve);
   });
 }
 

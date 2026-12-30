@@ -293,8 +293,11 @@ describe("background jobs", () => {
     const all = [1, 2, 3, 4].map(() => perform({ check }));
     await vi.waitFor(() => expect(readFileSync(log, "utf8")).toContain("++"), { timeout: 60_000 });
     await vi.waitFor(() => expect(readFileSync(agents, "utf8")).toBe("aaaa"), { timeout: 60_000 });
-    const stopped = await perform({ check }, {}, 200);
-    expect(stopped.failure).toBe("timeout");
+    const left = Promise.withResolvers<JobResult>();
+    const stop = start({ ...JOB, cwd: shop, check }, { folder: join(home, "runs"), runners: {}, timeoutMs: 50_000 }, left.resolve);
+    await vi.waitFor(() => expect(readFileSync(agents, "utf8")).toBe("aaaaa"), { timeout: 60_000 });
+    stop();
+    expect((await left.promise).failure).not.toBeNull();
     writeFileSync(gate, "");
     expect((await Promise.all(all)).map(({ failure }) => failure)).toEqual([null, null, null, null]);
     let running = 0;
@@ -385,10 +388,69 @@ describe("background jobs", () => {
       expect(result).toMatchObject({ failure: "check", report: expect.stringContaining("attempt 2: failed."), checkFailure: { code: null, signal: "SIGKILL" } });
     });
 
-    it("says that the check ran out of time", async () => {
+    const limited = (check: string, checkMs: number, taskMs = 50_000) => perform({ check }, {}, taskMs, process.platform, checkMs);
+
+    it("ends a hung check at its own limit with all it started, keeps the change and does not ask the agent again", async () => {
+      const mark = join(home, "survived");
+      const child = join(home, "child.cjs");
+      const hung = join(home, "hung.cjs");
+      writeFileSync(child, `
+        process.on("SIGTERM", () => {});
+        setTimeout(() => require("fs").writeFileSync(${JSON.stringify(mark)}, ""), 6000);
+      `);
+      writeFileSync(hung, `
+        console.log("waiting for the database");
+        require("child_process").spawn(process.execPath, [${JSON.stringify(child)}], { stdio: "inherit" });
+        setInterval(() => {}, 1000);
+      `);
       fakeCodex(work("cart.txt"));
-      const result = await perform({ check: 'node -e "setTimeout(() => {}, 60000)"' }, {}, 4000);
-      expect(result).toMatchObject({ failure: "timeout", checkFailure: { timedOut: true } });
+      const result = await limited(`node "${hung}"`, 2000);
+      expect(result).toMatchObject({ failure: "check-timeout", stopReason: null, checkFailure: { timedOut: true, output: "waiting for the database" } });
+      expect(result.report).toMatch(/attempt 1: timed out after \d+ s and was stopped\.\n\nChanged files:\nM\tcart\.txt$/u);
+      expect(result.report).not.toContain("It ran out of time");
+      expect(readFileSync(join(result.place, "cart.txt"), "utf8")).toBe("new");
+      expect(runs()).toBe("+");
+      await new Promise((resolve) => setTimeout(resolve, 6500));
+      expect(existsSync(mark)).toBe(false);
+    });
+
+    it("gives the check its whole limit after an agent that used most of the task limit", async () => {
+      fakeCodex(`${work("cart.txt")}setTimeout(() => {}, 3000);`);
+      const check = 'node -e "setTimeout(() => {}, 4000)"';
+      expect(await limited(check, 6000, 6000)).toMatchObject({ failure: null, report: expect.stringContaining("attempt 1: passed") });
+    });
+
+    it("still ends an agent that uses up the task limit in its second try", async () => {
+      fakeCodex(`
+        import { existsSync, writeFileSync } from "node:fs";
+        if (existsSync("tried")) setTimeout(() => {}, 60000);
+        writeFileSync("tried", "");
+        console.log("done");
+      `);
+      expect(await limited(never, 5000, 5000)).toMatchObject({ failure: "timeout", stopReason: "timeout", report: expect.stringContaining("It ran out of time.") });
+    });
+
+    it("never gives the check more time than the task", async () => {
+      fakeCodex(work("cart.txt"));
+      expect(await limited('node -e "setTimeout(() => {}, 60000)"', 50_000, 4000)).toMatchObject({ failure: "check-timeout", checkFailure: { timedOut: true } });
+    });
+
+    it("does not take a check that ends without an error only because it was stopped for a passed one", async () => {
+      fakeCodex(work("cart.txt"));
+      const calm = join(home, "calm.cjs");
+      writeFileSync(calm, 'process.on("SIGTERM", () => process.exit(0));setInterval(() => {}, 1000);');
+      expect(await limited(`node "${calm}"`, 2000)).toMatchObject({ failure: "check-timeout" });
+    });
+
+    it("tells the same command apart when it fails and when it times out", async () => {
+      fakeCodex(work("cart.txt"));
+      const [gate, same] = [join(home, "slow"), join(home, "same.cjs")];
+      writeFileSync(same, `if (require("fs").existsSync(${JSON.stringify(gate)})) setTimeout(() => {}, 60000); else process.exit(1);`);
+      const failed = await limited(`node "${same}"`, 3000);
+      writeFileSync(gate, "");
+      const late = await limited(`node "${same}"`, 3000);
+      expect(failed).toMatchObject({ failure: "check", checkFailure: { code: 1, timedOut: false } });
+      expect(late).toMatchObject({ failure: "check-timeout", checkFailure: { timedOut: true } });
     });
 
     it("does not start a check that needs bash on Windows without one, and does not ask the agent again", async () => {
@@ -573,6 +635,44 @@ describe("background jobs", () => {
     expect(await perform({})).toMatchObject({ failure: "limit", stopReason: "limit", tokens: 26_386 });
     expect((await perform({ check: "npm test" })).report).toContain("hit your limit");
     expect(await perform({ check: "npm test", cwd: home })).toMatchObject({ failure: "setup", report: expect.stringContaining("not a git repository") });
+  });
+
+  it.each([
+    ["a tool printed the words before another error", "HTTP 429 too many requests\nERROR: stream disconnected"],
+    ["a test ended with the words", "FAIL checkout > answers too many requests"],
+    ["a file is named after the words", "Error: cannot read src/rate_limit.test.ts"],
+  ])("does not take a failed agent for one out of its limit when %s", async (_name, printed) => {
+    const code = `console.error(${JSON.stringify(printed)});process.exit(3);`;
+    const tool = join(home, "own.mjs");
+    writeFileSync(tool, code);
+    ["codex", "claude", "grok"].forEach((client) => fakeAgent(client, code));
+    const command = [process.execPath, tool];
+    const results = await Promise.all([
+      perform({ client: "codex" }),
+      perform({ client: "claude" }),
+      perform({ client: "grok" }),
+      perform({}, { codex: { read: command, run: [], edit: command, report: [] } }),
+    ]);
+    expect(results.map(({ failure, stopReason }) => [failure, stopReason])).toEqual(results.map(() => ["agent", null]));
+  });
+
+  it("does not take a failed check of a command of your own for a limit", async () => {
+    const tool = join(home, "own.mjs");
+    writeFileSync(tool, 'console.log(JSON.stringify({ tests: "fail" }));console.error("Error: too many requests");process.exitCode = 2;');
+    const command = [process.execPath, tool];
+    expect(await perform({}, { codex: { read: command, run: [], edit: command, report: [] } })).toMatchObject({ failure: "check", stopReason: null });
+  });
+
+  it("believes the last error of Grok, not the warnings around it", async () => {
+    const send = (...events: object[]) => fakeAgent("grok", events.map((event) => `console.log(${JSON.stringify(JSON.stringify(event))});`).join("\n"));
+    send(
+      { type: "diagnostic", message: "Rate limit exceeded, retrying" },
+      { type: "error", message: "Connection closed" },
+      { type: "diagnostic", message: "Usage limit is near" },
+    );
+    expect(await perform({ client: "grok" })).toMatchObject({ failure: "agent", stopReason: null });
+    send({ type: "error", message: "Usage limit reached" }, { type: "diagnostic", message: "Closing" });
+    expect(await perform({ client: "grok" })).toMatchObject({ failure: "limit", stopReason: "limit" });
   });
 
   it("shows what a command of your own says about the failed check, or else how the command ended", GIT_TIMEOUT, async () => {

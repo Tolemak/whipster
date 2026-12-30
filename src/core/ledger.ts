@@ -161,7 +161,7 @@ export function ratedByDecision(task: RouterTask): RouterTask {
 }
 
 export const canOverride = ({ failure, stopReason }: Pick<RouterTask, "failure" | "stopReason">): boolean =>
-  stopReason !== "no-report" && (failure === "check" || failure === "check-not-run");
+  stopReason !== "no-report" && (failure === "check" || failure === "check-not-run" || failure === "check-timeout");
 
 export function shorten(text: string, limit = RESULT_LIMIT): string {
   const clean = text.trim();
