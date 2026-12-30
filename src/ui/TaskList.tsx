@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { PRESETS } from "../core/flow.ts";
-import { canOverride, isOpen, type CheckFailure, type RouterTask } from "../core/ledger.ts";
+import { canOverride, isOpen, OVERRIDE_LIMIT, TEXT_LIMIT, type CheckFailure, type RouterTask } from "../core/ledger.ts";
 import { isWaiting, startOf, type Family } from "../core/live.ts";
 import { CLIENT_NAMES, SOURCE_NAMES, type Lang, type Messages } from "../i18n.ts";
 import { duration } from "./duration.ts";
@@ -50,12 +50,15 @@ function Decision({ task, text }: { readonly task: RouterTask; readonly text: Me
   const isChecked = task.failure === null;
   const mayOverride = canOverride(task);
   const [notes, setNotes] = useState("");
-  const isEmpty = notes.trim() === "";
+  const { length } = notes.trim();
+  const isEmpty = length === 0;
+  const isLongReason = mayOverride && length > OVERRIDE_LIMIT;
+  const isLong = length > TEXT_LIMIT;
   const hint = mayOverride ? text.notesOrReason : text.notes;
   return (
     <span className="decide">
       {mayOverride ? (
-        <button type="button" disabled={isEmpty} onClick={() => void window.whipster.decideChange(id, "accept", notes)}>
+        <button type="button" disabled={isEmpty || isLongReason} onClick={() => void window.whipster.decideChange(id, "accept", notes)}>
           {text.acceptAnyway}
         </button>
       ) : (
@@ -66,10 +69,12 @@ function Decision({ task, text }: { readonly task: RouterTask; readonly text: Me
       <button type="button" onClick={() => void window.whipster.decideChange(id, "reject")}>
         {text.reject}
       </button>
-      <input aria-label={hint} placeholder={hint} maxLength={2000} value={notes} onChange={(event) => setNotes(event.target.value)} />
-      <button type="button" disabled={isEmpty} onClick={() => void window.whipster.decideChange(id, "redo", notes)}>
+      <input aria-label={hint} placeholder={hint} value={notes} onChange={(event) => setNotes(event.target.value)} />
+      <button type="button" disabled={isEmpty || isLong} onClick={() => void window.whipster.decideChange(id, "redo", notes)}>
         {text.sendBack}
       </button>
+      {isLong && <small role="alert">{text.notesTooLong(length, TEXT_LIMIT)}</small>}
+      {isLongReason && !isLong && <small role="alert">{text.reasonTooLong(length, OVERRIDE_LIMIT)}</small>}
       {!isChecked && <small>{blockedBy(task, text)}</small>}
     </span>
   );

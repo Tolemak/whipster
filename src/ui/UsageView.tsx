@@ -52,8 +52,8 @@ function spanOf(rows: readonly UsageRow[]): number {
   return Math.max(1, Math.round((noon - new Date(`${first}T12:00:00`).getTime()) / DAY_MS) + 1);
 }
 
-function timeLeft(resetsAt: number, now: number): string {
-  const minutes = Math.max(0, Math.round((resetsAt - now) / MINUTE_MS));
+function timeBetween(from: number, to: number): string {
+  const minutes = Math.max(0, Math.round((to - from) / MINUTE_MS));
   const [days, hours] = [Math.floor(minutes / 1440), Math.floor((minutes % 1440) / 60)];
   return days > 0 ? `${days} d ${hours} h` : `${hours} h ${minutes % 60} min`;
 }
@@ -68,13 +68,23 @@ function Window({ window: item, text }: { window: LimitWindow; text: Messages })
         <b style={{ width: `${item.remaining}%` }} />
       </i>
       <strong>{text.left(item.remaining)}</strong>
-      <small>{item.resetsAt !== null && `↻ ${timeLeft(item.resetsAt, now)}`}</small>
+      <small>{item.resetsAt !== null && `↻ ${timeBetween(now, item.resetsAt)}`}</small>
     </div>
   );
 }
 
+function Age({ at, isUsed, text }: { readonly at: number; readonly isUsed: boolean; readonly text: Messages }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), MINUTE_MS);
+    return () => clearInterval(timer);
+  }, []);
+  const time = timeBetween(at, now);
+  return <small className="age">{isUsed ? text.readAgo(time) : text.readTooOld(time)}</small>;
+}
+
 function Accounts({ state, text }: Omit<Props, "lang">) {
-  const { limits, routing } = state;
+  const { limits, readings, routing } = state;
   const [busy, setBusy] = useState(false);
   const type = (client: Client, value: string) => {
     const remaining = numberFrom(value);
@@ -120,14 +130,16 @@ function Accounts({ state, text }: Omit<Props, "lang">) {
       <ul>
         {CLIENTS.filter((client) => state.connected[client]).map((client) => {
           const limit = limits[client];
+          const reading = readings[client];
           const off = routing.paused.includes(client);
           return (
             <li key={client} className={off ? "off" : ""}>
               <strong className="account">{CLIENT_NAMES[client]}</strong>
               <div>
-                {limit?.windows.map((item) => (
+                {reading?.windows.map((item) => (
                   <Window key={`${item.label}:${item.resetsAt}`} window={item} text={text} />
                 ))}
+                {reading !== undefined && <Age at={reading.at} isUsed={limit !== null && !limit.typed} text={text} />}
                 {(limit === null || limit.typed) && (
                   <label className="inline">
                     {text.typeLimit}

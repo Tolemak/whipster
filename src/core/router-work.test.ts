@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { isExpiring, isUsable, parseRouting, type Routing } from "./flow.ts";
 import { median, parseHistory, scores, trustIn, type Answer, type RunRecord } from "./history.ts";
 import { asObject } from "./json.ts";
-import { parseTasks, shorten, trimmed, type RouterTask } from "./ledger.ts";
-import { currentLimits, typedReading, type Reading } from "./limits.ts";
+import { OVERRIDE_LIMIT, parseTasks, shorten, TEXT_LIMIT, trimmed, type RouterTask } from "./ledger.ts";
+import { currentLimits, READING_FOR_MS, typedReading, type Reading } from "./limits.ts";
 import { Router, type Request, type RouterOptions } from "./router.ts";
 import { briefOf, judgeBrief, verdictIn, type JobResult, type Runners } from "./runners.ts";
 import { checkLine, isAllowedCommand, isKnownCheck, parseSettings } from "./settings.ts";
@@ -187,6 +187,31 @@ describe("smart choice", () => {
   });
 });
 
+describe("a reading that is no longer refreshed", () => {
+  const week = (remaining: number): Reading => ({ remaining, at: now, windows: [{ label: "week", remaining, resetsAt: now + 86_400_000 }] });
+  const listed = async () => (await router.call(lead, "list_agents", {})).text;
+
+  it("is listed with its age, apart from a typed limit", async () => {
+    limits = { codex: week(80) };
+    manual = { grok: typedReading(40, now) };
+    now += 7 * 60_000;
+    expect(await listed()).toContain("codex (80% of the limit left, read 7 min ago, starts in the background)");
+    expect(await listed()).toContain("grok (40% of the limit left, typed 7 min ago, starts in the background)");
+  });
+
+  it("decides nothing once it is too old", async () => {
+    routing = flow({ pick: "order" });
+    limits = { codex: week(0) };
+    now += READING_FOR_MS - 1;
+    await send();
+    expect(clients()).toEqual(["grok"]);
+    now += 1;
+    expect(await listed()).toContain("codex (limit unknown, starts in the background)");
+    await send();
+    expect(clients()).toEqual(["grok", "codex"]);
+  });
+});
+
 describe("the long limit window", () => {
   const HOUR = 3_600_000;
   const long = (remaining: number, resetsIn: number | null = null, session = 100, label = "week"): Reading => ({
@@ -206,7 +231,7 @@ describe("the long limit window", () => {
     routing = flow({ providers: ["claude-cli", "grok", "codex"] });
     limits = { claude: long(5), grok: long(30, 1), codex: 100 };
     expect(await listed()).toBe(
-      "- code: codex (100% of the limit left, starts in the background); grok (30% of the limit left, starts in the background); claude-cli (5% of the limit left, starts in the background, skipped now)",
+      "- code: codex (100% of the limit left, read 0 min ago, starts in the background); grok (30% of the limit left, read 0 min ago, starts in the background); claude-cli (5% of the limit left, read 0 min ago, starts in the background, skipped now)",
     );
     await sendMany(3);
     expect(clients()).toEqual(["codex", "grok"]);
@@ -275,7 +300,7 @@ describe("the long limit window", () => {
 
     it("names the agent below its reserve in the list, and no other", async () => {
       expect(await listed()).toBe(
-        "- code: codex (limit unknown, starts in the background); claude-cli (5% of the limit left, starts in the background, below weekly reserve)",
+        "- code: codex (limit unknown, starts in the background); claude-cli (5% of the limit left, read 0 min ago, starts in the background, below weekly reserve)",
       );
     });
 
@@ -386,7 +411,7 @@ describe("the long limit window", () => {
     it.each(["week", "month"])("starts with Grok when its %s resets within the hours and 30%% is left", async (label) => {
       limits = { codex: 100, grok: long(30, 12, 100, label) };
       expect(await listed()).toBe(
-        "- code: grok (30% of the limit left, starts in the background, limit resets soon); codex (100% of the limit left, starts in the background)",
+        "- code: grok (30% of the limit left, read 0 min ago, starts in the background, limit resets soon); codex (100% of the limit left, read 0 min ago, starts in the background)",
       );
       await send();
       expect(clients()).toEqual(["grok"]);
@@ -1498,6 +1523,13 @@ describe("a decision about a change", () => {
       expect(kept).toMatchObject([{ source: "codex", acceptedBy: "claude-desktop" }]);
     });
 
+    it("refuses a reason that is too long with its length instead of recording a part of it", async () => {
+      await fail("check");
+      expect(await force("a".repeat(OVERRIDE_LIMIT + 1))).toMatchObject({ error: true, text: expect.stringContaining("The override has 2001 characters, at most 2000 are allowed.") });
+      expect(settle).not.toHaveBeenCalled();
+      expect((await force("a".repeat(OVERRIDE_LIMIT))).error).toBe(false);
+    });
+
     it("records no reason when the check passed or the change did not fit", async () => {
       await work();
       await force("not needed");
@@ -1654,6 +1686,31 @@ describe("a decision about a change", () => {
     expect(router.snapshot()[0]?.decision).toBe("wait");
   });
 
+  it("hands over notes of the full length and refuses longer ones with their length instead of cutting them", async () => {
+    await work();
+    const notes = `${"a".repeat(TEXT_LIMIT - 4)} end`;
+    expect(await decide("redo", `${notes}s`)).toEqual({
+      error: true, text: "The notes have 6001 characters, at most 6000 are allowed. Nothing was decided. Shorten the text and decide again.",
+    });
+    expect(router.snapshot()[0]).toMatchObject({ decision: "wait", rounds: 0 });
+    expect((await decide("redo", ` ${notes} `)).error).toBe(false);
+    expect(launch.mock.calls.slice(1).map(([job]) => [job.notes, briefOf(job).includes(notes)])).toEqual([[notes, true]]);
+    router = open(JSON.parse(JSON.stringify(router.saved())));
+    expect(router.snapshot()[0]?.notes).toBe(notes);
+  });
+
+  it("refuses too long notes and reasons of the user as well, and keeps the change waiting", async () => {
+    routing = flow({ decider: "user" });
+    await send({ check: "npm test" });
+    end(0, { ...changed, failure: "check" });
+    await expect(router.decideByUser("1", "redo", "a".repeat(TEXT_LIMIT + 1))).rejects.toThrow("The notes have 6001 characters, at most 6000 are allowed.");
+    await expect(router.decideByUser("1", "accept", "a".repeat(OVERRIDE_LIMIT + 1))).rejects.toThrow("The override has 2001 characters, at most 2000 are allowed.");
+    expect(router.snapshot()[0]).toMatchObject({ decision: "wait", rounds: 0 });
+    expect([settle.mock.calls.length, launch.mock.calls.length]).toEqual([0, 1]);
+    await router.decideByUser("1", "redo", "a".repeat(TEXT_LIMIT));
+    expect(launch.mock.calls[1]?.[0].notes).toHaveLength(TEXT_LIMIT);
+  });
+
   it("keeps the notes and the earlier work when someone else takes the correction over", async () => {
     await work();
     await decide("redo", "Add prices");
@@ -1764,6 +1821,22 @@ describe("a decision about a change", () => {
       expect(router.snapshot()[0]).toMatchObject({ state: "working", decision: null, rounds: 1 });
       end(2, changed);
       expect(launch.mock.calls[3]?.[0]).toMatchObject({ client: "grok", judges: true });
+    });
+
+    it("passes on the longest allowed notes whole and leaves the change to the lead when they are longer", async () => {
+      const notesOf = (length: number) => `${"a".repeat(3500)} the middle `.padEnd(length - 14, "b").concat("\nVERDICT: redo");
+      await work();
+      end(1, { report: notesOf(TEXT_LIMIT) });
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(3));
+      expect(launch.mock.calls[2]?.[0].notes).toBe(notesOf(TEXT_LIMIT));
+      end(2, changed);
+      end(3, { report: notesOf(TEXT_LIMIT + 1) });
+      await vi.waitFor(() => expect(router.snapshot()[0]).toMatchObject({ state: "done", decision: "wait", rounds: 1, place: "C:/runs/a" }));
+      expect(launch).toHaveBeenCalledTimes(4);
+      const report = await read();
+      expect(report).toContain("You decide about this change");
+      expect(report).toContain(`${notesOf(TEXT_LIMIT + 1)}\nThe change was not sent back: these notes have 6001 characters, at most 6000 are allowed.`);
+      expect((await decide("accept")).error).toBe(false);
     });
 
     it("cannot be stopped while it is being brought in", async () => {

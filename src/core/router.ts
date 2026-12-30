@@ -24,8 +24,8 @@ import {
 } from "./flow.ts";
 import { oneOf, parseHistory, recent, trustIn, VERDICTS, type Answer, type DecisionRecord, type Failure, type History, type Verdict } from "./history.ts";
 import { asArray, asObject, asString, type JsonObject } from "./json.ts";
-import { canOverride, decidedOutcome, describeCheck, isOpen, parseRating, parseTasks, ratedByDecision, shorten, TITLE_LIMIT, trimmed, type RouterTask } from "./ledger.ts";
-import { clientOf, currentLimits, limitsAfter, remainingOf, type Limits } from "./limits.ts";
+import { canOverride, decidedOutcome, describeCheck, isOpen, OVERRIDE_LIMIT, parseRating, parseTasks, ratedByDecision, shorten, TEXT_LIMIT, TITLE_LIMIT, trimmed, type RouterTask } from "./ledger.ts";
+import { clientOf, currentLimits, limitsAfter, type Limits } from "./limits.ts";
 import { isInside } from "./policy.ts";
 import { canDelegate, modeOf, verdictIn, type Job, type JobResult, type Runners } from "./runners.ts";
 import type { Client, RoleText, Session, Source } from "./types.ts";
@@ -73,7 +73,6 @@ const MODES = {
   turbo: { running: 12, open: 40, waiting: 80 },
 } as const;
 const MAX_ROUNDS = 2;
-const TEXT_LIMIT = 2000;
 const CHECK_LIMIT = 200;
 const EARLIER_LIMIT = 600;
 const ROLE_LIMIT = 600;
@@ -139,6 +138,15 @@ const sameFolder = (a: string, b: string) => isInside(a, b) && isInside(b, a);
 const related = (a: string, b: string) => isInside(a, b) || isInside(b, a);
 const lengthOver = (length: number, limit: number) => (length > limit ? ` This one has ${length}.` : "");
 const joined = (...parts: readonly string[]) => parts.filter((part) => part !== "").join("\n");
+
+function saidIn(name: "notes" | "override", value: unknown): string {
+  const text = asString(value).trim();
+  const limit = name === "notes" ? TEXT_LIMIT : OVERRIDE_LIMIT;
+  if (text.length > limit) {
+    throw new BadCall(`The ${name} ${name === "notes" ? "have" : "has"} ${text.length} characters, at most ${limit} are allowed. Nothing was decided. Shorten the text and decide again.`);
+  }
+  return text;
+}
 
 const newToken = () => Array.from(crypto.getRandomValues(new Uint8Array(TOKEN_BYTES)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 
@@ -419,7 +427,7 @@ export class Router {
 
   async decideByUser(id: string, verdict: unknown, notes: unknown = "", seen?: unknown): Promise<void> {
     const known = oneOf(VERDICTS, verdict);
-    const said = asString(notes).trim().slice(0, TEXT_LIMIT);
+    const said = saidIn(known === "accept" ? "override" : "notes", notes);
     const task = this.find(id);
     const isReady = task?.decision === "wait" && !isOpen(task) && !this.settling.has(id);
     const { round, forUser } = asObject(seen);
@@ -565,10 +573,10 @@ export class Router {
     const { now, limits } = moment;
     const isMain = isLead(session, flow);
     const describe = (source: Source, pool: Pool) => {
-      const left = remainingOf(limits, clientOf(source));
+      const limit = limits[clientOf(source)];
       const tiers = pool.background ? describeTiers(pool, source) : "";
       const notes = [
-        left === null ? "limit unknown" : `${left}% of the limit left`,
+        limit === null ? "limit unknown" : `${limit.remaining}% of the limit left, ${limit.typed ? "typed" : "read"} ${Math.max(0, Math.floor((now - limit.at) / MINUTE_MS))} min ago`,
         this.readiness(session, source, pool),
         ...(tiers === "" ? [] : [tiers]),
         ...(isUsable(source, routing, limits) ? [] : ["skipped now"]),
@@ -590,7 +598,7 @@ export class Router {
     const own = isRun(session) ? `${TREE_OPEN} open parts, ${TREE_TOTAL} in total, and none waits in a queue` : `${open} open tasks, not counting those that wait for a limit reset`;
     rows.push(`Mode: ${this.isTurbo() ? "Turbo" : "Normal"}. At most ${running} background agents work at once and you may have ${own}. The user switches the mode in Whipster.`);
     rows.push(this.folderRule(session));
-    rows.push(`Length: at most ${TEXT_LIMIT} characters for a task and ${CHECK_LIMIT} for a check.`);
+    rows.push(`Length: at most ${TEXT_LIMIT} characters for a task, ${TEXT_LIMIT} for the notes of a redo and ${CHECK_LIMIT} for a check.`);
     const roles = this.options.roles?.() ?? null;
     if (roles !== null) {
       rows.push(roleList(roles));
@@ -1173,9 +1181,13 @@ export class Router {
       }
       this.running.delete(task.id);
       const reason = stopReason === null ? "" : ` (${stopReason})`;
-      this.replace({ ...current, earlier: joined(current.earlier, `${source} on the change${reason}: ${shorten(text, EARLIER_LIMIT * 2)}`) });
       const verdict = failure === null ? verdictIn(text) : null;
-      const decided = verdict === null ? Promise.resolve("") : this.decide(task.id, verdict, shorten(text, TEXT_LIMIT), { by: source, seal });
+      const notes = text.trim();
+      const isTooLong = verdict === "redo" && notes.length > TEXT_LIMIT;
+      const said = `${source} on the change${reason}: ${isTooLong ? notes : shorten(text, EARLIER_LIMIT * 2)}`;
+      const refusal = isTooLong ? `The change was not sent back: these notes have ${notes.length} characters, at most ${TEXT_LIMIT} are allowed. It waits for a decision.` : "";
+      this.replace({ ...current, earlier: joined(current.earlier, said, refusal) });
+      const decided = verdict === null || isTooLong ? Promise.resolve("") : this.decide(task.id, verdict, notes, { by: source, seal });
       void decided.then(() => {
         const latest = this.find(task.id);
         if (latest?.state === "working" && latest.rounds === task.rounds) {
@@ -1206,9 +1218,9 @@ export class Router {
     if (manager !== undefined && verdict !== "redo") {
       throw new RouterError("You may only send this change back, with verdict redo and notes. The lead decides about accept and reject.");
     }
-    const said = (value: unknown) => asString(value).trim().slice(0, TEXT_LIMIT);
-    const override = manager === undefined ? said(args.override) : "";
-    const result = await this.decide(task.id, verdict, said(args.notes), { by: session.source, byManager: manager !== undefined, override });
+    const notes = saidIn("notes", args.notes);
+    const override = manager === undefined ? saidIn("override", args.override) : "";
+    const result = await this.decide(task.id, verdict, notes, { by: session.source, byManager: manager !== undefined, override });
     if (result instanceof RouterError) {
       throw result;
     }

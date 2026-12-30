@@ -5,7 +5,7 @@ import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
-import { currentLimits, retainReadings, type Readings } from "../src/core/limits.ts";
+import { currentLimits, LIMITS_EVERY_MS, retainReadings, validReadings, type Readings } from "../src/core/limits.ts";
 import { Router } from "../src/core/router.ts";
 import { addToShift, currentShift, type Counter } from "../src/core/shift.ts";
 import { Supervisor } from "../src/core/supervisor.ts";
@@ -34,7 +34,7 @@ import { ConfigFile } from "./config.ts";
 import { settleChange, startJob } from "./jobs.ts";
 import { ProjectNames } from "./projects.ts";
 import { createBridgeServer, dropSession, forgetClosed, listen, screenSpawn } from "./server.ts";
-import { keeper, readJson, writeJson } from "./store.ts";
+import { readJson, TaskFile, writeJson } from "./store.ts";
 import { foreignRows, parseLedger, parsePrices, recordUsage, reportOf, type Prices, type UsageReport } from "../src/core/usage.ts";
 import { readCcSwitch, readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs, type LoggedClient } from "./usage.ts";
 import { loginPath } from "./shell-path.ts";
@@ -46,7 +46,6 @@ const ROUTER_WAIT_MS = 45_000;
 const LONG_WAIT_MS = 4 * 60_000;
 const JOB_LIMIT_MS = 90 * 60_000;
 const USAGE_EVERY_MS = 10 * 60_000;
-const LIMITS_EVERY_MS = 5 * 60_000;
 const USAGE_FOR_MS = 31 * 24 * 60 * 60_000;
 const PRICES_FOR_MS = 24 * 60 * 60_000;
 const PRICES_URL = "https://models.dev/api.json";
@@ -67,7 +66,6 @@ const places: Places = {
 };
 const usageFile = join(places.data, "usage.json");
 const shiftFile = join(places.data, "shift.json");
-const tasksFile = join(places.data, "tasks.json");
 const runsFolder = join(places.data, "runs");
 
 const config = new ConfigFile(places.data, places.bridge);
@@ -102,7 +100,7 @@ const supervisor = new Supervisor({
   onForget: (id) => dropSession(id, { windows, router }),
   headless,
 });
-const saveTasks = keeper(tasksFile, () => router.saved());
+const taskFile = new TaskFile(join(places.data, "tasks.json"), () => router.saved(), broadcast);
 const judges = new Map<string, { client: Client; startedAt: number }>();
 const router: Router = new Router({
   routing: () => config.routing,
@@ -142,12 +140,12 @@ const router: Router = new Router({
   },
   settle: (cwd, place, verdict, seal) => settleChange(runsFolder, cwd, place, verdict, seal),
   onChange: () => {
-    saveTasks();
+    taskFile.save();
     broadcast();
   },
   waitMs,
   now: Date.now,
-  saved: readStored(tasksFile),
+  saved: taskFile.saved,
 });
 
 function waitMs(source: Source): number {
@@ -244,10 +242,14 @@ function state(): AppState {
     sessions: projects.label(sessions),
     settings: config.settings,
     configProblem: config.problem,
+    damagedTasks: taskFile.damaged,
+    unreadTasks: taskFile.unread,
+    unsavedTasks: taskFile.unsaved,
     connected,
     routerConnected,
     routing: config.routing,
     limits: limits(),
+    readings: validReadings(readings, Date.now()),
     tasks: projects.label(tasksWithJudges()),
     history: router.past(),
     shift: currentShift(shift, Date.now()),

@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseRouting } from "../src/core/flow.ts";
 import { currentLimits } from "../src/core/limits.ts";
 import { Router, type RouterOptions } from "../src/core/router.ts";
-import { asObject } from "../src/core/json.ts";
+import { asArray, asObject } from "../src/core/json.ts";
+import { OVERRIDE_LIMIT, TEXT_LIMIT } from "../src/core/ledger.ts";
 import { isInside } from "../src/core/policy.ts";
 import { parseSettings } from "../src/core/settings.ts";
 import { Supervisor } from "../src/core/supervisor.ts";
@@ -253,6 +254,16 @@ describe("router over MCP", () => {
     });
     expect(replies.find(({ id }) => id === 3)).toMatchObject({ error: { code: -32601 } });
     expect(replies.find(({ id }) => id === null)).toMatchObject({ error: { code: -32700 } });
+  });
+
+  it("names the same length limits as the router", async () => {
+    const [reply] = await speak("claude", [{ id: 1, method: "tools/list" }]);
+    const tools = asArray(asObject(reply?.result).tools).map(asObject);
+    const field = (tool: string, name: string) => asObject(asObject(tools.find((item) => item.name === tool)?.inputSchema).properties)[name];
+    const text = { maxLength: TEXT_LIMIT, description: expect.stringContaining(`at most ${TEXT_LIMIT} characters`) };
+    expect(field("send_task", "task")).toMatchObject(text);
+    expect(field("decide_change", "notes")).toMatchObject(text);
+    expect(field("decide_change", "override")).toMatchObject({ maxLength: OVERRIDE_LIMIT });
   });
 
   it("passes an approved task from Claude to Grok and saves the lead's rating when Grok disconnects", async () => {

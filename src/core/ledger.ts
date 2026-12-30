@@ -131,6 +131,9 @@ export interface RouterTask {
 }
 
 export const TITLE_LIMIT = 80;
+/** The most characters of a task and of the notes that send a change back. The schema in bridge/whipster-mcp.mjs repeats it. */
+export const TEXT_LIMIT = 6000;
+export const OVERRIDE_LIMIT = 2000;
 const RESULT_LIMIT = 8000;
 const HEAD = 3500;
 const MARK_ROOM = 60;

@@ -36,7 +36,7 @@ const TOOLS = [
     {
       kind: { type: "string", description: "The name of the pool from list_agents that fits the work. Leave it out, or give one no pool has, to use the default route any, which takes any work." },
       title: { type: "string", maxLength: 80, description: "Always give it: what the task is about, in one line of at most 80 characters. The user sees it in the list of tasks." },
-      task: { type: "string", maxLength: 2000, description: "Goal, files and what done looks like, in at most 2000 characters." },
+      task: { type: "string", maxLength: 6000, description: "Goal, files and what done looks like, in at most 6000 characters." },
       role: { type: "string", description: "Optional role from list_agents. Whipster puts its instructions before the task." },
       check: {
         type: "string",
@@ -98,7 +98,7 @@ const TOOLS = [
         enum: ["accept", "redo", "reject"],
         description: "accept brings the change into the project folder without a commit, redo sends it back to the agent, reject puts it aside.",
       },
-      notes: { type: "string", maxLength: 2000, description: "Required with redo: what is wrong and what done looks like." },
+      notes: { type: "string", maxLength: 6000, description: "Required with redo: what is wrong and what done looks like, in at most 6000 characters." },
       override: {
         type: "string",
         maxLength: 2000,
