@@ -148,6 +148,7 @@ interface Order extends Requirements {
 interface Placed {
   readonly flow: string;
   readonly cwd: string;
+  readonly realCwd: string | null;
   readonly commit: string;
   readonly detail: string;
   readonly workdir: string;
@@ -869,7 +870,11 @@ export class Router {
     const consent = hold?.kind === "consent" ? { approved: this.anyHeirs(saved, moment), realCwd: this.options.realPath(saved.cwd) ?? "" } : {};
     const task = { ...saved, ...consent };
     this.batch(() => {
-      this.enlist(task);
+      if (this.enlist(task) === null) {
+        this.holds = new Map(this.holds).set(id, { kind: "unsaved" });
+        this.changed();
+        return;
+      }
       this.dispatch();
     });
   }
@@ -1145,14 +1150,14 @@ export class Router {
     const { pool } = order;
     const parent = this.mayStart(session, flow, order);
     const manager = this.managerOf(session, parent);
-    const { cwd } = this.placeOf(session, asString(args.folder).trim());
+    const { cwd, realCwd } = this.placeOf(session, asString(args.folder).trim());
     const commit = order.commit === "" ? "" : await this.fullCommit(session, cwd, order.commit);
     const able = this.candidates(session, order, pool);
     const target = pool.background ? null : this.openSession({ ...session, cwd }, able);
     const takers = this.eligible(target === null ? this.launchable(able) : [target.source], order);
     const first = this.freeFor(manager, takers, cwd, order) ?? takers[0];
     const detail = detailOf(order, cwd === session.cwd ? "" : cwd, levelOf(order, target === null ? first : undefined), commit);
-    const latest = await this.approve(session, flow, order, { takers, cwd, detail, manager }, signal);
+    const latest = await this.approve(session, flow, order, { takers, cwd, realCwd, detail, manager }, signal);
     this.checkCount(session, order.later);
     if (manager !== undefined) {
       this.checkRoom(this.manager(session, manager.token));
@@ -1162,7 +1167,7 @@ export class Router {
     this.checkTarget(target);
     const approved = pool.ask ? takers : undefined;
     const taker = nested ?? latest[0] ?? session.source;
-    const task = this.create(session, order, { flow: flow.id, cwd, commit, detail, workdir, target, taker, approved, parent, startsNow: nested !== undefined });
+    const task = this.create(session, order, { flow: flow.id, cwd, realCwd, commit, detail, workdir, target, taker, approved, parent, startsNow: nested !== undefined });
     if (order.later) {
       return this.saveForLater(task);
     }
@@ -1248,7 +1253,7 @@ export class Router {
     session: Session,
     flow: Flow,
     order: Order,
-    { takers, cwd, detail, manager }: Pick<Placed, "cwd" | "detail"> & { readonly takers: readonly Source[]; readonly manager: Manager | undefined },
+    { takers, cwd, realCwd, detail, manager }: Pick<Placed, "cwd" | "realCwd" | "detail"> & { readonly takers: readonly Source[]; readonly manager: Manager | undefined },
     signal?: AbortSignal,
   ): Promise<readonly Source[]> {
     const { pool } = order;
@@ -1264,6 +1269,9 @@ export class Router {
       this.checkSender(session);
     } else {
       await this.askFor(manager.task.id, manager.token, session, request, reason, signal);
+    }
+    if (this.options.realPath(cwd) !== realCwd) {
+      throw new RouterError(FOLDER_CHANGED);
     }
     const latest = this.stillEligible(session, flow, order, takers, manager !== undefined);
     if (isNew) {
@@ -1297,7 +1305,7 @@ export class Router {
 
   private create(session: Session, order: Order, placed: Placed): RouterTask {
     const { text, title, role, prefix, check, output, share, to, pool, difficulty, delegate, later } = order;
-    const { flow, cwd, commit, detail, workdir, target, taker, approved, parent, startsNow } = placed;
+    const { flow, cwd, realCwd, commit, detail, workdir, target, taker, approved, parent, startsNow } = placed;
     const now = this.options.now();
     this.sequence += 1;
     const id = String(this.sequence);
@@ -1313,7 +1321,7 @@ export class Router {
         workdir,
         scope: delegate ? this.allowedOf(session, session.cwd, session.root) : undefined,
         savedAt: later ? now : undefined,
-        realCwd: later ? (this.options.realPath(cwd) ?? undefined) : undefined,
+        realCwd: later ? (realCwd ?? undefined) : undefined,
       }),
       id,
       from: session.id,
@@ -1513,12 +1521,11 @@ export class Router {
     }
   }
 
-  private placeOf(session: Caller, folder: string): Session {
-    if (folder === "") {
-      return session;
-    }
-    const place = { ...session, cwd: folder };
+  private placeOf(session: Caller, folder: string): Pick<Placed, "cwd" | "realCwd"> {
     const { inScope, realPath, repoOf } = this.options;
+    if (folder === "") {
+      return { cwd: session.cwd, realCwd: realPath(session.cwd) };
+    }
     const real = realPath(folder);
     const opened = foldersOf(session);
     const bases = [session.cwd, ...opened];
@@ -1531,7 +1538,7 @@ export class Router {
     const mayLeave = !isRun(session) || (session.scope !== undefined && isWithin(folder, session.scope));
     const isOwnWorktree = mayLeave && repo !== null && bases.some((base) => isWithin(repo, base)) && inScope({ ...session, cwd: repo });
     if (isOwnWorktree || (bases.some((base) => isWithin(folder, base)) && this.allowedOf(session, folder, session.scope) !== undefined)) {
-      return place;
+      return { cwd: folder, realCwd: real };
     }
     throw new BadCall(`Give the full path of a folder inside ${opened.join(" or ")}, or of a Git worktree of a repository there.`);
   }

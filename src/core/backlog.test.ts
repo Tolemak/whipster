@@ -152,6 +152,16 @@ describe("saving a task for later", () => {
     expect(confirm).toHaveBeenCalledTimes(2);
   });
 
+  it.each([{ later: true }, {}])("is refused when its folder leads elsewhere after the user read the request: %j", async (extra) => {
+    routing = flow({ ask: true });
+    confirm.mockImplementationOnce(() => {
+      links.set(FOLDER, "/work/other");
+      return Promise.resolve("allow");
+    });
+    expect(await send({ check: "sudo make", ...extra })).toEqual({ error: true, text: expect.stringContaining("another place") });
+    expect([saved(), router.snapshot(), started(), [...known]]).toEqual([[], [], [], []]);
+  });
+
   it("is possible while every agent is out of its limit, and does not count as an open task", async () => {
     readings = { codex: week(0, 3 * DAY), grok: week(0, 3 * DAY) };
     await Promise.all(Array.from({ length: 10 }, () => save()));
@@ -415,6 +425,12 @@ describe("a saved task started by hand", () => {
     expect([started(), saved()]).toEqual([[["1", "codex"]], []]);
     router.startSaved("1");
     expect(started()).toHaveLength(1);
+  });
+
+  it("stays saved and says why when its move cannot be stored", () => {
+    canStore = false;
+    router.startSaved("1");
+    expect([started(), saved(), router.snapshot(), holds()]).toEqual([[], ["1"], [], [{ kind: "unsaved" }]]);
   });
 
   it("waits in the queue for a busy agent", async () => {
