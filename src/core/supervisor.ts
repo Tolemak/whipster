@@ -1,6 +1,7 @@
 import type { Answer } from "./history.ts";
 import { asString } from "./json.ts";
 import { isInside, isSafeCall } from "./policy.ts";
+import { quietly } from "./quietly.ts";
 import type { Counter } from "./shift.ts";
 import { applyTasks, openTasks } from "./tasks.ts";
 import type { AgentEvent, Approval, Choice, Reply, RoleText, Session, Settings, Snapshot, Task } from "./types.ts";
@@ -192,7 +193,7 @@ export class Supervisor {
           const tasks = applyTasks(session.tasks, event.toolName, event.toolInput, event.toolResponse);
           const delivered = doneCount(tasks) - doneCount(session.tasks);
           if (session.whips > 0 && delivered > 0) {
-            this.options.onCount("delivered", delivered);
+            this.count("delivered", delivered);
           }
           this.save({ ...session, state: "working", tasks, whippedAt: null });
         } else {
@@ -249,7 +250,7 @@ export class Supervisor {
     this.openings.delete(id);
     this.silences.delete(id);
     if (this.sessions.delete(id)) {
-      this.options.onChange();
+      this.changed();
     }
   }
 
@@ -261,8 +262,8 @@ export class Supervisor {
     if (choice === "pass") {
       item.resolve(NONE);
     } else {
-      this.options.onCount(choice === "allow" ? "allowed" : "denied", 1);
       item.resolve(choice === "allow" ? { type: "allow" } : { type: "deny", message: "Denied by the user in Whipster." });
+      this.count(choice === "allow" ? "allowed" : "denied", 1);
     }
   }
 
@@ -341,8 +342,16 @@ export class Supervisor {
       this.options.onForget?.(id);
     }
     if (changed) {
-      this.options.onChange();
+      this.changed();
     }
+  }
+
+  private changed(): void {
+    quietly(this.options.onChange);
+  }
+
+  private count(counter: Counter, amount: number): void {
+    quietly(() => this.options.onCount(counter, amount));
   }
 
   private crack(id: string): void {
@@ -384,7 +393,7 @@ export class Supervisor {
 
   private save(session: Session): void {
     this.sessions.set(session.id, session.failure !== undefined && session.state !== "waiting" ? { ...session, failure: undefined } : session);
-    this.options.onChange();
+    this.changed();
   }
 
   private async permission(session: Session, event: AgentEvent, signal?: AbortSignal): Promise<Reply> {
@@ -396,7 +405,7 @@ export class Supervisor {
     }
     const own = OWN_TOOLS.test(event.toolName);
     if (own || isSafeCall(event.toolName, event.toolInput, session.cwd, settings.rules)) {
-      this.options.onCount("auto", 1);
+      this.count("auto", 1);
       this.save({ ...session, state: "working" });
       return { type: "allow" };
     }
@@ -405,9 +414,9 @@ export class Supervisor {
 
   private async ask(session: Session, question: Question, waitMs: number, signal?: AbortSignal): Promise<Reply> {
     const isGuest = question.handover && !this.sessions.has(session.id);
-    const mark = (state: Session["state"]) => (isGuest ? this.options.onChange() : this.save({ ...session, state }));
+    const mark = (state: Session["state"]) => (isGuest ? this.changed() : this.save({ ...session, state }));
     if (this.options.headless === true) {
-      this.options.onCount("denied", 1);
+      this.count("denied", 1);
       mark("working");
       return { type: "deny", message: NOBODY_TO_ASK };
     }
@@ -437,7 +446,7 @@ export class Supervisor {
     if (current !== undefined && reply.type !== "none") {
       this.save({ ...current, state: "working" });
     } else {
-      this.options.onChange();
+      this.changed();
     }
     return reply;
   }
@@ -471,7 +480,7 @@ export class Supervisor {
     if (!session.armed) {
       this.crack(session.id);
     }
-    this.options.onCount("whips", 1);
+    this.count("whips", 1);
     this.save({ ...session, state: "working", armed: false, whips: session.whips + 1, whippedAt: this.options.now() });
     return { type: "continue", reason: whipReason(session) };
   }

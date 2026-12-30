@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
 import { currentLimits, LIMITS_EVERY_MS, retainReadings, validReadings, type Readings } from "../src/core/limits.ts";
+import { quietly } from "../src/core/quietly.ts";
 import { Router } from "../src/core/router.ts";
 import { addToShift, currentShift, type Counter } from "../src/core/shift.ts";
 import { Supervisor } from "../src/core/supervisor.ts";
@@ -34,7 +35,7 @@ import { ConfigFile } from "./config.ts";
 import { settleChange, startJob } from "./jobs.ts";
 import { ProjectNames } from "./projects.ts";
 import { createBridgeServer, dropSession, forgetClosed, listen, screenSpawn } from "./server.ts";
-import { readJson, TaskFile, writeJson } from "./store.ts";
+import { keeper, readJson, TaskFile, writeJson } from "./store.ts";
 import { foreignRows, parseLedger, parsePrices, recordUsage, reportOf, type Prices, type UsageReport } from "../src/core/usage.ts";
 import { readCcSwitch, readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs, type LoggedClient } from "./usage.ts";
 import { loginPath } from "./shell-path.ts";
@@ -71,6 +72,11 @@ const runsFolder = join(places.data, "runs");
 
 const config = new ConfigFile(places.data, places.bridge);
 let shift = currentShift(readStored(shiftFile), Date.now());
+const saveShift = keeper(shiftFile, () => shift, undefined, (problem) => {
+  if (problem !== null) {
+    console.error(`${shiftFile} could not be saved: ${problem}`);
+  }
+});
 let connected = connections(places.home);
 let readings: Readings = {};
 let prices: Prices = {};
@@ -124,7 +130,7 @@ const router: Router = new Router({
   launch: (job, finish, onPlace) => {
     if (job.judges) {
       judges.set(job.id, { client: job.client, startedAt: Date.now() });
-      broadcast();
+      quietly(broadcast);
     }
     return startJob(
       job,
@@ -163,7 +169,7 @@ function readStored(path: string): unknown {
 
 function count(counter: Counter, amount: number): void {
   shift = addToShift(shift, counter, amount, Date.now());
-  writeJson(shiftFile, shift);
+  saveShift();
 }
 
 function limits(): AppState["limits"] {
@@ -465,6 +471,10 @@ async function start(): Promise<void> {
   const port = await listen(createBridgeServer({ bindings: join(places.data, "sessions.json"), supervisor, windows, router, token, bridgeHash, onTurnEnd }));
   writeJson(join(places.data, "bridge.json"), { port, token });
   registerIpc();
+  app.on("before-quit", () => {
+    taskFile.save();
+    saveShift();
+  });
   if (!headless) {
     createTray();
     cat = new CatWindow(preload, join(root, "dist", "cat.html"));

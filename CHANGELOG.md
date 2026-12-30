@@ -28,6 +28,8 @@
 - Accepting a change no longer deletes a folder that the agent made a Git repository of its own, with `git clone` or `git init`. Git keeps only a link to such a folder, so Whipster refuses to accept the change and names the folder. After a rejection the worktree stays, and the message says where. A submodule that did not change is no obstacle.
 - A background agent counts as out of its limit only when its own result or its last error line says so. Words such as "too many requests" in the output of a test, or a file named `rate_limit`, no longer count, and neither does a warning that a limit is near. A last line such as `HTTP 429 Too Many Requests` counts.
 - Stopping an agent while it waits in a router tool, for example with Esc, now ends the wait at once. Until now the call lived on for up to 4 minutes and could swallow a report or a task, or send a task that you approved after the stop. Start a new session to load the current bridge.
+- Your **Allow** or **Deny**, an automatic approval and a report reach the agent also when the numbers of the shift, a remembered check or the panel cannot be updated, for example on a full disk. Until now the decision could get lost. The numbers are saved again later.
+- When many tasks wait for a limit reset, a new reading saves and shows them once instead of once per task.
 
 ## 0.2.0 - 2026-12-24
 

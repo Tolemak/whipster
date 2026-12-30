@@ -27,6 +27,7 @@ import { asArray, asObject, asString, type JsonObject } from "./json.ts";
 import { canOverride, decidedOutcome, describeCheck, isOpen, OVERRIDE_LIMIT, parseRating, parseTasks, ratedByDecision, shorten, TEXT_LIMIT, TITLE_LIMIT, trimmed, type RouterTask } from "./ledger.ts";
 import { clientOf, currentLimits, limitsAfter, type Limits } from "./limits.ts";
 import { isInside } from "./policy.ts";
+import { quietly } from "./quietly.ts";
 import { canDelegate, modeOf, verdictIn, type Job, type JobResult, type Runners } from "./runners.ts";
 import type { Client, RoleText, Session, Source } from "./types.ts";
 
@@ -286,6 +287,8 @@ export class Router {
   private readonly asking = new Set<string>();
   private wake?: ReturnType<typeof setTimeout> | undefined;
   private held = false;
+  private batches = 0;
+  private hasNews = false;
   private asleep: boolean;
   private readonly options: RouterOptions;
 
@@ -302,7 +305,7 @@ export class Router {
     });
     this.asleep = this.tasks.some(isWaiting);
     if (found.some(isOpen)) {
-      queueMicrotask(options.onChange);
+      queueMicrotask(() => quietly(options.onChange));
     }
   }
 
@@ -367,7 +370,7 @@ export class Router {
 
   keepLocal(session: Session, reason: string): void {
     this.remember({ kept: [...this.history.kept, { at: this.options.now(), source: session.source, reason: shorten(reason, REASON_LIMIT) }] });
-    this.options.onChange();
+    this.changed();
   }
 
   release(sessionId: string): void {
@@ -414,14 +417,16 @@ export class Router {
   }
 
   private leave(sessionId: string, end: () => void): void {
-    this.held = true;
-    try {
-      end();
-    } finally {
-      this.held = false;
-    }
-    this.renew(sessionId);
-    this.dispatch();
+    this.batch(() => {
+      this.held = true;
+      try {
+        end();
+      } finally {
+        this.held = false;
+      }
+      this.renew(sessionId);
+      this.dispatch();
+    });
   }
 
   limitHit(sessionId: string): void {
@@ -497,12 +502,14 @@ export class Router {
       return;
     }
     const now = this.options.now();
-    for (const { id } of this.tasks.filter((task) => task.background && task.state === "queued")) {
-      const task = this.find(id);
-      if (task?.state === "queued" && !(this.asleep && isWaiting(task))) {
-        this.dispatchTask(task, this.moment());
+    this.batch(() => {
+      for (const { id } of this.tasks.filter((task) => task.background && task.state === "queued")) {
+        const task = this.find(id);
+        if (task?.state === "queued" && !(this.asleep && isWaiting(task))) {
+          this.dispatchTask(task, this.moment());
+        }
       }
-    }
+    });
     this.scheduleWake(now);
   }
 
@@ -841,7 +848,7 @@ export class Router {
       }
     }
     if (remembers) {
-      this.options.rememberCheck(place.cwd, allowed);
+      quietly(() => this.options.rememberCheck(place.cwd, allowed));
     }
     this.checkOpen(session);
     if (manager !== undefined) {
@@ -943,7 +950,7 @@ export class Router {
     }
     const at = this.options.now();
     this.remember({ answers: [...this.history.answers, { at, answer, ms: at - asked }] });
-    this.options.onChange();
+    this.changed();
     if (answer === "deny") {
       throw new RouterError("The user did not approve passing this task on. Do not send it again unless the user asks.");
     }
@@ -1095,6 +1102,7 @@ export class Router {
       }
     };
     this.unfinished.add(task.id);
+    this.flush();
     this.running.set(task.id, this.options.launch(job, (result) => this.ended(task.id, result), onPlace));
   }
 
@@ -1677,8 +1685,39 @@ export class Router {
     const isWhole = failure === null || canOverride({ failure, stopReason: task.stopReason });
     const text = shorten(isWhole ? result : joined(result, task.result));
     this.settled({ ...task, waitUntil: undefined, state, failure, decision: failure === null ? task.decision : null, result: text, endedAt: this.options.now() });
-    stop?.();
+    if (stop !== undefined) {
+      this.flush();
+      stop();
+    }
     this.dispatch();
+  }
+
+  /** Saves and shows all changes of one pass together. The pass is synchronous, so no answer leaves before the save. */
+  private batch(pass: () => void): void {
+    this.batches += 1;
+    try {
+      pass();
+    } finally {
+      this.batches -= 1;
+      if (this.batches === 0) {
+        this.flush();
+      }
+    }
+  }
+
+  private changed(): void {
+    this.hasNews = true;
+    if (this.batches === 0) {
+      this.flush();
+    }
+  }
+
+  /** Called also inside a pass, before an agent starts or stops, so that the file never lags behind a real process. */
+  private flush(): void {
+    if (this.hasNews) {
+      this.hasNews = false;
+      quietly(this.options.onChange);
+    }
   }
 
   private replace(next: RouterTask): void {
@@ -1687,7 +1726,7 @@ export class Router {
 
   private update(tasks: readonly RouterTask[]): void {
     this.tasks = tasks;
-    this.options.onChange();
+    this.changed();
     const waiting = Array.from(this.waiters);
     waiting.forEach((attempt) => attempt());
   }

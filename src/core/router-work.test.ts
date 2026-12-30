@@ -758,6 +758,127 @@ describe("a task that its agent does not finish", () => {
     expect((await send()).text).not.toContain("Too many");
   });
 
+  describe("saving", () => {
+    const onChange = vi.fn<() => void>();
+    let kept: readonly RouterTask[];
+    const save = () => {
+      kept = parseTasks(asObject(JSON.parse(JSON.stringify(router.saved()))).tasks);
+    };
+    const statesOf = (tasks: readonly RouterTask[]) => tasks.map(({ id, state, waitUntil }) => [id, state, waitUntil]);
+    const line = async (count: number) => {
+      limits = { codex: exhausted(now + 60_000) };
+      await Promise.all(Array.from({ length: count }, () => send({ to: "codex" })));
+      onChange.mockClear();
+    };
+
+    beforeEach(() => {
+      turbo = true;
+      kept = [];
+      onChange.mockReset().mockImplementation(save);
+      router = open(undefined, onChange);
+    });
+
+    afterEach(() => {
+      router.stopAll();
+      vi.restoreAllMocks();
+    });
+
+    it("saves once when 80 waiting tasks get a new reset time", async () => {
+      await line(80);
+      limits = { codex: exhausted(now + 90_000) };
+      router.dispatch();
+      expect(router.snapshot().filter(({ waitUntil }) => waitUntil === now + 90_000)).toHaveLength(80);
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(statesOf(kept)).toEqual(statesOf(router.snapshot()));
+      router.dispatch();
+      expect(onChange).toHaveBeenCalledTimes(1);
+    });
+
+    it("saves once when 80 waiting tasks run out of time", async () => {
+      await line(80);
+      now += DAY + 1;
+      router.dispatch();
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(statesOf(kept)).toEqual(statesOf(router.snapshot()));
+      expect(kept.every(({ state }) => state === "failed")).toBe(true);
+    });
+
+    it("saves once when the session of 80 waiting tasks is gone", async () => {
+      await line(80);
+      leave();
+      expect(onChange).toHaveBeenCalledTimes(1);
+      expect(statesOf(kept)).toEqual(statesOf(router.snapshot()));
+      expect(kept.every(({ state }) => state === "failed")).toBe(true);
+    });
+
+    it("has a task on disk as working before its agent starts, and never saves an older state later", async () => {
+      await line(12);
+      const working: number[] = [];
+      onChange.mockImplementation(() => {
+        save();
+        working.push(kept.filter(({ state }) => state === "working").length);
+      });
+      const early: string[] = [];
+      launch.mockImplementation(({ id }) => {
+        if (kept.find((task) => task.id === id)?.state !== "working") {
+          early.push(id);
+        }
+        return () => {};
+      });
+      now += 60_000;
+      limits = {};
+      router.dispatch();
+      expect(clients()).toHaveLength(12);
+      expect(early).toEqual([]);
+      expect(working).toEqual(working.toSorted((a, b) => a - b));
+      expect(working.at(-1)).toBe(12);
+    });
+
+    it("has a new task, its report and a decision on disk before the answer", async () => {
+      expect((await send({ check: "npm test" })).error).toBe(false);
+      expect(kept[0]?.state).toBe("working");
+      end(0, { place: "C:/runs/a" });
+      expect(kept[0]).toMatchObject({ state: "done", decision: "wait" });
+      await read();
+      expect(kept[0]?.returned).toBe(true);
+      await decide("accept");
+      expect(kept[0]?.decision).toBe("accept");
+    });
+
+    it("saves what changed when a pass stops with an error", async () => {
+      await line(2);
+      now += 60_000;
+      limits = {};
+      launch.mockImplementationOnce(() => {
+        throw new Error("no launch");
+      });
+      expect(() => router.dispatch()).toThrow("no launch");
+      expect(statesOf(kept)).toEqual(statesOf(router.snapshot()));
+    });
+
+    it("still hands over a task and its report when saving or the panel fails", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      onChange.mockImplementation(() => {
+        throw new Error("Object has been destroyed");
+      });
+      expect((await send()).error).toBe(false);
+      end(0, { report: "All done" });
+      expect(await read()).toContain("All done");
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining("Object has been destroyed"));
+    });
+
+    it("still sends a task the user approved when its check cannot be remembered", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      routing = flow({ decider: "user" });
+      rememberCheck.mockImplementationOnce(() => {
+        throw new Error("EBUSY: config.json is locked");
+      });
+      expect((await send({ check: "npm test" })).error).toBe(false);
+      expect(clients()).toHaveLength(1);
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining("EBUSY"));
+    });
+  });
+
   describe("when the last reading is older than the limit the agent reports", () => {
     beforeEach(() => {
       limits = { codex: 15 };
