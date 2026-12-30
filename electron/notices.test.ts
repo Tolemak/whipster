@@ -3,7 +3,7 @@ import { parseRouting } from "../src/core/flow.ts";
 import { normalize } from "../src/core/normalize.ts";
 import { parseSettings } from "../src/core/settings.ts";
 import { Supervisor } from "../src/core/supervisor.ts";
-import type { AppState } from "../src/core/types.ts";
+import type { AppState, Written } from "../src/core/types.ts";
 import { MESSAGES } from "../src/i18n.ts";
 import { notices } from "./notices.ts";
 
@@ -77,7 +77,7 @@ it("follows a session through a failure, a refresh, new work and a plain wait", 
   const { error, waiting } = MESSAGES.en.alerts;
   await fire("UserPromptSubmit");
   expect(await fire("StopFailure", "server_error")).toEqual([error]);
-  supervisor.refresh(() => 0);
+  supervisor.refresh(() => undefined);
   expect(read()).toEqual([]);
   expect(await fire("UserPromptSubmit")).toEqual([]);
   expect(await fire("StopFailure", "server_error")).toEqual([error]);
@@ -91,7 +91,7 @@ describe("silence and long waits", () => {
 
   function desk() {
     const settings = parseSettings({});
-    const written = new Map<string, number>();
+    const written = new Map<string, Written>();
     const seen: string[] = [];
     let now = 1000;
     let next = notices();
@@ -102,7 +102,7 @@ describe("silence and long waits", () => {
     const supervisor: Supervisor = new Supervisor({ settings: () => settings, onChange: read, onCount: () => undefined, now: () => now, waitMs: 50 });
     const skip = (minutes: number) => {
       now += minutes * MINUTE;
-      supervisor.refresh((path) => written.get(path) ?? 0);
+      supervisor.refresh((path) => written.get(path));
     };
     read();
     return {
@@ -120,7 +120,7 @@ describe("silence and long waits", () => {
           skip(1);
         }
       },
-      write: () => written.set("/s", now),
+      write: (size = now) => written.set("/s", { size, at: now }),
       restart: () => {
         next = notices();
         read();
@@ -239,6 +239,44 @@ describe("silence and long waits", () => {
     pass(5);
     expect(take()).toEqual([silent]);
     pass(5);
+    expect(take()).toEqual([overdue]);
+  });
+
+  it.each([4, -4])("sends nothing right after a gap of %i minutes in the clock", async (gap) => {
+    const { fire, pass, skip, take } = desk();
+    await fire("UserPromptSubmit", "a");
+    await fire("Notification", "b");
+    pass(9);
+    skip(gap);
+    expect(take()).toEqual([waiting]);
+    pass(1);
+    expect(take()).toEqual([silent]);
+    pass(4);
+    skip(gap);
+    expect(take()).toEqual([]);
+    pass(1);
+    expect(take()).toEqual([overdue]);
+  });
+
+  it("counts on when the transcript is touched without new content", async () => {
+    const { fire, pass, write, take } = desk();
+    await fire("Notification");
+    write(100);
+    pass(10);
+    write(100);
+    pass(5);
+    expect(take()).toEqual([waiting, overdue]);
+  });
+
+  it.each([["grew", 101], ["was replaced by a smaller one", 99]])("starts the count again when the transcript %s", async (_what, size) => {
+    const { fire, pass, write, take } = desk();
+    await fire("Notification");
+    write(100);
+    pass(10);
+    write(size);
+    pass(14);
+    expect(take()).toEqual([waiting]);
+    pass(1);
     expect(take()).toEqual([overdue]);
   });
 });

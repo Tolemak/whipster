@@ -333,7 +333,7 @@ describe("router over MCP", () => {
     skew = 13 * 60 * 60_000;
     await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
     expect(router.snapshot()[0]?.state).toBe("queued");
-    supervisor.refresh(() => 0);
+    supervisor.refresh(() => undefined);
     expect(supervisor.snapshot().sessions.map(({ source }) => source)).toEqual(["claude-desktop"]);
     expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "closed" });
   });
@@ -354,7 +354,7 @@ describe("router over MCP", () => {
       isClosed.mockRestore();
       const tracked = vi.spyOn(windows, "isTracked").mockReturnValue(false);
       skew = 13 * 60 * 60_000;
-      supervisor.refresh(() => 0);
+      supervisor.refresh(() => undefined);
       tracked.mockRestore();
       expect(supervisor.snapshot().sessions).toEqual([]);
       expect(["ended", "closed", "silent"].map(isTracked)).toEqual([false, false, false]);

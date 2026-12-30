@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { liveAgents } from "./live.ts";
 import { normalize } from "./normalize.ts";
 import { parseSettings } from "./settings.ts";
-import { localReason, Supervisor, WHIP_PREFIX } from "./supervisor.ts";
-import type { Reply, Settings } from "./types.ts";
+import { localReason, REFRESH_EVERY_MS, Supervisor, WHIP_PREFIX } from "./supervisor.ts";
+import type { Reply, Settings, Written } from "./types.ts";
 
 const WAIT_MS = 50;
 const ID = "claude-desktop:s1";
@@ -295,9 +295,9 @@ describe("silence", () => {
   it("flags a working agent whose transcript stopped growing", async () => {
     await fire("UserPromptSubmit", { transcript_path: "/log" });
     now += 12 * MINUTE;
-    supervisor.refresh(() => 0);
+    supervisor.refresh(() => undefined);
     expect(session()?.quietMinutes).toBe(12);
-    supervisor.refresh(() => now - MINUTE);
+    supervisor.refresh(() => ({ size: 1, at: now - MINUTE }));
     expect(session()?.quietMinutes).toBe(0);
     await fire("UserPromptSubmit");
     expect(session()).toMatchObject({ quietMinutes: 0, transcript: "/log" });
@@ -306,11 +306,11 @@ describe("silence", () => {
   it("ignores finished agents and tools without a transcript", async () => {
     await fire("UserPromptSubmit");
     now += 30 * MINUTE;
-    supervisor.refresh(() => 0);
+    supervisor.refresh(() => undefined);
     expect(session()?.quietMinutes).toBe(0);
     await fire("Stop", { transcript_path: "/log" });
     now += 30 * MINUTE;
-    supervisor.refresh(() => 0);
+    supervisor.refresh(() => undefined);
     expect(session()?.quietMinutes).toBe(0);
   });
 });
@@ -374,7 +374,7 @@ describe("sessions", () => {
     await fire("SessionStart");
     now += 13 * 60 * 60 * 1000;
     await fire("SessionStart", { session_id: "s2" });
-    supervisor.refresh(() => 0);
+    supervisor.refresh(() => undefined);
     expect(supervisor.snapshot().sessions.map(({ id }) => id)).toEqual(["claude-desktop:s2"]);
   });
 });
@@ -382,16 +382,16 @@ describe("sessions", () => {
 describe("inactivity", () => {
   const MINUTE = 60_000;
   const HOUR = 60 * MINUTE;
-  const STEP = 4 * MINUTE;
+  const STEP = 2 * MINUTE;
   const alive = new Set<string>();
   const tasked = new Set<string>();
   const onForget = vi.fn<(id: string) => void>();
   const other = () => supervisor.snapshot().sessions.find(({ id }) => id === "claude-desktop:s2");
 
-  function pass(time: number, activityAt: () => number = () => 0): void {
+  function pass(time: number, writtenAt: () => Written | undefined = () => undefined): void {
     for (let passed = 0; passed < time; passed += STEP) {
       now += STEP;
-      supervisor.refresh(activityAt);
+      supervisor.refresh(writtenAt);
     }
   }
 
@@ -447,7 +447,7 @@ describe("inactivity", () => {
 
   it("keeps a session whose transcript still grows", async () => {
     await fire("UserPromptSubmit", { transcript_path: "/log" });
-    pass(20 * HOUR, () => now - MINUTE);
+    pass(20 * HOUR, () => ({ size: now, at: now - MINUTE }));
     expect(session()).toMatchObject({ inactive: false, quietMinutes: 0 });
   });
 
@@ -474,17 +474,17 @@ describe("inactivity", () => {
     await fire("Stop", { session_id: "s2" });
     pass(HOUR);
     now += 8 * HOUR;
-    supervisor.refresh(() => 0);
+    supervisor.refresh(() => undefined);
     expect(session()).toMatchObject({ inactive: false, quietMinutes: 60 });
     expect(other()?.inactive).toBe(true);
     now += 14 * HOUR;
-    supervisor.refresh(() => 0);
+    supervisor.refresh(() => undefined);
     expect(session()?.inactive).toBe(false);
     expect(other()).toBeUndefined();
     pass(2 * HOUR);
     expect(session()?.inactive).toBe(true);
     now += 8 * HOUR;
-    supervisor.refresh(() => 0);
+    supervisor.refresh(() => undefined);
     expect(session()?.inactive).toBe(true);
   });
 
@@ -513,12 +513,30 @@ describe("inactivity", () => {
     for (let round = 0; round < 3; round += 1) {
       pass(32 * MINUTE);
       now += 8 * HOUR;
-      supervisor.refresh(() => 0);
+      supervisor.refresh(() => undefined);
     }
-    pass(20 * MINUTE);
+    pass(22 * MINUTE);
     expect(session()?.inactive).toBe(false);
     pass(STEP);
     expect(session()?.inactive).toBe(true);
+  });
+
+  it("counts a gap of a few checks, but not a longer one", async () => {
+    await fire("UserPromptSubmit", { transcript_path: "/log" });
+    pass(10 * MINUTE);
+    now += 4 * REFRESH_EVERY_MS;
+    supervisor.refresh(() => undefined);
+    expect(session()?.quietMinutes).toBe(12);
+    now += 4 * REFRESH_EVERY_MS + 1;
+    supervisor.refresh(() => undefined);
+    expect(session()?.quietMinutes).toBe(12);
+  });
+
+  it("forgets a dead session whose transcript is only touched", async () => {
+    await fire("UserPromptSubmit", { transcript_path: "/log" });
+    supervisor.refresh(() => ({ size: 1, at: now }));
+    pass(12 * HOUR, () => ({ size: 1, at: now }));
+    expect(session()).toBeUndefined();
   });
 
   it("does not count sleep against a session that holds a task", async () => {
@@ -526,20 +544,20 @@ describe("inactivity", () => {
     await fire("Stop");
     pass(HOUR);
     now += 60 * HOUR;
-    supervisor.refresh(() => 0);
+    supervisor.refresh(() => undefined);
     expect(session()?.inactive).toBe(false);
   });
 
   it.each([10, 20])("counts a transcript written at hour %i once when the clock goes back from hour 10 to 5", async (hour) => {
-    const activityAt = () => hour * HOUR;
+    const writtenAt = () => ({ size: 1, at: hour * HOUR });
     now = 10 * HOUR;
     await fire("UserPromptSubmit", { transcript_path: "/log" });
-    supervisor.refresh(activityAt);
+    supervisor.refresh(writtenAt);
     now -= 5 * HOUR;
-    supervisor.refresh(activityAt);
-    pass(2 * HOUR - STEP, activityAt);
+    supervisor.refresh(writtenAt);
+    pass(2 * HOUR - STEP, writtenAt);
     expect(session()?.inactive).toBe(false);
-    pass(STEP, activityAt);
+    pass(STEP, writtenAt);
     expect(session()?.inactive).toBe(true);
   });
 
@@ -551,7 +569,7 @@ describe("inactivity", () => {
     expect(order()).toEqual(["claude-desktop:s2", ID]);
     now += 2 * MINUTE;
     const written = now - MINUTE;
-    supervisor.refresh((path) => (path === "/log" ? written : 0));
+    supervisor.refresh((path) => (path === "/log" ? { size: 1, at: written } : undefined));
     expect(order()).toEqual([ID, "claude-desktop:s2"]);
     expect(session()?.lastSeen).toBe(written);
   });
@@ -559,9 +577,9 @@ describe("inactivity", () => {
   it("still hides a finished session after the clock was set back", async () => {
     now = 10 * HOUR;
     await fire("Stop");
-    supervisor.refresh(() => 0);
+    supervisor.refresh(() => undefined);
     now -= 5 * HOUR;
-    supervisor.refresh(() => 0);
+    supervisor.refresh(() => undefined);
     expect(session()).toMatchObject({ lastSeen: now, inactive: false });
     pass(2 * HOUR);
     expect(session()?.inactive).toBe(true);
@@ -614,9 +632,9 @@ describe("a session out of its limit", () => {
   it("stays among the active sessions until the limit is back", async () => {
     await fire("StopFailure", { error: "rate_limit" });
     supervisor.checkLimits(spent(4 * 3_600_000));
-    supervisor.refresh(() => 0);
+    supervisor.refresh(() => undefined);
     now = 3 * 3_600_000;
-    supervisor.refresh(() => 0);
+    supervisor.refresh(() => undefined);
     expect(session()?.inactive).toBe(false);
   });
 });

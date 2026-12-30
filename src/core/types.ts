@@ -109,6 +109,12 @@ export interface Settings {
   readonly hideAtLogin: boolean;
 }
 
+/** The size of a transcript and the time of its last change. */
+export interface Written {
+  readonly size: number;
+  readonly at: number;
+}
+
 export interface Snapshot {
   readonly sessions: readonly Session[];
   readonly approvals: readonly Approval[];

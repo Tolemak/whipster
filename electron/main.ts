@@ -1,14 +1,14 @@
 import { limitNotices, notices, type Notice } from "./notices.ts";
 import { initialLang, isLang, type Lang } from "../src/i18n.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
 import { currentLimits, retainReadings, type Readings } from "../src/core/limits.ts";
 import { Router } from "../src/core/router.ts";
 import { addToShift, currentShift, type Counter } from "../src/core/shift.ts";
-import { Supervisor } from "../src/core/supervisor.ts";
+import { REFRESH_EVERY_MS, Supervisor } from "../src/core/supervisor.ts";
 import { checkLine, isAllowedCommand } from "../src/core/settings.ts";
 import { AUTHOR_URL, REPO_URL } from "../src/keys.ts";
 import { CLIENTS, type AppState, type Choice, type Client, type Source } from "../src/core/types.ts";
@@ -38,6 +38,7 @@ import { keeper, readJson, writeJson } from "./store.ts";
 import { foreignRows, parseLedger, parsePrices, recordUsage, reportOf, type Prices, type UsageReport } from "../src/core/usage.ts";
 import { readCcSwitch, readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs, type LoggedClient } from "./usage.ts";
 import { loginPath } from "./shell-path.ts";
+import { writtenAt } from "./transcript.ts";
 import { SessionWindows } from "./windows.ts";
 import { repoOfWorktree } from "./worktree.ts";
 
@@ -50,7 +51,6 @@ const LIMITS_EVERY_MS = 5 * 60_000;
 const USAGE_FOR_MS = 31 * 24 * 60 * 60_000;
 const PRICES_FOR_MS = 24 * 60 * 60_000;
 const PRICES_URL = "https://models.dev/api.json";
-const REFRESH_MS = 30_000;
 const headless = runsHeadless(process.argv);
 if (headless) {
   process.on("uncaughtException", (error) => {
@@ -223,10 +223,6 @@ function realPath(path: string): string | null {
   } catch {
     return null;
   }
-}
-
-function activityAt(path: string): number {
-  return statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0;
 }
 
 function tasksWithJudges(): AppState["tasks"] {
@@ -486,9 +482,9 @@ async function start(): Promise<void> {
   });
   setInterval(() => {
     forgetClosed({ supervisor, windows, router });
-    supervisor.refresh(activityAt);
+    supervisor.refresh(writtenAt);
     checkLimits();
-  }, REFRESH_MS);
+  }, REFRESH_EVERY_MS);
   setInterval(() => void refreshLimits(), LIMITS_EVERY_MS);
   setInterval(() => void usage().catch(() => {}), USAGE_EVERY_MS);
   if (headless) {
