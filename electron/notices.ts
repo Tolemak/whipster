@@ -117,17 +117,25 @@ export function notices(clock: () => number = Date.now) {
       const report = `report:${key}`;
       const subject = { name: task.title ?? task.id, project: task.project ?? task.fromSource };
       const isGone = !projects.has(senderOf(task, senders));
+      const isAskedNow = waitsForUser(task, routing) || (isWaiting(task) && isGone);
       const isAsked = seen?.has(decision) === true;
-      if (waitsForUser(task, routing) || (isWaiting(task) && isGone)) {
+      const left = `left:${key}`;
+      const hasLeft = seen?.has(left) === true || (isGone && (isAskedNow || isAsked));
+      if (hasLeft) {
+        active.add(left);
+      }
+      if (isAskedNow) {
         add(decision, noticeOf("change", subject, text.decisions.wait));
         remind(decision, seen === undefined ? (task.endedAt ?? 0) : now, subject, text.decisions.wait);
-      } else if (isAsked && (isWaiting(task) || (isGone && !isOpen(task)))) {
+      } else if (isAsked) {
         active.add(decision);
         const wait = waits.get(decision);
         if (wait !== undefined) {
           waiting.set(decision, wait);
         }
-      } else if (!isOpen(task) && !task.returned) {
+      }
+      const isTold = isAskedNow || (isAsked && (isWaiting(task) || hasLeft));
+      if (!isTold && !isOpen(task) && !task.returned) {
         const isLost = isGone && task.failure !== "closed";
         if (isLost || idle.has(task.from) || seen?.has(report) === true || seen === undefined) {
           add(report, noticeOf("report", subject, text.alerts.report));

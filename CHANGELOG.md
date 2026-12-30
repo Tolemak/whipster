@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- A task that waited for a limit reset and then ran gets a new 24 hours when that run ends. Until now a long run could use up the wait and close the task as not started.
+- A task that waited for a limit reset and then ran gets a new 24 hours when that run ends, at most five times when runs keep hitting a limit. Until now a long run could use up the wait and close the task as not started.
 - A checked change stays ready for your decision when Whipster crashes while another agent reviews it. Until now it could no longer be accepted.
 - After a planned quit, a task whose check may still be running is not started again beside it.
 - Whipster gives a notice about finished work whose lead session has ended, and one reminder about a change that waits there.

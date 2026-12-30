@@ -1375,6 +1375,85 @@ describe("a task that its agent does not finish", () => {
     expect(clients()).toHaveLength(2);
   });
 
+  describe("when the agent runs out of its limit after every wait", () => {
+    const place = "C:/runs/a";
+    const runOut = () => {
+      limits = { codex: exhausted(now + hour) };
+      end(launch.mock.calls.length - 1, { failure: "limit", stopReason: "limit", place, report: "out of limit" });
+    };
+    const waitAndRun = () => {
+      expect(router.snapshot()[0]).toMatchObject({ state: "queued", waitUntil: now + hour });
+      now += hour;
+      limits = {};
+      router.dispatch();
+      expect(router.snapshot()[0]?.state).toBe("working");
+    };
+    const waitTimes = (times: number) => {
+      for (let wait = 0; wait < times; wait += 1) {
+        runOut();
+        waitAndRun();
+      }
+    };
+    const ended = { state: "failed", failure: "limit", stopReason: "limit", decision: "wait", place, result: expect.stringMatching(/out of limit[^]*5 times/u) };
+
+    beforeEach(async () => {
+      await send({ to: "codex", check: "npm test" });
+    });
+
+    afterEach(() => {
+      router.stopAll();
+    });
+
+    it("ends the task after five new waits and keeps its worktree", () => {
+      waitTimes(5);
+      runOut();
+      expect(router.snapshot()[0]).toMatchObject(ended);
+      expect(clients()).toHaveLength(6);
+    });
+
+    it("keeps the count across a restart", () => {
+      waitTimes(3);
+      runOut();
+      restarted();
+      router.resume();
+      waitAndRun();
+      waitTimes(1);
+      runOut();
+      expect(router.snapshot()[0]).toMatchObject(ended);
+    });
+
+    it("starts the count again for a change sent back", async () => {
+      waitTimes(5);
+      end(5, { place });
+      await decide("redo", "Add prices");
+      waitTimes(5);
+      runOut();
+      expect(router.snapshot()[0]).toMatchObject(ended);
+      expect(clients()).toHaveLength(12);
+    });
+
+    it("loads a task from an older ledger without the count", () => {
+      waitTimes(1);
+      runOut();
+      const old: unknown = JSON.parse(JSON.stringify(router.saved(), (key, value: unknown) => (key === "waits" ? undefined : value)));
+      router.stopAll();
+      router = open(old);
+      router.resume();
+      waitAndRun();
+      waitTimes(5);
+      runOut();
+      expect(router.snapshot()[0]).toMatchObject(ended);
+    });
+  });
+
+  it("does not count a limit that passes the task to a free agent before any wait", async () => {
+    await send();
+    limits = { codex: exhausted(now + hour) };
+    end(0, { failure: "limit" });
+    expect(clients()).toEqual(["codex", "grok"]);
+    expect(router.snapshot()[0]).not.toHaveProperty("waits", 1);
+  });
+
   describe("when the agent fails after the reset and the next one is busy", () => {
     const failAfterReset = async () => {
       await send({ to: "grok" });

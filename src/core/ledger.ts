@@ -153,6 +153,8 @@ export interface RouterTask {
   readonly fromFolder?: string;
   readonly waitSince?: number | undefined;
   readonly waitUntil?: number | undefined;
+  /** How many times a run that hit a limit gave the task a new wait in this round. */
+  readonly waits?: number | undefined;
   readonly sentAt: number;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
@@ -276,6 +278,7 @@ function parseTask(value: unknown): RouterTask | null {
     ...(asString(raw.fromFolder) === "" ? {} : { fromFolder: asString(raw.fromFolder) }),
     waitSince: amount(raw.waitSince) ?? undefined,
     waitUntil: amount(raw.waitUntil) ?? undefined,
+    waits: amount(raw.waits) ?? undefined,
     sentAt: amount(raw.sentAt) ?? 0,
     startedAt: amount(raw.startedAt),
     endedAt: amount(raw.endedAt),

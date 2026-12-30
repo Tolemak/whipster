@@ -357,6 +357,36 @@ describe("finished work of a lead", () => {
     expect(see(null, { ...CHANGE, decision: "accept" })).toEqual([]);
   });
 
+  it.each(["working", "idle"])("says nothing more in the round when the lead comes back %s after the decision and leaves again", (lead) => {
+    const { see } = board();
+    const accepted = { ...CHANGE, decision: "accept" };
+    see(null, OPEN);
+    expect(see(null, CHANGE)).toEqual([WAITS]);
+    expect(see(null, accepted)).toEqual([]);
+    expect(see(lead, accepted)).toEqual([]);
+    expect(see(null, accepted)).toEqual([]);
+    expect(see(null, { ...CHANGE, rounds: 1 })).toEqual([WAITS]);
+  });
+
+  it("says nothing more when the lead is back before the decision and leaves after it", () => {
+    const { see } = board();
+    const accepted = { ...CHANGE, decision: "accept" };
+    see(null, OPEN);
+    expect(see(null, CHANGE)).toEqual([WAITS]);
+    expect(see("idle", accepted)).toEqual([]);
+    expect(see(null, accepted)).toEqual([]);
+  });
+
+  it("still tells about the unread report of a lead that stayed and went idle after the user decided", () => {
+    const next = notices(() => START);
+    const see = (lead: string, task: object) =>
+      next({ routing: USER_DECIDES, sessions: [{ id: "lead", source: "codex", state: lead, quietMinutes: 0 }], approvals: [], tasks: [{ ...task, ...PLACE }] } as unknown as AppState, "en").map(({ kind }) => kind);
+    see("working", OPEN);
+    expect(see("working", CHANGE)).toEqual(["change"]);
+    expect(see("working", { ...CHANGE, decision: "accept" })).toEqual([]);
+    expect(see("idle", { ...CHANGE, decision: "accept" })).toEqual(["report"]);
+  });
+
   it("says nothing about a task that was called off when its lead left, unless it left a change", () => {
     const { see } = board();
     see("working", OPEN);
