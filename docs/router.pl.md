@@ -73,7 +73,7 @@ Prośba o zgodę i odmowa podają słowo, które ją wywołało, i mówią, jak 
 
 ## Gdy sprawdzenie nie przejdzie
 
-Sprawdzenie, które ruszyło i się nie udało, mówi coś o zmianie. Sprawdzenie, które nie mogło ruszyć, nie mówi nic. Sprawdzenie, które trwało za długo, zostało przerwane, zanim było wiadomo, jak się skończy. Whipster rozróżnia te trzy wyniki w zadaniu, w raporcie, w zakładce Pulpit i w wynikach.
+Sprawdzenie, które ruszyło i się nie udało, mówi coś o zmianie. Sprawdzenie, które nie mogło ruszyć, nie mówi nic. Sprawdzenie, które trwało za długo, nie dało wyniku. Whipster rozróżnia te trzy wyniki w zadaniu, w raporcie, w zakładce Pulpit i w wynikach.
 
 | Wynik | Kiedy | Kolejna próba agenta |
 | --- | --- | --- |
@@ -83,6 +83,8 @@ Sprawdzenie, które ruszyło i się nie udało, mówi coś o zmianie. Sprawdzeni
 | **brak raportu końcowego** | agent skończył bez odpowiedzi i nie ma udanego sprawdzenia | jedna, przy wbudowanej komendzie |
 
 20 minut liczy się od startu sprawdzenia, bez czekania na wolne miejsce, i nie zmniejsza 90 minut agenta. Gdy miną, Whipster zatrzymuje sprawdzenie razem z programami, które uruchomiło, zostawia zmianę do decyzji i podaje w raporcie, jak długo sprawdzenie działało.
+
+Whipster nie zawsze może zatrzymać wszystko. W Windows znajduje programy sprawdzenia tylko, dopóki działa jego powłoka, a w każdym systemie program może się odłączyć. Gdy 2 sekundy po zatrzymaniu coś nadal trzyma wyjście sprawdzenia, raport mówi, że jakiś program może wciąż działać i zmieniać pliki. Czytaj zmianę dopiero, gdy ten program się skończy; jeśli sam się nie kończy, zakończ go. Do tego czasu Whipster nie przyjmuje ani nie odrzuca zmiany, nie daje jej agentowi do oceny i zostawia worktree. Whipster nie zauważy programu, który się odłączył i nie trzyma już wyjścia, a po restarcie nie pamięta o tych, które zostały.
 
 Whipster uznaje, że sprawdzenie nie ruszyło, tylko wtedy, gdy:
 

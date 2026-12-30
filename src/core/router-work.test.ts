@@ -1508,7 +1508,7 @@ describe("a decision about a change", () => {
     router = open(JSON.parse(JSON.stringify(router.saved())));
     expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "check-timeout", decision: "wait", ...changed });
     const text = await read();
-    expect(text).toContain("The check timed out and was stopped, so it has not passed.");
+    expect(text).toContain("The check timed out, so it has not passed.");
     expect(text).toContain("Failed step: npm test\nResult: ran out of time\nEnd of the output:\nwaiting");
     expect(text).toContain("accept needs override with your reason");
     expect(clients()).toEqual(["codex"]);

@@ -23,6 +23,21 @@ describe("the reason an agent gives for its end", () => {
   );
 });
 
+describe("a warning that a limit is near", () => {
+  it.each(["Usage limit is near", "Approaching your usage limit", "You are close to your rate limit", "Usage limit almost reached", "You have used 90% of your usage limit"])(
+    "is not a reached limit in %s",
+    (text) => {
+      expect(statedReason(text)).toBeNull();
+    },
+  );
+
+  it("does not hide a limit reached after it", () => {
+    expect(statedReason("Usage limit is near\nUsage limit reached")).toBe("limit");
+    expect(statedReason("Usage limit is near. Rate limit exceeded.")).toBe("limit");
+    expect(statedReason("Usage limit reached: 100% of your usage limit is used")).toBe("limit");
+  });
+});
+
 describe("the reason in the last error line of a failed agent", () => {
   it.each([
     "You hit your limit\ntokens used\n26 386",
@@ -32,6 +47,13 @@ describe("the reason in the last error line of a failed agent", () => {
     "\u001B[91m\u001B[1mError: \u001B[0mRate limit exceeded",
     "API Error: Rate limit reached",
     "Usage limit reached\nWarning: no last agent message",
+    "429 Too Many Requests",
+    "HTTP 429 Too Many Requests",
+    "HTTP/1.1 429 Too Many Requests\r\n",
+    "HTTP/2 429",
+    "status 429",
+    "status code: 429",
+    "Error: HTTP 429",
   ])("is a limit in %j", (stderr) => {
     expect(stderrReason(stderr)).toBe("limit");
   });
@@ -43,6 +65,15 @@ describe("the reason in the last error line of a failed agent", () => {
     "ERROR: cannot open src/rate_limit.ts",
     "tokens used\n12",
     "",
+    "FAIL shop > answers HTTP 429 Too Many Requests",
+    "✗ 429 Too Many Requests",
+    "HTTP 429 Too Many Requests > is retried",
+    "HTTP 429 too many requests.test.ts",
+    "status 429.test.ts",
+    "Error: cannot open src/status 429.ts",
+    "HTTP 4290",
+    "429 Too Many Requests\nERROR: stream disconnected",
+    "ERROR: usage limit is near",
   ])("is not a limit in %j", (stderr) => {
     expect(stderrReason(stderr)).toBeNull();
   });

@@ -73,7 +73,7 @@ The approval request and the refusal name the word that caused them and say how 
 
 ## When a check does not pass
 
-A check that ran and failed says something about the change. A check that could not run does not. A check that took too long was stopped before its result was known. Whipster keeps the three apart in the task, the report, the Dashboard tab and the results.
+A check that ran and failed says something about the change. A check that could not run does not. A check that took too long gave no result. Whipster keeps the three apart in the task, the report, the Dashboard tab and the results.
 
 | Outcome | When | Another try by the agent |
 | --- | --- | --- |
@@ -83,6 +83,8 @@ A check that ran and failed says something about the change. A check that could 
 | **no final report** | the agent ended without an answer and there is no passing check | one, with a built-in command |
 
 The 20 minutes start when the check starts, not while it waits for its place, and do not count against the 90 minutes of the agent. When they end, Whipster stops the check with the programs it started, keeps the change for a decision and says in the report how long the check ran.
+
+Whipster cannot always stop everything. On Windows it finds the programs of a check only while the shell of the check still runs, and on every system a program can detach itself. When something still holds the output of the check 2 seconds after the stop, the report says that a program may still run and change the files. Read the change only after that program has ended; if it does not end by itself, end it yourself. Until then Whipster does not accept or reject the change, does not let an agent judge it and keeps the worktree. Whipster does not notice a program that detached itself and no longer holds the output, and after a restart it does not remember the ones left behind.
 
 A check counts as one that could not run only when:
 

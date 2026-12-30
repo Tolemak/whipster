@@ -1008,7 +1008,7 @@ describe("App", () => {
       expect(shown()).toContain("Sprawdzenie nie przeszło");
       show({ failure: "check-timeout" });
       expect(shown()).toContain("sprawdzenie trwało za długo · zmiana czeka na decyzję");
-      expect(shown()).toContain("Sprawdzenie trwało za długo i zostało przerwane.");
+      expect(shown()).toContain("Sprawdzenie trwało za długo, więc nie dało wyniku.");
       expect(shown()).toContain("Przyjmij mimo to");
       show({ failure: "restart" });
       expect(button("Przyjmij").disabled).toBe(true);

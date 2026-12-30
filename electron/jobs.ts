@@ -25,11 +25,11 @@ import {
 import { duration } from "../src/ui/duration.ts";
 import { cannotRun, failureDetails, missingBash, OUTPUT_LIMIT, planCheck, withGitBash, withoutMarks, type Ended } from "./check.ts";
 import { ONLY_FROM_PATH, programOf, shellOf, systemProgram } from "./lookup.ts";
-import { statedReason, stderrReason } from "./stop-reason.ts";
+import { hasError, statedReason, stderrReason } from "./stop-reason.ts";
 
 const PATCH_LIMIT = 60_000;
 const TAIL = 3000;
-const NOT_STARTED = { ok: false, code: null, signal: null, problem: "", stdout: "", stderr: "", errors: "" } as const;
+const NOT_STARTED = { ok: false, code: null, signal: null, problem: "", stdout: "", stderr: "", errors: "", isLeft: false } as const;
 const LISTED = 40;
 const NAMED = 10;
 const ROUNDS = 2;
@@ -43,6 +43,7 @@ const PRIVATE = 0o700;
 const REMOVAL = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 } as const;
 const checks = { running: 0, waiting: new Set<() => void>() };
 const files = { running: 0, waiting: [] as (() => void)[] };
+const leftBehind = new Map<ChildProcess, string>();
 const applying = new Map<string, Promise<string>>();
 const noHooks = { folder: "" };
 const IS_WINDOWS = process.platform === "win32";
@@ -54,6 +55,8 @@ const REBUILT_FILE = /^(?:.+\.(?:pyc|pyo|tsbuildinfo)|\.(?:es|style)lintcache|\.
 const NO_REPOSITORY = /not a git repository \(or any/u;
 const STAYS: Removal = { isGone: false, note: "" };
 const UNVERIFIED = " Could not verify the files.";
+const LEFT =
+  "Whipster could not stop everything it started: a program may still run and change the files. Read the change only after that program has ended.";
 const DROPPED = /^(?:(?:CLAUDECODE|CLAUDE_CODE_|CLAUDE_PID|CODEX_THREAD_ID)|WHIPSTER_(?:RUN_TOKEN|DELEGATE)$)/iu;
 
 export interface JobOptions {
@@ -70,6 +73,8 @@ interface Outcome extends Ended {
   readonly ok: boolean;
   readonly signal: string | null;
   readonly errors: string;
+  /** Something still held its output after it was stopped, so a program may still run. */
+  readonly isLeft: boolean;
 }
 
 interface FiledResult extends JobResult {
@@ -133,11 +138,16 @@ class Clock {
   }
 }
 
-export function killTree(child: ChildProcess): void {
-  if (child.pid === undefined || (IS_WINDOWS && child.exitCode !== null)) {
+/**
+ * Stops the programs a child started, as far as the system can still find them. Windows finds them only through a child that still runs,
+ * and the id of one that ended may already belong to another program.
+ */
+export function killTree(child: ChildProcess, platform = process.platform): void {
+  const isWindows = platform === "win32";
+  if (child.pid === undefined || (isWindows && child.exitCode !== null)) {
     return;
   }
-  if (IS_WINDOWS) {
+  if (isWindows) {
     spawnSync(systemProgram("taskkill", process.env), ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, timeout: TASKKILL_LIMIT_MS });
     return;
   }
@@ -200,6 +210,7 @@ function execute(
   temp?: string,
   extra: NodeJS.ProcessEnv = {},
   onOutput?: (part: string) => void,
+  platform = process.platform,
 ): Promise<Outcome> {
   if (signal.aborted) {
     return Promise.resolve(NOT_STARTED);
@@ -220,18 +231,20 @@ function execute(
     let stderr = "";
     let closing: NodeJS.Timeout | undefined;
     const stop = () => {
-      killTree(child);
+      killTree(child, platform);
       closing = schedule(() => {
+        leftBehind.set(child, cwd);
+        child.once("close", () => leftBehind.delete(child));
         child.stdin.destroy();
-        child.stdout.destroy();
-        child.stderr.destroy();
-        end(child.exitCode, child.signalCode);
+        child.stdout.removeAllListeners("data").resume();
+        child.stderr.removeAllListeners("data").resume();
+        end(child.exitCode, child.signalCode, "", true);
       }, CLOSE_GRACE_MS);
     };
-    const end = (code: number | null, ending: string | null, problem = "") => {
+    const end = (code: number | null, ending: string | null, problem = "", isLeft = false) => {
       clearTimeout(closing);
       signal.removeEventListener("abort", stop);
-      resolve({ ok: code === 0, code, signal: ending, problem, stdout, stderr: problem || stderr.slice(-TAIL), errors: stderr });
+      resolve({ ok: code === 0, code, signal: ending, problem, stdout, stderr: problem || stderr.slice(-TAIL), errors: stderr, isLeft });
     };
     signal.addEventListener("abort", stop, { once: true });
     child.stdout.setEncoding("utf8").on("data", (part: string) => {
@@ -247,6 +260,8 @@ function execute(
     child.stdin.end(input);
   });
 }
+
+const isLeftIn = (place: string) => Array.from(leftBehind.values()).some((cwd) => isInside(cwd, place));
 
 async function inTurn<T>(signal: AbortSignal, check: () => Promise<T>): Promise<T> {
   if (checks.running >= CHECKS_AT_ONCE && !signal.aborted) {
@@ -274,7 +289,7 @@ function runCheck({ options, signal, temp }: Run, command: string, cwd: string):
   return inTurn(signal, async () => {
     const late = AbortSignal.timeout(Math.min(options.checkTimeoutMs ?? options.timeoutMs, options.timeoutMs));
     const since = performance.now();
-    const check = await execute(command, cwd, "", AbortSignal.any([signal, late]), temp);
+    const check = await execute(command, cwd, "", AbortSignal.any([signal, late]), temp, {}, undefined, options.platform);
     const timedOut = late.aborted && !signal.aborted;
     return { check: { ...check, ok: check.ok && !timedOut }, timedOut, ms: performance.now() - since };
   });
@@ -375,6 +390,9 @@ class GrokStream {
       const event = summaryOf(line);
       if (event === null) {
         this.plain = `${this.plain}\n${line}`.slice(-OUTPUT_LIMIT);
+        if (!this.failed && hasError(line)) {
+          this.cause = "";
+        }
         continue;
       }
       this.session = asString(event.sessionId) || this.session;
@@ -436,7 +454,7 @@ async function builtIn(run: Run, cwd: string, text: string, session = ""): Promi
     if (stream.turns) {
       stopReason = "max-turns";
     } else if (!ok || answer === "") {
-      stopReason = statedReason(stream.cause);
+      stopReason = stream.failed || !hasError(outcome.stderr) ? statedReason(stream.cause) : null;
     }
   } else if (job.client === "claude") {
     const result = claudeResult(parts);
@@ -618,6 +636,9 @@ async function snapshot(place: string, file: string, base?: string, inside = "")
 }
 
 async function writePatch(root: string, cwd: string, place: string, file: string): Promise<string> {
+  if (isLeftIn(place)) {
+    throw new Error("A program left behind by a stopped agent or check may still run and change the files. Decide again when it has ended.");
+  }
   if (canonical(await rootOf(place)) === canonical(root) || (await sharedOf(place)) !== (await sharedOf(root))) {
     throw new Error(`${place} is not a separate worktree of this project`);
   }
@@ -831,6 +852,9 @@ async function removeCopy(folder: string, root: string, place: string, platform 
   if (!isInside(place, folder)) {
     return STAYS;
   }
+  if (isLeftIn(place)) {
+    return { isGone: false, note: kept(place) };
+  }
   const ignored = await ignoredIn(place).catch(() => null);
   const warning = ignored === null ? UNVERIFIED : ignoredNote(ignored);
   const { isGone, note } = warning === "" ? await deleteCopy(root, place, platform) : { isGone: false, note: warning };
@@ -982,7 +1006,8 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
     const failed = timedOut ? "check-timeout" : "check";
     const unchecked = reason === null ? failed : "check-not-run";
     const failure = result.stopReason === "no-report" ? "no-report" : unchecked;
-    const ending = timedOut ? `timed out after ${duration(ms)} and was stopped.` : "failed.";
+    const stopped = check.isLeft ? `. ${LEFT}` : " and was stopped.";
+    const ending = timedOut ? `timed out after ${duration(ms)}${stopped}` : "failed.";
     const problem = reason === null ? ending : `could not run. ${reason}`;
     const exit = { ...check, stderr: check.errors, timedOut };
     return {

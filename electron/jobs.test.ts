@@ -414,6 +414,54 @@ describe("background jobs", () => {
       expect(existsSync(mark)).toBe(false);
     });
 
+    describe.each(["win32", "linux"] as const)("and leaves a program behind after its shell ended on %s", (platform) => {
+      const gate = () => join(home, "gate");
+      const lateOn = () => {
+        const child = join(home, "child.cjs");
+        const parent = join(home, "parent.cjs");
+        writeFileSync(child, `
+          const { existsSync, writeFileSync } = require("fs");
+          setInterval(() => {
+            if (!existsSync(${JSON.stringify(gate())})) return;
+            if (existsSync("cart.txt") && process.argv[2] === "write") writeFileSync("cart.txt", "late");
+            process.exit(0);
+          }, 50);
+          setTimeout(() => process.exit(0), 60000);
+        `);
+        writeFileSync(parent, `
+          const options = { detached: true, stdio: ["ignore", "inherit", "inherit"] };
+          require("child_process").spawn(process.execPath, [${JSON.stringify(child)}, process.argv[2]], options).unref();
+        `);
+        return (mode: string) => perform({ check: `node "${parent}" ${mode}` }, {}, 50_000, platform, 2000);
+      };
+      const settled = (place: string, verdict: "accept" | "reject") => settleChange(join(home, "runs"), shop, place, verdict);
+
+      afterEach(() => writeFileSync(gate(), ""));
+
+      it("says so and lets the change be read only after that program ended", async () => {
+        fakeCodex(work("cart.txt"));
+        const { failure, report, place } = await lateOn()("write");
+        expect(failure).toBe("check-timeout");
+        expect(report).toMatch(/attempt 1: timed out after \d+ s\. Whipster could not stop everything it started: a program may still run and change the files\./u);
+        expect(report).not.toContain("was stopped");
+        await expect(settled(place, "accept")).rejects.toThrow("may still run");
+        await expect(settled(place, "reject")).rejects.toThrow("may still run");
+        expect(await perform({ judges: true, place })).toMatchObject({ failure: "setup", report: expect.stringContaining("may still run") });
+        expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("old");
+        writeFileSync(gate(), "");
+        await vi.waitFor(async () => expect(await settled(place, "accept")).toContain("not committed"), { timeout: 20_000, interval: 200 });
+        expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("late");
+      });
+
+      it("keeps a worktree without changes", async () => {
+        fakeCodex('console.log("nothing to do");');
+        const { failure, report, place } = await lateOn()("idle");
+        expect(failure).toBe("check-timeout");
+        expect(report).toContain(`No files were changed. The worktree stays in ${place}`);
+        expect(existsSync(place)).toBe(true);
+      });
+    });
+
     it("gives the check its whole limit after an agent that used most of the task limit", async () => {
       fakeCodex(`${work("cart.txt")}setTimeout(() => {}, 3000);`);
       const check = 'node -e "setTimeout(() => {}, 4000)"';
@@ -673,6 +721,23 @@ describe("background jobs", () => {
     expect(await perform({ client: "grok" })).toMatchObject({ failure: "agent", stopReason: null });
     send({ type: "error", message: "Usage limit reached" }, { type: "diagnostic", message: "Closing" });
     expect(await perform({ client: "grok" })).toMatchObject({ failure: "limit", stopReason: "limit" });
+  });
+
+  it.each([
+    { name: "a warning before an error on stderr", said: "Usage limit is near", errors: "ERROR: Connection closed", stopReason: null },
+    { name: "a retried limit before an error on stderr", said: "Rate limit exceeded, retrying", errors: "ERROR: Connection closed", stopReason: null },
+    { name: "a retried limit before an error in plain output", said: "Rate limit exceeded, retrying", plain: "Connection closed", stopReason: null },
+    { name: "a warning and nothing else", said: "Usage limit is near", stopReason: null },
+    { name: "a warning before a limit on stderr", said: "Usage limit is near", errors: "HTTP 429 Too Many Requests", stopReason: "limit" },
+    { name: "a reached limit before a mere warning on stderr", said: "Usage limit reached", errors: "Warning: no last message", stopReason: "limit" },
+  ])("judges a failed Grok by its real error after $name", async ({ said, errors = "", plain = "", stopReason }) => {
+    fakeAgent("grok", `
+      console.log(${JSON.stringify(JSON.stringify({ type: "diagnostic", message: said }))});
+      console.log(${JSON.stringify(plain)});
+      console.error(${JSON.stringify(errors)});
+      process.exitCode = 1;
+    `);
+    expect(await perform({ client: "grok" })).toMatchObject({ failure: stopReason ?? "agent", stopReason });
   });
 
   it("shows what a command of your own says about the failed check, or else how the command ended", GIT_TIMEOUT, async () => {

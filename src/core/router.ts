@@ -181,7 +181,7 @@ function unproven({ failure }: RouterTask): string {
     case "check-not-run":
       return "The check could not run, so it says nothing about the change";
     case "check-timeout":
-      return "The check timed out and was stopped, so it has not passed";
+      return "The check timed out, so it has not passed";
     default:
       return "The check has not passed";
   }
