@@ -915,9 +915,21 @@ export class Router {
     });
   }
 
+  /** Drops a saved task. When that cannot be stored it stays in the list, because after a restart it would come back and start. */
   removeSaved(id: string): void {
+    const { backlog } = this;
+    this.dropSaved(id);
+    if (this.isStored()) {
+      this.prefixes.delete(id);
+      return;
+    }
+    this.backlog = backlog;
+    this.holds = new Map(this.holds).set(id, { kind: "unsaved" });
+    this.changed();
+  }
+
+  private dropSaved(id: string): void {
     this.backlog = this.backlog.filter((task) => task.id !== id);
-    this.prefixes.delete(id);
     this.changed();
   }
 
@@ -1443,7 +1455,8 @@ export class Router {
     this.backlog = [...this.backlog, task];
     this.changed();
     if (!this.isStored()) {
-      this.removeSaved(task.id);
+      this.dropSaved(task.id);
+      this.prefixes.delete(task.id);
       throw new RouterError(NOT_SAVED);
     }
     this.dispatch();

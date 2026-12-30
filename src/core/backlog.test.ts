@@ -433,6 +433,15 @@ describe("a saved task started by hand", () => {
     expect([started(), saved(), router.snapshot(), holds()]).toEqual([[], ["1"], [], [{ kind: "unsaved" }]]);
   });
 
+  it("stays in the list when its removal cannot be stored, and goes when it can", () => {
+    canStore = false;
+    router.removeSaved("1");
+    expect([saved(), holds()]).toEqual([["1"], [{ kind: "unsaved" }]]);
+    canStore = true;
+    router.removeSaved("1");
+    expect(saved()).toEqual([]);
+  });
+
   it("waits in the queue for a busy agent", async () => {
     routing = flow({ providers: ["codex"] }, { expiringHours: 0 });
     await send();

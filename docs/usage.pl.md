@@ -10,7 +10,7 @@ Zakładka **Zużycie i wyniki** pokazuje, ile zostało z każdego abonamentu i i
 - OpenCode nie udostępnia limitu, więc wpisujesz go ręcznie.
 - Przy limitach ustawiasz, kiedy router oszczędza agenta, a kiedy używa go najpierw ([wszystkie zasady](router.pl.md)):
   - **Pomijaj, gdy zostało najwyżej (%)**, domyślnie 10: agent, któremu zostało najwyżej tyle, jest pomijany.
-  - **Rezerwa tygodniowa (%)** (jeszcze nie w 0.2.0) dla Claude Code, Codexa i Groka, domyślnie pusta: agent, któremu zostało najwyżej tyle, jest ostatni, a limit tygodniowy, w Groku także miesięczny, blokuje go dopiero przy 0%.
-  - **Najpierw zużyj limit, który odnowi się w ciągu (h)** (jeszcze nie w 0.2.0), domyślnie 0 = wyłączone: zbiorniki „inteligentnie” wolą agenta, którego limit tygodniowy, w Groku także miesięczny, odnowi się tak szybko, a zostało co najmniej 30%, i same ruszają [zadania odłożone na później](router.pl.md#zadania-odłożone-na-później).
+  - **Rezerwa tygodniowa (%)** dla Claude Code, Codexa i Groka, domyślnie pusta: agent, któremu zostało najwyżej tyle, jest ostatni, a limit tygodniowy, w Groku także miesięczny, blokuje go dopiero przy 0%.
+  - **Najpierw zużyj limit, który odnowi się w ciągu (h)**, domyślnie 0 = wyłączone: zbiorniki „inteligentnie” wolą agenta, którego limit tygodniowy, w Groku także miesięczny, odnowi się tak szybko, a zostało co najmniej 30%, i same ruszają [zadania odłożone na później](router.pl.md#zadania-odłożone-na-później).
 - Tokeny są liczone z logów Claude Code i Codexa na tym komputerze. Sumy dzienne zostają nawet po usunięciu logów. Jeśli używasz cc-switch, czytana jest też jego lokalna baza.
 - Koszt to szacunek według cennika API pobieranego raz na dobę z [models.dev](https://models.dev), a nie kwota z abonamentu.

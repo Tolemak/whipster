@@ -1,3 +1,4 @@
+import manifest from "../package.json" with { type: "json" };
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
@@ -271,7 +272,7 @@ describe("router over MCP", () => {
       "{",
     ]);
     expect(replies).toHaveLength(4);
-    expect(replies.find(({ id }) => id === 1)).toMatchObject({ result: { protocolVersion: "2025-03-26" } });
+    expect(replies.find(({ id }) => id === 1)).toMatchObject({ result: { protocolVersion: "2025-03-26", serverInfo: { version: manifest.version } } });
     expect(JSON.stringify(replies.find(({ id }) => id === 1))).toContain("call list_agents before you start");
     expect(JSON.stringify(replies)).toContain("send_task");
     expect(replies.find(({ id }) => id === 2)).toMatchObject({

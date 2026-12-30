@@ -1,6 +1,6 @@
-import { mkdirSync } from "node:fs";
+import { cpSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectNames } from "./projects.ts";
 import { GIT_SETUP_MS, gitIn, makeHome, removeHome } from "./test-home.ts";
 
@@ -8,12 +8,20 @@ const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 describe("ProjectNames", () => {
   let home: string;
+  let template: string;
+
+  beforeAll(() => {
+    template = makeHome("projects-template");
+    gitIn(template, ["init", "-q", "--template="]);
+  }, GIT_SETUP_MS);
+
+  afterAll(() => removeHome(template));
 
   beforeEach(() => {
     home = makeHome("projects");
-    mkdirSync(join(home, "shop", "src"), { recursive: true });
-    gitIn(join(home, "shop"), ["init", "-q"]);
-  }, GIT_SETUP_MS);
+    cpSync(template, join(home, "shop"), { recursive: true });
+    mkdirSync(join(home, "shop", "src"));
+  });
 
   afterEach(() => removeHome(home));
 

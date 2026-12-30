@@ -1,3 +1,4 @@
+import manifest from "../package.json" with { type: "json" };
 import { spawn } from "node:child_process";
 import { createReadStream } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
@@ -128,7 +129,7 @@ function askTool(command: string, cwd: string, { hello, ready, ask }: Question):
   });
 }
 
-const ABOUT = { name: "whipster", title: "Whipster", version: "0.2.0" };
+const ABOUT = { name: "whipster", title: "Whipster", version: manifest.version };
 
 export async function readCodexLimit(cwd: string, command = "codex app-server"): Promise<Reading | null> {
   const result = await askTool(command, cwd, {
