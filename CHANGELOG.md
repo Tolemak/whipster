@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A task that waited for a limit reset and then ran gets a new 24 hours when that run ends. Until now a long run could use up the wait and close the task as not started.
+- A checked change stays ready for your decision when Whipster crashes while another agent reviews it. Until now it could no longer be accepted.
+- After a planned quit, a task whose check may still be running is not started again beside it.
+- Whipster gives a notice about finished work whose lead session has ended, and one reminder about a change that waits there.
+- The installers contain the licence texts of Whipster and of the libraries in the panel.
 - `npm run demo` starts its own Whipster and plays 60 seconds with made-up agents: a consent, a task passed on, its checked result and a switch to another agent near a usage limit. It works in a temporary folder and no longer needs Whipster open in another terminal.
 - **Waiting for you** holds and counts only what you decide: approvals and changes of pools where you decide. Changes left to an agent are in a closed list, **Undecided changes of agents**, where you can still decide about each one or reject all.
 - A reading task can work on an exact commit: `send_task` takes `commit`, a full or short hex SHA, and the agent reads it in a temporary worktree instead of the live folder.

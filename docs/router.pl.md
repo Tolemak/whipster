@@ -12,7 +12,7 @@ W zakładce **Router** tworzysz zbiorniki na zadania, np. testy, przegląd albo 
   - Gdy zadanie z komendą sprawdzającą zatrzyma limit, kolejny przebieg, tego samego lub innego agenta, pracuje dalej w tym samym worktree. Agent dowiaduje się z polecenia, że praca jest nieskończona, pochodzi z wcześniejszego przebiegu i trzeba ją najpierw przejrzeć. Na końcu i tak rusza całe sprawdzenie, a dopóki nie przejdzie, praca nie jest pokazywana jako gotowa zmiana.
   - Gdy tego worktree już nie ma albo nie da się go użyć, zadanie zaczyna się od nowa od ostatniego commita. Jeśli stary folder nadal istnieje, raport podaje, gdzie jest.
   - Agent z własną komendą w `commands` sam robi swój worktree, więc nie kontynuuje takiej pracy i nikt nie kontynuuje jego pracy.
-- Gdy wszystkim odpowiednim agentom w tle skończy się limit, także nowe zadanie może czekać na najbliższe znane odnowienie w ciągu 24 godzin od początku pierwszego oczekiwania. Wstrzymani agenci są pomijani. Bez znanego odnowienia w tym czasie Whipster odrzuca nowe zadania i kończy te w kolejce. Whipster kończy zadanie, które czeka dłużej niż 24 godziny, nawet jeśli limit odnowił się, gdy agent był zajęty. Oczekiwanie przetrwa restart i można je anulować. Zmiana odesłana do poprawki dostaje nowe 24 godziny.
+- Gdy wszystkim odpowiednim agentom w tle skończy się limit, także nowe zadanie może czekać na najbliższe znane odnowienie w ciągu 24 godzin od początku oczekiwania. Jeśli po oczekiwaniu agent podejmie pracę i jej nie dokończy, kolejne 24 godziny liczą się od końca tej próby. Nadal obowiązuje ta sama lista zatwierdzonych agentów. Wstrzymani agenci są pomijani. Bez znanego odnowienia w tym czasie Whipster odrzuca nowe zadania i kończy te w kolejce. Whipster kończy zadanie, które czeka dłużej niż 24 godziny, nawet jeśli limit odnowił się, gdy agent był zajęty. Oczekiwanie przetrwa restart i można je anulować. Zmiana odesłana do poprawki dostaje nowe 24 godziny.
   - Gdy agent zgłosi, że skończył mu się limit, Whipster najpierw ponownie odczytuje limity, najdłużej przez 40 sekund, i dopiero wtedy decyduje, co dalej z zadaniem.
   - Przed odnowieniem agent objęty limitem może zacząć zadanie tylko wtedy, gdy odczyt zrobiony po rozpoczęciu oczekiwania potwierdzi, że wystarczy mu limitu. Starszy wpis ręczny nie wystarczy. Po restarcie Whipster sprawdza limity przed wznowieniem kolejki.
   - Czekające zadania nie liczą się do otwartych zadań sesji. Whipster wstrzymuje przyjmowanie nowych zadań z sesji, gdy czeka co najmniej 16 jej zadań w trybie Normalnym lub 80 w Turbo. Wcześniej przyjęte zadania mogą dołączyć do kolejki także po przekroczeniu tego progu.
@@ -59,7 +59,7 @@ Agenci łączą się z routerem przez MCP i mają narzędzia `list_agents`, `sen
 
 Kontrola podagentów korzysta z hooka `PreToolUse` w Claude Code, Codeksie i Groku. Dla OpenCode Whipster jeszcze jej nie ma. Whipster przy starcie sam aktualizuje hooki podłączonych narzędzi. W Codeksie sprawdzani są też podagenci podagentów, bo jego hook nie mówi, kto pyta.
 
-Sprawdzone z prawdziwymi narzędziami: Claude Code przekazał zadanie Codexowi w tle, ze zgodą, osobnym worktree, sprawdzeniem i raportem. Przekazanie do otwartej sesji sprawdzono z prawdziwym Claude Code i symulowanym Codexem. Grok, OpenCode i Claude Code jako wykonawcy w tle nie były jeszcze próbowane.
+Sprawdzone z prawdziwymi narzędziami: Claude Code przekazał zadanie Codexowi w tle, ze zgodą, osobnym worktree, sprawdzeniem i raportem. Claude Code i Codex działały też jako wykonawcy w tle [bez okna](headless.pl.md) na Ubuntu 26.04. Przekazanie do otwartej sesji sprawdzono z prawdziwym Claude Code i symulowanym Codexem. Grok i OpenCode jako wykonawcy w tle nie były jeszcze próbowane.
 
 ## Komendy sprawdzające
 
@@ -137,6 +137,8 @@ Zadania w tle przetrwają aktualizację i planowany restart. Gdy wybierzesz **Qu
 - Zadanie z komendą sprawdzającą toczy się dalej w tym samym worktree, a zadanie z `output` w tym samym folderze. Agent dowiaduje się, że praca jest nieskończona i trzeba ją najpierw przejrzeć. Zadanie, które tylko czyta, zaczyna się od nowa, podobnie jak zadanie agenta z własną komendą; raport podaje wtedy worktree, który po nim został.
 - Zadania w kolejce zachowują swoje miejsce i obowiązuje je ta sama zasada dotycząca zgody. Przerwany przebieg jest w wynikach raz, jako **zamknięty Whipster**, i nie zużywa rundy poprawek.
 - Prowadzący wywołuje `wait_for_result` z tym samym numerem. Jeśli czeka, gdy Whipster się zamyka, dostaje taką wskazówkę.
+
+Jeśli awaria przerwie ocenę zmiany przez innego agenta, zadanie pozostaje ukończone i czeka na decyzję. Udane sprawdzenie nadal się liczy, więc zmianę można przyjąć. Whipster zachowuje raport i dodaje informację o restarcie.
 
 Zadanie kończy się jako nieukończone, gdy:
 

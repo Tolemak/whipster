@@ -12,7 +12,7 @@ In the **Router** tab you make pools of work, such as tests, reviews or your own
   - When a task with a check stops at a usage limit, the next run, by the same or another agent, continues in the same worktree. Its prompt says that the work there is unfinished, comes from an earlier run and must be reviewed first. The whole check still runs at the end, and until it passes the work is not offered as a finished change.
   - If that worktree is gone or cannot be used, the task starts again from the last commit. If the old folder still exists, the report says where it is.
   - An agent with its own command in `commands` makes its own worktree, so it does not continue such work and nobody continues its work.
-- If all eligible background agents are out of quota, even a new task can wait for the earliest known reset within 24 hours of its first wait. Paused agents do not count. Without a reset in that window, Whipster refuses new tasks and stops queued ones. Whipster stops a task that has waited more than 24 hours, even if the quota reset while the agent was busy. The wait survives a restart and can be cancelled. A change sent back gets a new 24 hours. In a pool that asks, only the agents named in the approval can take a task once it waits for a reset; an agent you resume later cannot.
+- If all eligible background agents are out of quota, even a new task can wait for the earliest known reset within 24 hours of the start of the wait. If an agent starts work after a wait but cannot finish, a new 24-hour window begins when that run ends. The same list of approved agents still applies. Paused agents do not count. Without a reset in that window, Whipster refuses new tasks and stops queued ones. Whipster stops a task that has waited more than 24 hours, even if the quota reset while the agent was busy. The wait survives a restart and can be cancelled. A change sent back gets a new 24 hours. In a pool that asks, only the agents named in the approval can take a task once it waits for a reset; an agent you resume later cannot.
   - When an agent reports that it ran out of its limit, Whipster reads the limits again, for up to 40 seconds, before it decides what happens to the task.
   - Before the reset, an agent with usage limits can start the task only if a reading taken after the wait began shows enough quota. An older manual entry does not qualify. After a restart, Whipster checks the limits before resuming the queue.
   - Waiting tasks do not count towards the session’s open task limit. Whipster stops accepting new tasks from a session while 16 or more of its tasks are waiting in Normal mode or 80 or more in Turbo. Tasks already accepted can still join the waiting queue, even above that threshold.
@@ -59,7 +59,7 @@ Agents reach the router over MCP with `list_agents`, `send_task`, `wait_for_resu
 
 The subagent check uses the `PreToolUse` hook of Claude Code, Codex and Grok. OpenCode does not have it in Whipster yet. Whipster brings the hooks of connected tools up to date when it starts. In Codex a subagent's own subagents are checked too, because its hook does not say who asks.
 
-Checked with real tools: Claude Code passing a task to Codex in the background, with approval, a separate worktree, the check and the report. Handing a task to an open session was checked with a real Claude Code and a simulated Codex. Grok, OpenCode and Claude Code as background workers have not been tried yet.
+Checked with real tools: Claude Code passing a task to Codex in the background, with approval, a separate worktree, the check and the report. Claude Code and Codex also ran as background workers [without a window](headless.md) on Ubuntu 26.04. Handing a task to an open session was checked with a real Claude Code and a simulated Codex. Grok and OpenCode have not been tried as background workers yet.
 
 ## Check commands
 
@@ -137,6 +137,8 @@ Background tasks survive an update or a planned restart. When you choose **Quit*
 - A task with a check continues in the same worktree, and one with `output` in the same folder. The agent is told that the work is unfinished and must be reviewed first. A task that only reads starts again, and so does one of an agent with its own command; the report then names the worktree it left.
 - Queued tasks keep their place, and the same rule about the approval holds for them. The interrupted run is in the results once, as **Whipster closed**, and uses up no round of corrections.
 - The lead calls `wait_for_result` with the same id. A lead that is waiting while Whipster closes is told to do so.
+
+If Whipster crashes while another agent reviews a change, the task stays complete and awaits a decision. The passing check still counts, so you can accept the change. Whipster keeps the report and adds a note about the restart.
 
 A task ends as not finished instead when:
 

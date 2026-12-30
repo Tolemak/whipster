@@ -71,6 +71,14 @@ Instalatory nie mają podpisu znanego wydawcy, więc każdy system reaguje po sw
 - **macOS**: pierwsze uruchomienie jest zablokowane. Otwórz aplikację raz, potem wejdź w **Ustawienia systemowe → Prywatność i ochrona** i wybierz **Otwórz mimo to**. Aplikacja ma tylko podpis ad hoc, bez konta deweloperskiego Apple.
 - **Linux**: zwykle nie ma ostrzeżenia. Nadaj plikowi prawo uruchamiania: `chmod +x Whipster-0.2.0-linux-x86_64.AppImage`. Jeśli system blokuje sandbox Chromium, jak nowsze wersje Ubuntu, aplikacja działa bez niego: dodaj [profil AppArmor](headless.pl.md#sandbox-w-ubuntu).
 
+## Licencje
+
+Aplikacja ma w folderze zasobów dwa pliki z licencjami: `LICENSE` dla Whipstera i `licenses.md` dla bibliotek w panelu, np. Reacta.
+
+- **Windows**: `resources` w folderze, w którym jest zainstalowany Whipster.
+- **macOS**: `Whipster.app/Contents/Resources`. W Finderze kliknij aplikację prawym przyciskiem i wybierz **Pokaż zawartość pakietu**.
+- **Linux**: `resources` wewnątrz AppImage. `./Whipster-0.2.0-linux-x86_64.AppImage --appimage-extract` rozpakowuje go do `squashfs-root/resources`.
+
 ## Sprawdzenie pobranego pliku
 
 Pobierz instalator i `SHA256SUMS.txt` z tego samego wydania do jednego folderu.

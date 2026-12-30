@@ -1050,7 +1050,7 @@ describe("a task that its agent does not finish", () => {
     });
   });
 
-  it("retries a limited worker without extending the original day", async () => {
+  it("gives a limited worker another day after a retry", async () => {
     await send({ to: "codex" });
     limits = { codex: exhausted(now + 86400000) };
     end(0, { failure: "limit" });
@@ -1060,7 +1060,7 @@ describe("a task that its agent does not finish", () => {
     expect(clients()).toHaveLength(2);
     limits = { codex: exhausted(now + 1) };
     end(1, { failure: "limit" });
-    expect(router.snapshot()[0]?.state).toBe("failed");
+    expect(router.snapshot()[0]).toMatchObject({ state: "queued", waitSince: now, waitUntil: now + 1 });
   });
 
   it("takes an earlier available alternative and supports cancellation", async () => {
@@ -1348,6 +1348,33 @@ describe("a task that its agent does not finish", () => {
     });
   });
 
+  const hour = DAY / 24;
+  const runAfterLongWait = async () => {
+    limits = { codex: exhausted(now + 23 * hour), grok: exhausted(now + DAY) };
+    await send();
+    now += 23 * hour;
+    limits = {};
+    router.dispatch();
+    now += 2 * hour;
+  };
+
+  it("hands a long run to a free agent even a day after the first wait began", async () => {
+    await runAfterLongWait();
+    end(0, { failure: "agent" });
+    expect(clients()).toEqual(["codex", "grok"]);
+  });
+
+  it("waits for a later reset after a long run hits a limit", async () => {
+    await runAfterLongWait();
+    limits = { codex: exhausted(now + hour), grok: exhausted(now + hour) };
+    end(0, { failure: "limit" });
+    expect(router.snapshot()[0]).toMatchObject({ state: "queued", waitSince: now, waitUntil: now + hour });
+    now += hour;
+    limits = {};
+    router.dispatch();
+    expect(clients()).toHaveLength(2);
+  });
+
   describe("when the agent fails after the reset and the next one is busy", () => {
     const failAfterReset = async () => {
       await send({ to: "grok" });
@@ -1358,7 +1385,7 @@ describe("a task that its agent does not finish", () => {
       router.dispatch();
       end(1, { failure: "agent" });
       expect(clients()).toEqual(["grok", "codex"]);
-      expect(router.snapshot()[1]).toMatchObject({ state: "queued", failed: ["codex"], waitSince: now - 1000, waitUntil: undefined });
+      expect(router.snapshot()[1]).toMatchObject({ state: "queued", failed: ["codex"], waitSince: now, waitUntil: undefined });
     };
 
     beforeEach(async () => {
@@ -1371,8 +1398,8 @@ describe("a task that its agent does not finish", () => {
     });
 
     it("ends the task a day after its wait began without another dispatch", () => {
-      now += DAY - 1000;
-      vi.advanceTimersByTime(DAY - 1000);
+      now += DAY;
+      vi.advanceTimersByTime(DAY);
       expect(router.snapshot()[1]?.state).toBe("queued");
       now += 1;
       vi.advanceTimersByTime(1);
@@ -1389,7 +1416,7 @@ describe("a task that its agent does not finish", () => {
     });
 
     it("does not start the task when the restart comes over a day after its wait began", () => {
-      now += DAY;
+      now += DAY + 1;
       restarted();
       router.resume();
       expect(clients()).toHaveLength(2);
@@ -2178,6 +2205,18 @@ describe("a decision about a change", () => {
   describe("made by another agent", () => {
     beforeEach(() => {
       routing = flow({ decider: "grok" });
+    });
+
+    it("keeps a checked change available for acceptance after a crash during review", async () => {
+      await send({ check: "npm test" });
+      end(0, { ...changed, seal: "tree", report: "Prices added" });
+      expect(launch.mock.calls[1]?.[0]).toMatchObject({ judges: true });
+      router = open(JSON.parse(JSON.stringify(router.saved())));
+      expect(router.snapshot()[0]).toMatchObject({
+        ...changed, state: "done", failure: null, decision: "wait", seal: "tree", result: expect.stringContaining("Prices added"),
+      });
+      expect(router.snapshot()[0]?.result).toContain("restarted");
+      expect((await decide("accept")).error).toBe(false);
     });
 
     it("is carried out before the report arrives", async () => {

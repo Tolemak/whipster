@@ -256,6 +256,154 @@ it("follows a session through a failure, a refresh, new work and a plain wait", 
   expect(await fire("Notification")).toEqual([]);
 });
 
+describe("finished work of a lead", () => {
+  const LED = parseRouting({ active: "f", flows: [{ name: "f", main: "codex", pools: [{ name: "p", providers: ["grok"], decider: "lead" }] }] });
+  const POOL = { flow: LED.flows[0]?.id, pool: LED.flows[0]?.pools[0]?.id };
+  const TASK = { ...POOL, id: "a", rootId: "a", parentId: null, from: "lead", fromSource: "codex", project: "shop", state: "done", failure: null, decision: null, returned: false, rounds: 0, endedAt: START };
+  const OPEN = { ...TASK, state: "working", endedAt: null };
+  const CHANGE = { ...TASK, decision: "wait" };
+  const { alerts, decisions } = MESSAGES.en;
+  const REPORT = `report: ${alerts.report}`;
+  const WAITS = `change: ${decisions.wait}`;
+  const REMINDER = `reminder: ${alerts.reminder}: ${decisions.wait}`;
+
+  function board() {
+    let now = START;
+    let next = notices(() => now);
+    return {
+      see: (lead: string | null, ...tasks: object[]) => {
+        const sessions = lead === null ? [] : [{ id: "lead", source: "codex", state: lead, quietMinutes: 0 }];
+        return next({ routing: LED, sessions, approvals: [], tasks } as unknown as AppState, "en").map(({ kind, body }) => `${kind}: ${body}`);
+      },
+      skip: (minutes: number) => {
+        now += minutes * MINUTE;
+      },
+      restart: () => {
+        next = notices(() => now);
+      },
+    };
+  }
+
+  it("is announced once when the lead left before it read the report", () => {
+    const { see, skip } = board();
+    see("working", OPEN);
+    expect(see("working", TASK)).toEqual([]);
+    expect(see(null, TASK)).toEqual([REPORT]);
+    skip(60);
+    expect(see(null, TASK)).toEqual([]);
+    expect(see("idle", TASK)).toEqual([]);
+  });
+
+  it("is not announced when the lead left after it read the report", () => {
+    const { see } = board();
+    see("working", OPEN);
+    expect(see("working", { ...TASK, returned: true })).toEqual([]);
+    expect(see(null, { ...TASK, returned: true })).toEqual([]);
+  });
+
+  it.each([["before", false], ["after", true]])("asks once for a decision and reminds once when the lead left %s reading", (_when, returned) => {
+    const { see, skip } = board();
+    const change = { ...CHANGE, returned };
+    see("working", OPEN);
+    expect(see("working", change)).toEqual([]);
+    skip(30);
+    expect(see(null, change)).toEqual([WAITS]);
+    skip(14);
+    expect(see(null, change)).toEqual([]);
+    skip(1);
+    expect(see(null, change)).toEqual([REMINDER]);
+    skip(60);
+    expect(see(null, change)).toEqual([]);
+  });
+
+  it("asks and reminds again in the next round", () => {
+    const { see, skip } = board();
+    see(null, OPEN);
+    for (const rounds of [0, 1]) {
+      expect(see(null, { ...OPEN, rounds })).toEqual([]);
+      expect(see(null, { ...CHANGE, rounds })).toEqual([WAITS]);
+      skip(15);
+      expect(see(null, { ...CHANGE, rounds })).toEqual([REMINDER]);
+    }
+  });
+
+  it("stays quiet while the lead is present and works", () => {
+    const { see, skip } = board();
+    see("working", OPEN);
+    for (const returned of [false, true]) {
+      expect(see("working", { ...CHANGE, returned }, { ...TASK, id: "b", rootId: "b", returned })).toEqual([]);
+      skip(20);
+    }
+    expect(see("working", { ...CHANGE, returned: true })).toEqual([]);
+  });
+
+  it("does not repeat a notice when the lead comes back, and reminds only while it is away", () => {
+    const { see, skip } = board();
+    see("working", OPEN);
+    expect(see(null, CHANGE)).toEqual([WAITS]);
+    skip(20);
+    expect(see("working", CHANGE)).toEqual([]);
+    expect(see("idle", CHANGE)).toEqual([]);
+    expect(see(null, CHANGE)).toEqual([REMINDER]);
+    expect(see("working", CHANGE)).toEqual([]);
+    expect(see(null, CHANGE)).toEqual([]);
+  });
+
+  it("says nothing more once the user decided about the change", () => {
+    const { see } = board();
+    see(null, OPEN);
+    expect(see(null, CHANGE)).toEqual([WAITS]);
+    expect(see(null, { ...CHANGE, decision: "accept" })).toEqual([]);
+    expect(see(null, { ...CHANGE, decision: "accept" })).toEqual([]);
+  });
+
+  it("says nothing about a task that was called off when its lead left, unless it left a change", () => {
+    const { see } = board();
+    see("working", OPEN);
+    expect(see(null, { ...TASK, state: "failed", failure: "closed" })).toEqual([]);
+    expect(see(null, { ...CHANGE, state: "failed", failure: "closed" })).toEqual([WAITS]);
+  });
+
+  it("follows the lead of the whole task for a part", () => {
+    const { see } = board();
+    const root = { ...TASK, returned: true };
+    const part = { ...TASK, id: "b", parentId: "a", from: "background:a" };
+    const change = { ...part, id: "c", decision: "wait", returned: true };
+    see("working", OPEN);
+    expect(see("working", root, part, change)).toEqual([]);
+    expect(see(null, root, part, change)).toEqual([REPORT, WAITS]);
+    expect(see(null, root, part, change)).toEqual([]);
+  });
+
+  it("says nothing old at the first pass after a start and still reminds in time", () => {
+    const { see, skip, restart } = board();
+    const unread = { ...TASK, id: "b", rootId: "b" };
+    skip(5);
+    expect(see(null, CHANGE, unread)).toEqual([]);
+    skip(9);
+    expect(see(null, CHANGE, unread)).toEqual([]);
+    skip(1);
+    expect(see(null, CHANGE, unread)).toEqual([REMINDER]);
+    restart();
+    expect(see(null, CHANGE, unread)).toEqual([]);
+    skip(60);
+    expect(see(null, CHANGE, unread)).toEqual([]);
+  });
+
+  it.each(["en", "pl"] as const)("keeps the text, paths and notes out of the outside message, in %s", (lang) => {
+    const hidden = "secret";
+    const next = notices();
+    const secrets = { title: hidden, text: hidden, brief: hidden, notes: hidden, place: hidden, cwd: hidden, result: hidden };
+    const state = (...tasks: object[]) => ({ routing: LED, sessions: [], approvals: [], tasks }) as unknown as AppState;
+    next(state(), lang);
+    const found = next(state({ ...TASK, ...secrets }, { ...CHANGE, ...secrets, id: "b", rootId: "b" }), lang);
+    expect(found.map(({ message }) => message)).toEqual([
+      { title: "Whipster", kind: "report", text: `shop: ${MESSAGES[lang].alerts.report}` },
+      { title: "Whipster", kind: "change", text: `shop: ${MESSAGES[lang].decisions.wait}` },
+    ]);
+  });
+});
+
 describe("silence and long waits", () => {
   const MINUTE = 60_000;
   const { silent, waiting, overdue, error, limit } = MESSAGES.en.alerts;

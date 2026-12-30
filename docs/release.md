@@ -71,6 +71,14 @@ The installers have no signature from a known publisher, so each system reacts i
 - **macOS**: the first start is blocked. Open the app once, then go to **System Settings → Privacy & Security** and choose **Open Anyway**. The app has only an ad-hoc signature, without an Apple developer account.
 - **Linux**: there is usually no warning. Make the file executable: `chmod +x Whipster-0.2.0-linux-x86_64.AppImage`. If your system blocks the Chromium sandbox, as newer Ubuntu versions do, the app runs without it: add [an AppArmor profile](headless.md#the-sandbox-on-ubuntu).
 
+## Licences
+
+The app has two licence files in its resources folder: `LICENSE` for Whipster and `licenses.md` for the libraries in the panel, such as React.
+
+- **Windows**: `resources` in the folder where Whipster is installed.
+- **macOS**: `Whipster.app/Contents/Resources`. In Finder, right-click the app and choose **Show Package Contents**.
+- **Linux**: `resources` inside the AppImage. `./Whipster-0.2.0-linux-x86_64.AppImage --appimage-extract` unpacks it to `squashfs-root/resources`.
+
 ## Verify a download
 
 Download the installer and `SHA256SUMS.txt` from the same release into one folder.

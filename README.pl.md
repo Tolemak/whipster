@@ -60,6 +60,8 @@ Sprawdzone dotąd z prawdziwymi narzędziami:
 
 Grok i OpenCode jako wykonawcy w tle nie były jeszcze próbowane. Resztę sprawdzono na symulowanych zdarzeniach.
 
+Whipster to niezależny projekt, niepowiązany z Anthropic, OpenAI, xAI ani OpenCode. Zadania w tle uruchamiają Twoje własne narzędzia agentów, na Twoim logowaniu, i zużywają Twoje limity. Sprawdź w regulaminie dostawcy zasady automatycznego użycia.
+
 ## Jak jest zbudowany
 
 TypeScript, Electron jako aplikacja i React w panelu. `npm test` kończy się błędem, gdy pokrycie linii, funkcji, gałęzi lub instrukcji spadnie poniżej 80%; kilka plików, które uruchamiają aplikację i jej okna, się nie liczy. Czemu Whipster ufa i co zostaje otwarte, opisuje [model zagrożeń](SECURITY.md#threat-model) (po angielsku).

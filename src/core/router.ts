@@ -1295,8 +1295,9 @@ export class Router {
     const moment = this.moment();
     const limited = failure === "limit" && !isNested(task) && !isUsable(task.toSource, this.options.routing(), moment.limits);
     const failed = limited ? task.failed : [...task.failed, task.toSource];
+    const nextTask = { ...task, failed, waitSince: task.waitSince === undefined ? undefined : moment.now };
     const mayMove = (failure === "agent" || failure === "limit") &&
-      (this.heirs({ ...task, failed }, moment).length > 0 || (failure === "limit" && !isNested(task) && this.resetFor({ ...task, failed }, moment) !== undefined));
+      (this.heirs(nextTask, moment).length > 0 || (failure === "limit" && !isNested(task) && this.resetFor(nextTask, moment) !== undefined));
     if (mayMove) {
       this.record(task, failure, tokens, true);
       const note = `${task.toSource} did not finish (${stopReason ?? failure}): ${shorten(text, EARLIER_LIMIT)}`;
@@ -1305,7 +1306,7 @@ export class Router {
       const isKept = (failure === "limit" || found.unfinished === true) && place !== "" && task.check !== "" && !isOwn;
       const reached = isOwn && failure === "limit" ? found.place : place;
       const moved: RouterTask = {
-        ...task, checkFailure: undefined, state: "queued", failed, startedAt: null, place: isRedo || isKept ? reached : "", unfinished: isKept || undefined, earlier,
+        ...nextTask, checkFailure: undefined, state: "queued", startedAt: null, place: isRedo || isKept ? reached : "", unfinished: isKept || undefined, earlier,
       };
       if (!isNested(task)) {
         this.replace(moved);
@@ -1921,6 +1922,10 @@ export class Router {
   }
 
   private interrupted(task: RouterTask, { at, tokens }: Stopped = { at: this.options.now(), tokens: null }): RouterTask {
+    if (task.state === "working" && task.decision === "wait") {
+      const result = joined("Whipster restarted during review. The check passed.", task.result);
+      return { ...task, state: "done", failure: null, result, endedAt: at };
+    }
     this.record(task, "restart", tokens, false, at);
     const place = placeAfterRestart(task);
     const result = joined("Whipster was closed before this task ended.", this.options.leftNote?.(place) ?? "", task.result);

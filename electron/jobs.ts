@@ -146,15 +146,6 @@ interface Removal {
   readonly note: string;
 }
 
-
-interface LastRead {
-  readonly place: string;
-  readonly seal: string;
-  readonly name: string;
-  readonly text: string;
-  readonly timer: NodeJS.Timeout;
-}
-
 interface Ignored {
   readonly names: readonly string[];
   readonly count: number;
@@ -471,7 +462,11 @@ function runCheck({ options, signal, temp }: Run, command: string, cwd: string, 
     const exit = (code: number | null) => {
       sealing = code === 0 ? sealNow() : sealing;
     };
-    const check = await execute(command, cwd, "", AbortSignal.any([signal, late]), temp, {}, { exit, place: cwd }, options.platform);
+    const ending = AbortSignal.any([signal, late]);
+    const check = await execute(command, cwd, "", ending, temp, {}, { exit, place: cwd }, options.platform);
+    if (survived.has(ending)) {
+      survived.add(signal);
+    }
     const ms = performance.now() - since;
     const timedOut = check.isCut && late.aborted && !signal.aborted;
     return { check: { ...check, ok: check.ok && !timedOut }, timedOut, ms, seal: await sealing };
