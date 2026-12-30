@@ -431,9 +431,12 @@ describe("background jobs", () => {
         writeFileSync(parent, `
           const options = { detached: true, stdio: ["ignore", "inherit", "inherit"] };
           require("child_process").spawn(process.execPath, [${JSON.stringify(child)}, process.argv[2]], options).unref();
+          const { existsSync } = require("fs");
+          if (process.argv[3] === "wait") setInterval(() => existsSync(${JSON.stringify(gate())}) && process.exit(0), 50);
         `);
-        return (mode: string) => perform({ check: `node "${parent}" ${mode}` }, {}, 50_000, platform, 2000);
+        return (mode: string, limitMs = 12_000) => perform({ check: `node "${parent}" ${mode}` }, {}, 50_000, platform, limitMs);
       };
+      const warning = "Whipster could not stop everything it started: a program may still run and change the files.";
       const settled = (place: string, verdict: "accept" | "reject") => settleChange(join(home, "runs"), shop, place, verdict);
 
       afterEach(() => writeFileSync(gate(), ""));
@@ -441,9 +444,9 @@ describe("background jobs", () => {
       it("says so and lets the change be read only after that program ended", async () => {
         fakeCodex(work("cart.txt"));
         const { failure, report, place } = await lateOn()("write");
-        expect(failure).toBe("check-timeout");
-        expect(report).toMatch(/attempt 1: timed out after \d+ s\. Whipster could not stop everything it started: a program may still run and change the files\./u);
-        expect(report).not.toContain("was stopped");
+        expect(failure).toBeNull();
+        expect(report).toContain("attempt 1: passed");
+        expect(report).toContain(warning);
         await expect(settled(place, "accept")).rejects.toThrow("may still run");
         await expect(settled(place, "reject")).rejects.toThrow("may still run");
         expect(await perform({ judges: true, place })).toMatchObject({ failure: "setup", report: expect.stringContaining("may still run") });
@@ -456,9 +459,18 @@ describe("background jobs", () => {
       it("keeps a worktree without changes", async () => {
         fakeCodex('console.log("nothing to do");');
         const { failure, report, place } = await lateOn()("idle");
-        expect(failure).toBe("check-timeout");
+        expect(failure).toBeNull();
         expect(report).toContain(`No files were changed. The worktree stays in ${place}`);
         expect(existsSync(place)).toBe(true);
+      });
+
+      it("says so once when the check itself ran out of time", async () => {
+        fakeCodex(work("cart.txt"));
+        const { failure, report } = await lateOn()("idle wait", 2000);
+        expect(failure).toBe("check-timeout");
+        expect(report).toMatch(/attempt 1: timed out after \d+ s\. Whipster could not stop everything/u);
+        expect(report.split(warning)).toHaveLength(2);
+        expect(report).not.toContain("was stopped");
       });
     });
 
@@ -1396,9 +1408,13 @@ describe("background jobs", () => {
       expect(existsSync(mark)).toBe(false);
     });
 
-    it("ends at the time limit when a detached child still holds the output", async () => {
+    it.each([
+      { platform: "win32", code: 0, failure: null },
+      { platform: "linux", code: 3, failure: "agent" },
+    ] as const)("ends soon after an agent with exit code $code on $platform when a detached child still holds the output, and says so", async ({ platform, code, failure }) => {
       const pid = join(home, "pid");
       fakeCodex(`
+        process.exitCode = ${code};
         import { spawn } from "node:child_process";
         import { writeFileSync } from "node:fs";
         const options = { detached: true, stdio: ["ignore", "inherit", "inherit"], cwd: ${JSON.stringify(tmpdir())} };
@@ -1408,10 +1424,10 @@ describe("background jobs", () => {
         console.log("finished early");
       `);
       const begin = Date.now();
-      const result = await perform({}, {}, 2500);
+      const result = await perform({}, {}, 40_000, platform);
       const took = Date.now() - begin;
       process.kill(Number(readFileSync(pid, "utf8")));
-      expect(result).toMatchObject({ failure: "timeout", stopReason: "timeout", report: "It ran out of time.\n\nfinished early" });
+      expect(result).toMatchObject({ failure, stopReason: null, report: expect.stringMatching(/^Whipster could not stop everything it started: .+\n\nfinished early$/u) });
       expect(took).toBeLessThan(20_000);
     });
 
