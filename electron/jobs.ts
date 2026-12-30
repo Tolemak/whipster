@@ -1,8 +1,8 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, type Dirent } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, type Dirent } from "node:fs";
 import { lstat, opendir, readlink, rm, rmdir, stat, symlink, unlink } from "node:fs/promises";
-import { dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { setTimeout as schedule } from "node:timers";
 import { setTimeout as delay } from "node:timers/promises";
 import { amount, oneOf, STOP_REASONS, type Failure, type StopReason } from "../src/core/history.ts";
@@ -51,7 +51,11 @@ const SHARED_FILE = "whipster-shared";
 const REBUILT_FOLDER =
   /^(?:node_modules|vendor|\.?venv|dist|build|target|coverage|__pycache__|\.cache|\.(?:pytest|mypy|ruff)_cache|\.next|\.nuxt|\.output|\.svelte-kit|\.turbo|\.vite|\.gradle|\.tox|\.nox|\.npm|\.pnpm-store)$/u;
 const REBUILT_FILE = /^(?:.+\.(?:pyc|pyo|tsbuildinfo)|\.(?:es|style)lintcache|\.DS_Store|Thumbs\.db)$/u;
-const COMMIT_COPY = /^whipster-[0-9a-f]{8}-commit$/u;
+const COMMIT_MARK = /^(whipster-[0-9a-f]{8}-commit)\.json$/u;
+const OFFLINE = { GIT_NO_LAZY_FETCH: "1", GIT_LFS_SKIP_SMUDGE: "1" } as const;
+const LFS_POINTER = "version https://git-lfs.github.com/spec/v1";
+const LFS_POINTER_LIMIT = 1024;
+const SUBMODULE = "160000 ";
 const NO_REPOSITORY = /not a git repository \(or any/u;
 const STAYS: Removal = { isGone: false, note: "" };
 const UNVERIFIED = " Could not verify the files.";
@@ -497,10 +501,18 @@ async function sharedIn(copy: string): Promise<readonly string[]> {
   }
 }
 
-/** Looks only at object names, so a branch or tag that looks like a SHA is never taken for one. */
+async function requireObjects(folder: string, commit: string): Promise<void> {
+  const objects = await git(folder, ["rev-list", "--objects", "--no-walk", "--missing=print", commit], OFFLINE);
+  const missing = objects.split("\n").filter((line) => line.startsWith("?")).length;
+  if (missing > 0) {
+    throw new Error(`commit: ${missing} objects of commit ${commit} are missing in the repository of ${folder}, which looks like a partial clone. Whipster does not download them, fetch them first`);
+  }
+}
+
+/** Looks only at object names, so a branch or tag that looks like a SHA is never taken for one. Never downloads objects. */
 export async function findCommit(folder: string, commit: string): Promise<string> {
-  const objects = COMMIT.test(commit) ? await git(folder, ["rev-parse", `--disambiguate=${commit.toLowerCase()}`]) : "";
-  const kinds = objects === "" ? "" : await git(folder, ["cat-file", "--batch-check=%(objecttype) %(objectname)"], {}, `${objects}\n`);
+  const objects = COMMIT.test(commit) ? await git(folder, ["rev-parse", `--disambiguate=${commit.toLowerCase()}`], OFFLINE) : "";
+  const kinds = objects === "" ? "" : await git(folder, ["cat-file", "--batch-check=%(objecttype) %(objectname)"], OFFLINE, `${objects}\n`);
   const [found, ...others] = kinds.split("\n").flatMap((line) => (line.startsWith("commit ") ? [line.trim().slice("commit ".length)] : []));
   if (found === undefined) {
     throw new Error(`commit: there is no commit ${commit} in the repository of ${folder}`);
@@ -508,8 +520,9 @@ export async function findCommit(folder: string, commit: string): Promise<string
   if (others.length > 0) {
     throw new Error(`commit: ${commit} fits ${others.length + 1} commits in the repository of ${folder}, give more characters`);
   }
+  await requireObjects(folder, found);
   const inside = await git(folder, ["rev-parse", "--show-prefix"]);
-  const kind = await git(folder, ["cat-file", "-t", `${found}:${inside.replace(/\/$/u, "")}`]).catch(() => "");
+  const kind = await git(folder, ["cat-file", "-t", `${found}:${inside.replace(/\/$/u, "")}`], OFFLINE).catch(() => "");
   if (kind !== "tree") {
     throw new Error(`commit: the folder ${folder} does not exist in commit ${found}`);
   }
@@ -718,12 +731,12 @@ async function deleteCopy(root: string, place: string, platform: NodeJS.Platform
   }
 }
 
-async function makeCopy(root: string, copy: string, platform = process.platform, commit = "HEAD"): Promise<void> {
+async function makeCopy(root: string, copy: string, platform = process.platform, commit = "HEAD", extra: NodeJS.ProcessEnv = {}): Promise<void> {
   if (existsSync(copy)) {
     throw new Error(`${copy} already exists`);
   }
   try {
-    await git(root, ["worktree", "add", "--detach", copy, commit]);
+    await git(root, ["worktree", "add", "--detach", copy, commit], extra);
   } catch (error) {
     const remove = () => git(root, ["worktree", "remove", "--force", copy]);
     let links: readonly Link[] = [];
@@ -818,15 +831,93 @@ async function discardCopy(root: string, copy: string, platform = process.platfo
   return existsSync(copy) ? kept(copy) : "";
 }
 
-/** Removes the worktrees of single commits that a closed Whipster left behind. Call it before any job starts. */
+const markOf = (copy: string) => `${copy}.json`;
+
+async function makeCommitCopy(root: string, copy: string, commit: string, platform = process.platform): Promise<void> {
+  if (existsSync(copy)) {
+    throw new Error(`${copy} already exists`);
+  }
+  const mark = { copy: basename(copy), repository: await sharedOf(root) };
+  writeFileSync(markOf(copy), JSON.stringify(mark), { mode: 0o600, flag: "wx" });
+  try {
+    await makeCopy(root, copy, platform, commit, OFFLINE);
+  } catch (error) {
+    if (!existsSync(copy)) {
+      rmSync(markOf(copy), { force: true });
+    }
+    throw error;
+  }
+}
+
+async function discardCommitCopy(root: string, copy: string, platform = process.platform): Promise<string> {
+  const left = await discardCopy(root, copy, platform);
+  if (left === "") {
+    rmSync(markOf(copy), { force: true });
+  }
+  return left;
+}
+
+function markedRepository(copy: string): string {
+  if (lstatSync(markOf(copy), { throwIfNoEntry: false })?.isFile() !== true) {
+    return "";
+  }
+  const mark = summaryOf(textIn(markOf(copy))) ?? {};
+  return mark.copy === basename(copy) ? asString(mark.repository) : "";
+}
+
+function realPlace(path: string): string {
+  try {
+    return canonical(realpathSync.native(path));
+  } catch {
+    return canonical(path);
+  }
+}
+
+async function isRegistered(repository: string, copy: string): Promise<boolean> {
+  const list = await git(repository, ["worktree", "list", "--porcelain"]).catch(() => "");
+  const places = list.split("\n").flatMap((line) => (line.startsWith("worktree ") ? [line.slice("worktree ".length)] : []));
+  return places.some((place) => realPlace(place) === realPlace(copy));
+}
+
+/** Git registers a worktree before it writes files there and forgets it after they are gone, so a half-made copy is registered too. */
+async function isOwnCopy(repository: string, copy: string): Promise<boolean> {
+  const pointer = lstatSync(join(copy, ".git"), { throwIfNoEntry: false });
+  if (pointer !== undefined && !pointer.isFile()) {
+    return false;
+  }
+  if (pointer !== undefined && pointer.size > 0) {
+    const shared = await sharedOf(copy).catch(() => "");
+    if (shared === "" || realPlace(shared) !== realPlace(repository)) {
+      return false;
+    }
+  }
+  return isRegistered(repository, copy);
+}
+
+async function clearCommitCopy(copy: string): Promise<void> {
+  const repository = markedRepository(copy);
+  if (repository === "") {
+    return;
+  }
+  const found = lstatSync(copy, { throwIfNoEntry: false });
+  if (found !== undefined && !found.isDirectory()) {
+    return;
+  }
+  if (found === undefined || (await isOwnCopy(repository, copy))) {
+    await discardCommitCopy(repository, copy);
+  } else if (await removeEmptyFolders(copy)) {
+    rmSync(markOf(copy), { force: true });
+  }
+}
+
+/** Removes the worktrees of single commits that a closed Whipster left behind, only those it marked itself. Call it before any job starts. */
 export async function clearCommitCopies(folder: string): Promise<void> {
-  const left = existsSync(folder) ? readdirSync(folder).filter((name) => COMMIT_COPY.test(name)) : [];
+  const left = existsSync(folder) ? readdirSync(folder).flatMap((name) => COMMIT_MARK.exec(name)?.[1] ?? []) : [];
   if (left.length === 0) {
     return;
   }
   prepare(folder);
-  const clear = async (copy: string) => discardCopy(await sharedOf(copy).catch(() => folder), copy);
-  await allOf(left.map((name) => clear(join(folder, name))));
+  await allOf(left.map((name) => clearCommitCopy(join(folder, name))));
 }
 
 async function retireCopy(folder: string, root: string, place: string, file: string, tree: string, platform = process.platform): Promise<string> {
@@ -1037,6 +1128,35 @@ async function thrownAway(copy: string, before: string | null, file: string): Pr
   return names.length === 0 ? "" : `\n\nThe agent changed files in the worktree, although the task only reads. The changes were thrown away:\n${names.join("\n")}`;
 }
 
+const shownPaths = (paths: readonly string[]) =>
+  firstOf(paths.map((path) => (/\p{Cc}/u.test(path) ? JSON.stringify(path) : path)), LISTED).join(", ");
+
+async function submodulesIn(root: string, commit: string): Promise<string> {
+  const entries = (await git(root, ["ls-tree", "-r", "-z", "--full-tree", commit], OFFLINE)).split("\0");
+  const paths = entries.filter((entry) => entry.startsWith(SUBMODULE)).map((entry) => entry.slice(entry.indexOf("\t") + 1));
+  return paths.length === 0 ? "" : ` Submodules are not present in the worktree, so their files cannot be read there: ${shownPaths(paths)}.`;
+}
+
+function isPointer(path: string): boolean {
+  return statSync(path).size < LFS_POINTER_LIMIT && readFileSync(path, "utf8").startsWith(LFS_POINTER);
+}
+
+async function pointersIn(copy: string): Promise<string> {
+  const search = ["grep", "-l", "-z", "-a", "-F", "--no-color", "--no-recurse-submodules", "-e", LFS_POINTER];
+  try {
+    const found = await git(copy, search, OFFLINE).catch((error: unknown) => {
+      if (error instanceof Error && error.message === "") {
+        return "";
+      }
+      throw error;
+    });
+    const paths = found.split("\0").filter((path) => path !== "" && isPointer(join(copy, path)));
+    return paths.length === 0 ? "" : ` Git LFS files are only pointers in the worktree, so their content cannot be read there: ${shownPaths(paths)}.`;
+  } catch {
+    return " Could not check whether Git LFS files in the worktree are only pointers.";
+  }
+}
+
 async function readCommit(run: Run, wanted: string): Promise<FiledResult> {
   const { job, options, name, onPlace } = run;
   const commit = await findCommit(job.cwd, wanted);
@@ -1044,16 +1164,18 @@ async function readCommit(run: Run, wanted: string): Promise<FiledResult> {
   const inside = await git(job.cwd, ["rev-parse", "--show-prefix"]);
   const copy = join(options.folder, `${name}-commit`);
   const file = join(options.folder, name);
-  await makeCopy(root, copy, options.platform, commit);
+  const submodules = await submodulesIn(root, commit);
+  await makeCommitCopy(root, copy, commit, options.platform);
   onPlace(copy);
+  const commitGaps = submodules + (await pointersIn(copy));
   const before = await snapshot(copy, file).catch(() => null);
-  const there: Job = { ...job, cwd: join(copy, inside), commit };
+  const there: Job = { ...job, cwd: join(copy, inside), commit, commitGaps };
   const result = await read({ ...run, job: there }, briefOf(there)).catch(
     (error: unknown): FiledResult => ({ failure: "setup", stopReason: null, report: String(error), tokens: null, place: "" }),
   );
   const changes = await thrownAway(copy, before, file);
-  const left = await discardCopy(root, copy, options.platform);
-  return { ...result, report: `This task read commit ${commit}.${left}\n\n${result.report}${changes}`, place: "" };
+  const left = await discardCommitCopy(root, copy, options.platform);
+  return { ...result, report: `This task read commit ${commit}.${commitGaps}${left}\n\n${result.report}${changes}`, place: "" };
 }
 
 async function runHere(run: Run): Promise<FiledResult> {

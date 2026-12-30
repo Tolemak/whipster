@@ -17,6 +17,7 @@ export interface Job {
   readonly output?: string;
   readonly share?: readonly string[];
   readonly commit?: string;
+  readonly commitGaps?: string;
   readonly token?: string;
 }
 
@@ -197,7 +198,7 @@ function checkNote(job: Job, isOwn: boolean): string {
 
 export function briefOf(job: Job, isHere = false, isOwn = false): string {
   const rules: Readonly<Record<Mode, string>> = {
-    read: `Only read and analyse. Do not change any files.${job.commit === undefined ? "" : ` ${commitNote(job.commit)}`}`,
+    read: `Only read and analyse. Do not change any files.${job.commit === undefined ? "" : ` ${commitNote(job.commit)}${job.commitGaps ?? ""}`}`,
     run: `You may run commands and scripts and use the network. Write files only in ${job.output}. Do not change, add or delete any other file, and do not commit. Whipster reports tracked files that change while you work.`,
     edit: checkNote(job, isOwn),
   };
