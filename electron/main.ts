@@ -263,6 +263,7 @@ function state(): AppState {
     limits: limits(),
     readings: validReadings(readings, Date.now()),
     tasks: projects.label(tasksWithJudges()),
+    backlog: projects.label(router.later()),
     history: router.past(),
     shift: currentShift(shift, Date.now()),
   };
@@ -447,6 +448,8 @@ function registerIpc(): void {
   });
   ipcMain.handle("open-config", () => shell.openPath(config.path));
   ipcMain.handle("cancel-task", (_event, id: string) => router.cancel(id));
+  ipcMain.handle("start-saved", (_event, id: string) => router.startSaved(id));
+  ipcMain.handle("remove-saved", (_event, id: string) => router.removeSaved(id));
   ipcMain.handle("decide-change", (_event, id: string, verdict: unknown, notes: unknown, seen: unknown) => router.decideByUser(id, verdict, notes, seen));
   ipcMain.handle("refresh-limits", refreshLimits);
   ipcMain.handle("get-usage", usage);
@@ -454,6 +457,7 @@ function registerIpc(): void {
   ipcMain.handle("catch-mouse", (event, caught: unknown) => cat?.catchMouse(event.sender, caught === true));
   ipcMain.handle("save-routing", (_event, value: unknown) => {
     config.saveRouting(value);
+    router.checkBacklog();
     broadcast();
   });
 }

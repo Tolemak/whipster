@@ -292,6 +292,7 @@ describe("router over MCP", () => {
     const tools = asArray(asObject(reply?.result).tools).map(asObject);
     const field = (tool: string, name: string) => asObject(asObject(tools.find((item) => item.name === tool)?.inputSchema).properties)[name];
     const text = { maxLength: TEXT_LIMIT, description: expect.stringContaining(`at most ${TEXT_LIMIT} characters`) };
+    expect(field("send_task", "later")).toMatchObject({ type: "boolean" });
     expect(field("send_task", "task")).toMatchObject(text);
     expect(field("decide_change", "notes")).toMatchObject(text);
     expect(field("decide_change", "override")).toMatchObject({ maxLength: OVERRIDE_LIMIT });

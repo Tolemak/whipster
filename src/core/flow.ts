@@ -58,7 +58,7 @@ export interface Routing {
 const NAME_LIMIT = 40;
 const RESERVE = 10;
 const UNKNOWN_LEFT = 50;
-const EXPIRING_LEFT = 30;
+export const EXPIRING_LEFT = 30;
 const EXPIRING_BONUS = 100;
 const HOUR_MS = 60 * 60 * 1000;
 const MODEL = /^[\w.:/[\]-]{1,80}$/u;
@@ -280,13 +280,23 @@ export function reservedLast(order: readonly Source[], routing: Routing, limits:
   return order.toSorted((a, b) => Number(isReserved(a, routing, limits)) - Number(isReserved(b, routing, limits)));
 }
 
-export function isExpiring(pool: Pool, source: Source, routing: Routing, limits: Limits, now: number): boolean {
+/** Whether the weekly limit of an agent would soon be lost, or from when it would. */
+export type Expiry = { readonly kind: "unknown" | "low" | "open" } | { readonly kind: "early"; readonly at: number };
+
+export function expiryOf(source: Source, routing: Routing, limits: Limits, now: number): Expiry {
   const long = longWindow(clientOf(source), limits);
-  if (pool.pick !== "smart" || long === undefined || long.resetsAt === null) {
-    return false;
+  if (long === undefined || long.resetsAt === null || long.resetsAt <= now) {
+    return { kind: "unknown" };
   }
-  const isSoon = long.resetsAt > now && long.resetsAt - now <= routing.expiringHours * HOUR_MS;
-  return isSoon && long.remaining >= EXPIRING_LEFT && !isReserved(source, routing, limits);
+  const at = long.resetsAt - routing.expiringHours * HOUR_MS;
+  if (now < at) {
+    return { kind: "early", at };
+  }
+  return { kind: long.remaining >= EXPIRING_LEFT && !isReserved(source, routing, limits) ? "open" : "low" };
+}
+
+export function isExpiring(pool: Pool, source: Source, routing: Routing, limits: Limits, now: number): boolean {
+  return pool.pick === "smart" && expiryOf(source, routing, limits, now).kind === "open";
 }
 
 export function ranked(pool: Pool, limits: Limits, trust: Trust, expiring: (source: Source) => boolean = () => false): readonly Source[] {

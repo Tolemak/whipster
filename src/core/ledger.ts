@@ -1,6 +1,6 @@
 import { amount, FAILURES, oneOf, STOP_REASONS, VERDICTS, type Failure, type StopReason, type Verdict } from "./history.ts";
 import { DIFFICULTIES, type Difficulty } from "./flow.ts";
-import { asArray, asObject, asString } from "./json.ts";
+import { asArray, asObject, asString, type JsonObject } from "./json.ts";
 import { SOURCES, type Client, type Source } from "./types.ts";
 
 export const TASK_STATES = ["queued", "working", "done", "failed"] as const;
@@ -153,6 +153,8 @@ export interface RouterTask {
   readonly fromFolder?: string;
   readonly waitSince?: number | undefined;
   readonly waitUntil?: number | undefined;
+  /** When the task was saved for later. It stays set after the start, and `sentAt` is then the time of the start. */
+  readonly savedAt?: number;
   readonly sentAt: number;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
@@ -212,16 +214,40 @@ export function trimmed(tasks: readonly RouterTask[], now: number): readonly Rou
   return tasks.filter((task) => isOpen(task) || isWanted(task) || latest.has(task));
 }
 
+const OPTIONAL_TEXTS = ["roleHash", "title", "commit", "override", "seal", "workdir", "scope", "fromFolder"] as const;
+const OPTIONAL_MARKS = ["unfinished", "resumed", "restored", "isStale"] as const;
+
+function parseTexts(raw: JsonObject): Partial<Record<(typeof OPTIONAL_TEXTS)[number], string>> {
+  return Object.fromEntries(OPTIONAL_TEXTS.map((name) => [name, asString(raw[name])]).filter(([, text]) => text !== ""));
+}
+
+function parseMarks(raw: JsonObject): Partial<Record<(typeof OPTIONAL_MARKS)[number], true>> {
+  return Object.fromEntries(OPTIONAL_MARKS.filter((name) => raw[name] === true).map((name) => [name, true]));
+}
+
+function parseTimes(raw: JsonObject): Pick<RouterTask, "stopped" | "cutOff" | "waitSince" | "waitUntil" | "savedAt"> {
+  const [stopped, cutOff, savedAt] = [parseStopped(raw.stopped), parseStopped(raw.cutOff), amount(raw.savedAt)];
+  return {
+    ...(stopped === undefined ? {} : { stopped }),
+    ...(cutOff === undefined ? {} : { cutOff }),
+    ...(savedAt === null ? {} : { savedAt }),
+    waitSince: amount(raw.waitSince) ?? undefined,
+    waitUntil: amount(raw.waitUntil) ?? undefined,
+  };
+}
+
 function parseTask(value: unknown): RouterTask | null {
   const raw = asObject(value);
   const [fromSource, toSource, state] = [oneOf(SOURCES, raw.fromSource), oneOf(SOURCES, raw.toSource), oneOf(TASK_STATES, raw.state)];
   const id = asString(raw.id);
   const checkFailure = parseCheckFailure(raw.checkFailure);
-  const [stopped, cutOff] = [parseStopped(raw.stopped), parseStopped(raw.cutOff)];
   if (id === "" || fromSource === null || toSource === null || state === null) {
     return null;
   }
   return {
+    ...parseTexts(raw),
+    ...parseMarks(raw),
+    ...parseTimes(raw),
     id,
     from: asString(raw.from),
     fromSource,
@@ -233,15 +259,12 @@ function parseTask(value: unknown): RouterTask | null {
     pool: asString(raw.pool),
     kind: asString(raw.kind),
     role: asString(raw.role),
-    ...(asString(raw.roleHash) === "" ? {} : { roleHash: asString(raw.roleHash) }),
     rating: parseRating(raw.rating),
-    ...(asString(raw.title) === "" ? {} : { title: asString(raw.title) }),
     text: asString(raw.text),
     brief: asString(raw.brief),
     check: asString(raw.check),
     output: asString(raw.output),
     share: asArray(raw.share).map(asString).filter((path) => path !== ""),
-    ...(asString(raw.commit) === "" ? {} : { commit: asString(raw.commit) }),
     notes: asString(raw.notes),
     difficulty: oneOf(DIFFICULTIES, raw.difficulty),
     state,
@@ -251,15 +274,7 @@ function parseTask(value: unknown): RouterTask | null {
     earlier: asString(raw.earlier),
     failed: SOURCES.filter((source) => asArray(raw.failed).includes(source)),
     place: asString(raw.place),
-    ...(raw.unfinished === true ? { unfinished: true } : {}),
-    ...(stopped === undefined ? {} : { stopped }),
-    ...(cutOff === undefined ? {} : { cutOff }),
-    ...(raw.resumed === true ? { resumed: true } : {}),
-    ...(raw.restored === true ? { restored: true } : {}),
     decision: oneOf([...VERDICTS, "wait"], raw.decision),
-    ...(asString(raw.override) === "" ? {} : { override: asString(raw.override) }),
-    ...(asString(raw.seal) === "" ? {} : { seal: asString(raw.seal) }),
-    ...(raw.isStale === true ? { isStale: true } : {}),
     ...(checkFailure === undefined ? {} : { checkFailure }),
     rounds: amount(raw.rounds) ?? 0,
     tokens: amount(raw.tokens),
@@ -271,11 +286,6 @@ function parseTask(value: unknown): RouterTask | null {
     children: amount(raw.children) ?? 0,
     background: raw.background === true,
     cwd: asString(raw.cwd),
-    ...(asString(raw.workdir) === "" ? {} : { workdir: asString(raw.workdir) }),
-    ...(asString(raw.scope) === "" ? {} : { scope: asString(raw.scope) }),
-    ...(asString(raw.fromFolder) === "" ? {} : { fromFolder: asString(raw.fromFolder) }),
-    waitSince: amount(raw.waitSince) ?? undefined,
-    waitUntil: amount(raw.waitUntil) ?? undefined,
     sentAt: amount(raw.sentAt) ?? 0,
     startedAt: amount(raw.startedAt),
     endedAt: amount(raw.endedAt),

@@ -1,3 +1,4 @@
+import type { SavedTask } from "./backlog.ts";
 import type { Routing } from "./flow.ts";
 import type { History } from "./history.ts";
 import type { RouterTask } from "./ledger.ts";
@@ -135,5 +136,6 @@ export interface AppState extends Snapshot {
   readonly limits: Limits;
   readonly readings: Readings;
   readonly tasks: readonly RouterTask[];
+  readonly backlog: readonly SavedTask[];
   readonly history: History;
 }

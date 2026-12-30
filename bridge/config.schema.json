@@ -197,7 +197,7 @@
           "type": "number",
           "minimum": 0,
           "default": 0,
-          "description": "In pools with pick smart, use an agent first when its weekly limit (for Grok also the monthly one) resets within this many hours and at least 30% of it is left. 0 turns it off."
+          "description": "In pools with pick smart, use an agent first when its weekly limit (for Grok also the monthly one) resets within this many hours and at least 30% of it is left. In every background pool, tasks saved for later then start by themselves. 0 turns both off."
         },
         "paused": {
           "type": "array",

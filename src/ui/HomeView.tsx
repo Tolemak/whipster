@@ -3,6 +3,7 @@ import { arrangeDesk, type Family } from "../core/live.ts";
 import type { AppState } from "../core/types.ts";
 import type { Lang, Messages } from "../i18n.ts";
 import { ApprovalCard } from "./ApprovalCard.tsx";
+import { Backlog } from "./Backlog.tsx";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import type { Hit } from "./Overseer.tsx";
 import { SessionList } from "./SessionList.tsx";
@@ -68,7 +69,7 @@ function rejectAll(families: readonly Family[]): void {
 }
 
 export function HomeView({ state, text, lang, hit }: Props) {
-  const { approvals, sessions, tasks, shift, routing } = state;
+  const { approvals, sessions, tasks, backlog, shift, routing } = state;
   const { called, all, waiting, undecided, working, strays, queued, finished, inactive, ended } = arrangeDesk(sessions, tasks, routing);
   const [asked, setAsked] = useState<readonly Family[]>([]);
   const shared = { state, text, lang, hit };
@@ -102,6 +103,9 @@ export function HomeView({ state, text, lang, hit }: Props) {
         )}
       </section>
       <div className="folded">
+        <Folded title={text.saved} count={backlog.length}>
+          <Backlog tasks={backlog} text={text} lang={lang} />
+        </Folded>
         <Folded title={text.undecided} count={undecided.length}>
           <div className="reject-all">
             <ConfirmButton

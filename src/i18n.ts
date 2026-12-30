@@ -1,3 +1,4 @@
+import type { Block } from "./core/backlog.ts";
 import type { Counter } from "./core/shift.ts";
 import type { Preset } from "./core/flow.ts";
 import type { Answer, Failure } from "./core/history.ts";
@@ -67,7 +68,22 @@ const STATES_PL: Readonly<Record<SessionState, string>> = {
   idle: "skończył",
 };
 
-const COUNTERS_PL: Readonly<Record<Counter, string>> = {
+const HOLDS_PL: Readonly<Record<Block, string>> = {
+  "router-off": "Router jest wyłączony.",
+  pool: "Zbiornika tego zadania już nie ma albo nie działa on w tle.",
+  folder: "Nie ma już folderu tego zadania.",
+  role: "Rola tego zadania zmieniła się albo zniknęła.",
+  nobody: "Nikt nie może go wziąć: agenci są wstrzymani, niepodłączeni albo nie obejmuje ich zgoda.",
+  spent: "Żaden agent, który może je wziąć, nie ma teraz limitu.",
+  consent: "Przy obecnych ustawieniach wymaga Twojej zgody. Uruchom je sam, jeśli się zgadzasz.",
+  off: "Zużywanie limitu przed odnowieniem jest wyłączone w zakładce Zużycie i wyniki, więc ruszy tylko ręcznie.",
+  limit: "Limit tygodniowy zaraz się odnowi, ale na start nie pozwala limit 5-godzinny albo rezerwa.",
+  busy: "Czeka na wolnego agenta.",
+  low: "Z limitu tygodniowego zostało mniej niż 30% albo tylko rezerwa.",
+  unknown: "Brak aktualnego odczytu limitu tygodniowego.",
+};
+
+const COUNTERS_PL:Readonly<Record<Counter, string>> = {
   auto: "zgody z listy",
   allowed: "Twoje zgody",
   denied: "odmowy",
@@ -94,6 +110,14 @@ const pl = {
   atWork: "Pracuje",
   strays: "Agenci zamkniętych sesji",
   queued: "W kolejce",
+  saved: "Odłożone na później",
+  savedAge: (age: string) => `Odłożone ${age}`,
+  savedOld: (days: number) => `starsze niż ${days} dni`,
+  startNow: "Uruchom teraz",
+  askRemoveSaved: "Usunąć to odłożone zadanie?",
+  holds: HOLDS_PL,
+  holdEarly: (time: string) => `Ruszy najwcześniej ${time}, jeśli zostanie wtedy co najmniej 30% limitu tygodniowego.`,
+  holdFirst: "Whipster sprawdza najpierw limity.",
   undecided: "Nierozstrzygnięte zmiany agentów",
   rejectAll: "Odrzuć wszystkie",
   askRejectAll: (count: number) => `Odrzucić wszystkie zmiany z tej listy (${count})? Każda zostanie jako plik patch.`,
@@ -306,6 +330,27 @@ const en: Messages = {
   atWork: "At work",
   strays: "Agents of closed sessions",
   queued: "Queued",
+  saved: "Saved for later",
+  savedAge: (age: string) => `Saved ${age}`,
+  savedOld: (days: number) => `older than ${days} days`,
+  startNow: "Start now",
+  askRemoveSaved: "Remove this saved task?",
+  holds: {
+    "router-off": "The router is off.",
+    pool: "The pool of this task is gone or does not work in the background.",
+    folder: "The folder of this task is gone.",
+    role: "The role of this task has changed or is gone.",
+    nobody: "Nobody can take it: the agents are paused, not connected or not covered by the approval.",
+    spent: "No agent that may take it has limit left now.",
+    consent: "With the current settings it needs your approval. Start it yourself if you agree.",
+    off: "Using up a limit before its reset is off in the Usage and results tab, so it starts only by hand.",
+    limit: "The weekly limit resets soon, but the 5-hour limit or the reserve does not allow a start.",
+    busy: "Waiting for a free agent.",
+    low: "Less than 30% of the weekly limit is left, or only the reserve.",
+    unknown: "There is no current reading of the weekly limit.",
+  },
+  holdEarly: (time: string) => `Starts ${time} at the earliest, if at least 30% of the weekly limit is left then.`,
+  holdFirst: "Whipster checks the limits first.",
   undecided: "Undecided changes of agents",
   rejectAll: "Reject all",
   askRejectAll: (count: number) => `Reject all changes on this list (${count})? Each one stays as a patch file.`,

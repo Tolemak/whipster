@@ -71,6 +71,7 @@
   color: #e0525c;
 }
 
+.tasks .actions,
 .tasks .decide {
   display: flex;
   flex-wrap: wrap;

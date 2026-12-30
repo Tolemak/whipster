@@ -19,7 +19,7 @@ In the **Router** tab you make pools of work, such as tests, reviews or your own
 - **Reserves and expiring limits**, set in the **Usage and results** tab:
   - General reserve (`routing.reserve`, default 10%): an agent with at most this much of its limit left is skipped.
   - Weekly reserve (`routing.weekReserve`, such as `{ "claude": 20 }`, not set by default): an agent with at most this much of its weekly limit left, for Grok also the monthly one, goes last. A queued task waits for a busy agent above its reserve instead. A task for an explicit agent and a change sent back ignore this reserve. Once it is set, the weekly limit blocks the agent only at 0%; the general reserve still counts for the 5-hour limit.
-  - Expiring limit (`routing.expiringHours`, default 0 = off): in a **smart** pool an agent moves to the front when its weekly limit, for Grok also the monthly one, resets within this many hours and at least 30% is left. Its past results still count, so an agent with poor results may not come first. In Turbo it goes ahead of the least busy agent only while it leads the order. An agent at or below its weekly reserve stays last.
+  - Expiring limit (`routing.expiringHours`, default 0 = off): in a **smart** pool an agent moves to the front when its weekly limit, for Grok also the monthly one, resets within this many hours and at least 30% is left. Its past results still count, so an agent with poor results may not come first. In Turbo it goes ahead of the least busy agent only while it leads the order. An agent at or below its weekly reserve stays last. The same hours decide when [tasks saved for later](#tasks-saved-for-later) start.
 - **Normal and Turbo**: the **Turbo** switch next to the counters in the **Dashboard** tab sets how much runs at once. It stays on until you switch it off.
   - Normal: up to 4 background tasks at once, one per agent in a folder. A session may have 8 open tasks.
   - Turbo: up to 12 at once, and 40 open tasks in a session. One agent may take several tasks in the same project, each in its own worktree. In a **smart** pool the least busy agent goes first. Tasks with `output` still go one per agent in a folder, because they work in the real folder.
@@ -60,6 +60,23 @@ Agents reach the router over MCP with `list_agents`, `send_task`, `wait_for_resu
 The subagent check uses the `PreToolUse` hook of Claude Code, Codex and Grok. OpenCode does not have it in Whipster yet. Whipster brings the hooks of connected tools up to date when it starts. In Codex a subagent's own subagents are checked too, because its hook does not say who asks.
 
 Checked with real tools: Claude Code passing a task to Codex in the background, with approval, a separate worktree, the check and the report. Handing a task to an open session was checked with a real Claude Code and a simulated Codex. Grok, OpenCode and Claude Code as background workers have not been tried yet.
+
+## Tasks saved for later
+
+With `later: true` in `send_task` the lead saves a task for a background pool instead of starting it, for useful work that can wait. Whipster checks it like any other task and asks for your consent at once when it is needed, not when the task starts. The answer gives the id, and `wait_for_result` says that the task is saved for later.
+
+A saved task starts by itself when all of this is true:
+
+- The weekly limit of an agent that may take it, for Grok also the monthly one, resets within the hours of **Use up a limit that resets within (h)** and at least 30% is left. This holds in every background pool, not only in **smart** ones. A reading older than 20 minutes and a value you typed in do not count, so OpenCode never starts one by itself. With the hours at 0 saved tasks start only by hand.
+- That agent is free and works on no other saved task, in any folder. The 5-hour limit, the reserves, the paused agents and the number of tasks at once count as for any task.
+- The project folder, the pool and the role are still there. In a pool that asks, only the agents named in the approval can take the task.
+- Your settings still allow it without a question. When the pool asks now, the check command is no longer remembered or the folder is no longer allowed, the task waits until you start it.
+
+Whipster looks for such tasks at each reading of the limits, every 5 minutes, and whenever a task ends. If the time has already come when the task is saved, it starts at once and the answer says so. If the agent fails, the next one in the pool takes over, as with any task.
+
+**Saved for later** in the Dashboard tab lists these tasks with their folder, age and the reason why each has not started. **Start now** starts one by the usual rules, also with the setting off; it may then wait in the queue. **Remove** deletes it. You can have 50 saved tasks. One older than 60 days is marked, not deleted.
+
+Saved tasks do not count towards the open tasks of a session and stay after it ends and after a restart. Once started, such a task also goes on when that session ends. Its report comes to the session that saved it, if it still runs, at the end of one of its turns, and stays in the Dashboard tab like other unread reports. A new lead session of the same tool in the same folder can take it over with `wait_for_result`.
 
 ## Check commands
 

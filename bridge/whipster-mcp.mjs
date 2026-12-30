@@ -73,6 +73,10 @@ const TOOLS = [
         description: "How hard the task is. It picks the model and effort the user set for the agent: light for lookups and small edits, standard by default, hard only for work that needs the strongest setup.",
       },
       reason: { type: "string", maxLength: 200, description: "Why the task needs difficulty hard. Required with hard." },
+      later: {
+        type: "boolean",
+        description: "Only for the lead and background pools: true saves the task instead of starting it, for useful work that can wait. It starts by itself when a weekly limit would otherwise be lost, if the user turned that on, or when the user starts it. Any approval is asked for now. Do not wait for its result.",
+      },
     },
     ["task"],
   ),

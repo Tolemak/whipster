@@ -19,7 +19,7 @@ W zakładce **Router** tworzysz zbiorniki na zadania, np. testy, przegląd albo 
 - **Rezerwy i limity przed odnowieniem**, ustawiane w zakładce **Zużycie i wyniki**:
   - Rezerwa ogólna (`routing.reserve`, domyślnie 10%): agent, któremu zostało najwyżej tyle limitu, jest pomijany.
   - Rezerwa tygodniowa (`routing.weekReserve`, np. `{ "claude": 20 }`, domyślnie nieustawiona): agent, któremu zostało najwyżej tyle limitu tygodniowego, a w Groku także miesięcznego, jest ostatni. Zadanie w kolejce czeka wtedy na zajętego agenta powyżej jego rezerwy. Zadanie dla wskazanego agenta i zmiana odesłana do poprawki pomijają tę rezerwę. Gdy jest ustawiona, limit tygodniowy blokuje agenta dopiero przy 0%; dla limitu 5-godzinnego nadal liczy się rezerwa ogólna.
-  - Limit przed odnowieniem (`routing.expiringHours`, domyślnie 0 = wyłączone): w zbiorniku **inteligentnie** agent przechodzi na początek, gdy jego limit tygodniowy, a w Groku także miesięczny, odnowi się w ciągu tylu godzin i zostało co najmniej 30%. Jego dotychczasowe wyniki nadal się liczą, więc agent ze słabymi wynikami może nie być pierwszy. W Turbo wyprzedza najmniej zajętego agenta tylko wtedy, gdy prowadzi w kolejności. Agent, który ma najwyżej tyle, ile jego rezerwa tygodniowa, zostaje ostatni.
+  - Limit przed odnowieniem (`routing.expiringHours`, domyślnie 0 = wyłączone): w zbiorniku **inteligentnie** agent przechodzi na początek, gdy jego limit tygodniowy, a w Groku także miesięczny, odnowi się w ciągu tylu godzin i zostało co najmniej 30%. Jego dotychczasowe wyniki nadal się liczą, więc agent ze słabymi wynikami może nie być pierwszy. W Turbo wyprzedza najmniej zajętego agenta tylko wtedy, gdy prowadzi w kolejności. Agent, który ma najwyżej tyle, ile jego rezerwa tygodniowa, zostaje ostatni. Te same godziny decydują, kiedy ruszają [zadania odłożone na później](#zadania-odłożone-na-później).
 - **Normalny i Turbo**: przełącznik **Turbo** obok liczników w zakładce **Pulpit** ustala, ile pracy idzie naraz. Działa, dopóki go nie wyłączysz.
   - Normalny: do 4 zadań w tle naraz, po jednym na agenta w folderze. Sesja może mieć 8 otwartych zadań.
   - Turbo: do 12 naraz i 40 otwartych zadań w sesji. Jeden agent może wziąć kilka zadań w tym samym projekcie, każde we własnym worktree. W zbiorniku **smart** pierwszy jest najmniej zajęty agent. Zadania z `output` nadal idą po jednym na agenta w folderze, bo pracują w prawdziwym folderze.
@@ -60,6 +60,23 @@ Agenci łączą się z routerem przez MCP i mają narzędzia `list_agents`, `sen
 Kontrola podagentów korzysta z hooka `PreToolUse` w Claude Code, Codeksie i Groku. Dla OpenCode Whipster jeszcze jej nie ma. Whipster przy starcie sam aktualizuje hooki podłączonych narzędzi. W Codeksie sprawdzani są też podagenci podagentów, bo jego hook nie mówi, kto pyta.
 
 Sprawdzone z prawdziwymi narzędziami: Claude Code przekazał zadanie Codexowi w tle, ze zgodą, osobnym worktree, sprawdzeniem i raportem. Przekazanie do otwartej sesji sprawdzono z prawdziwym Claude Code i symulowanym Codexem. Grok, OpenCode i Claude Code jako wykonawcy w tle nie były jeszcze próbowane.
+
+## Zadania odłożone na później
+
+Z `later: true` w `send_task` prowadzący odkłada zadanie dla zbiornika w tle, zamiast je uruchamiać. To sposób na pożyteczną pracę, która może poczekać. Whipster sprawdza je jak każde inne i od razu pyta o zgodę, jeśli jest potrzebna, a nie dopiero przy starcie. Odpowiedź podaje numer, a `wait_for_result` mówi, że zadanie jest odłożone.
+
+Odłożone zadanie rusza samo, gdy spełnione jest to wszystko:
+
+- Limit tygodniowy agenta, który może je wziąć, a w Groku także miesięczny, odnowi się w ciągu godzin z ustawienia **Najpierw zużyj limit, który odnowi się w ciągu (h)** i zostało co najmniej 30%. Dotyczy to każdego zbiornika w tle, nie tylko „inteligentnie”. Odczyt starszy niż 20 minut i wartość wpisana ręcznie się nie liczą, więc OpenCode nigdy nie zaczyna takiego zadania sam. Gdy godziny są ustawione na 0, odłożone zadania ruszają tylko ręcznie.
+- Ten agent jest wolny i nie robi innego odłożonego zadania, w żadnym folderze. Limit 5-godzinny, rezerwy, wstrzymani agenci i liczba zadań naraz działają jak przy każdym zadaniu.
+- Folder projektu, zbiornik i rola nadal istnieją. W zbiorniku, który pyta, zadanie mogą wziąć tylko agenci wymienieni w zgodzie.
+- Ustawienia nadal pozwalają na to bez pytania. Gdy zbiornik zaczął pytać, komenda sprawdzająca nie jest już zapamiętana albo folder nie jest już dozwolony, zadanie czeka, aż sam je uruchomisz.
+
+Whipster szuka takich zadań przy każdym odczycie limitów, co 5 minut, i gdy kończy się inne zadanie. Jeśli właściwy moment trwa już przy odkładaniu, zadanie rusza od razu, a odpowiedź o tym mówi. Gdy agentowi się nie uda, zadanie przejmuje następny w zbiorniku, jak zawsze.
+
+**Odłożone na później** w zakładce Pulpit pokazuje te zadania z folderem, wiekiem i powodem, dla którego jeszcze nie ruszyły. **Uruchom teraz** uruchamia zadanie według zwykłych zasad, także przy wyłączonym ustawieniu; może ono wtedy poczekać w kolejce. **Usuń** je kasuje. Odłożonych zadań może być 50. Starsze niż 60 dni są oznaczone, a nie kasowane.
+
+Odłożone zadania nie liczą się do otwartych zadań sesji i zostają po jej końcu oraz po restarcie. Gdy takie zadanie już ruszy, działa dalej także po końcu tej sesji. Raport dostaje sesja, która je odłożyła, jeśli jeszcze działa, na koniec którejś ze swoich tur. Zostaje on też w zakładce Pulpit jak inne nieprzeczytane raporty. Nowa sesja prowadzącego z tego samego narzędzia i w tym samym folderze może przejąć zadanie przez `wait_for_result`.
 
 ## Komendy sprawdzające
 

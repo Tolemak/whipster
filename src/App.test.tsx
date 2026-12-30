@@ -2,6 +2,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.tsx";
+import type { Hold } from "./core/backlog.ts";
 import { parseRouting } from "./core/flow.ts";
 import { OVERRIDE_LIMIT, parseTasks, TEXT_LIMIT } from "./core/ledger.ts";
 import { currentLimits, READING_FOR_MS } from "./core/limits.ts";
@@ -52,6 +53,7 @@ const STATE: AppState = {
   limits: currentLimits({}, {}, 0),
   readings: {},
   tasks: [],
+  backlog: [],
   history: { runs: [], decisions: [], answers: [], kept: [] },
   configProblem: null,
   damagedTasks: null,
@@ -77,6 +79,8 @@ const api = {
   saveRouting: vi.fn<WhipsterApi["saveRouting"]>(() => Promise.resolve()),
   decideChange: vi.fn<WhipsterApi["decideChange"]>(() => Promise.resolve()),
   cancelTask: vi.fn<WhipsterApi["cancelTask"]>(() => Promise.resolve()),
+  startSaved: vi.fn<WhipsterApi["startSaved"]>(() => Promise.resolve()),
+  removeSaved: vi.fn<WhipsterApi["removeSaved"]>(() => Promise.resolve()),
   openConfig: vi.fn<WhipsterApi["openConfig"]>(() => Promise.resolve()),
   refreshLimits: vi.fn<WhipsterApi["refreshLimits"]>(() => Promise.resolve()),
   getUsage: vi.fn<WhipsterApi["getUsage"]>(() => Promise.resolve({ rows: [], at: 0 })),
@@ -884,6 +888,52 @@ describe("App", () => {
       expect([...container.querySelectorAll(`${row} > :not(details)`)].map(({ textContent }) => textContent).join()).not.toContain("Secret plan");
       speak("en");
       expect(textOf(`${row} summary`)).toBe("Full task text");
+    });
+
+    describe("saved for later", () => {
+      const DAY_MS = 86_400_000;
+      const list = () => folded("Odłożone na później");
+      const show = (...tasks: { readonly hold: Hold | null; readonly days?: number }[]) =>
+        act(() => push({
+          ...STATE,
+          backlog: tasks.flatMap(({ hold, days = 2 }, index) =>
+            parseTasks([{ id: String(index + 1), fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "queued", cwd: "/work/shop", title: "Cart", text: "Tidy the cart", savedAt: Date.now() - days * DAY_MS }])
+              .map((task) => Object.assign(task, { hold }))),
+        }));
+      const press = (label: string) => act(() => [...(list()?.querySelectorAll("button") ?? [])].find(({ textContent }) => textContent === label)?.click());
+
+      it("lists tasks with folder, age, mark of an old one and the reason, in both languages", () => {
+        const at = Date.now() + DAY_MS;
+        show({ hold: { kind: "early", at } }, { hold: { kind: "low" }, days: 61 }, { hold: null });
+        expect(list()?.querySelector("summary")?.textContent).toBe("Odłożone na później: 3");
+        const rows = () => [...(folded("Odłożone na później") ?? folded("Saved for later"))?.querySelectorAll(".tasks > li") ?? []].map(({ textContent }) => textContent);
+        expect(rows()[0]).toContain("Odłożone 2 dni temuCartshop · testyRuszy najwcześniej");
+        expect(rows()[1]).toContain("starsze niż 60 dniZ limitu tygodniowego zostało mniej niż 30%");
+        expect(rows()[0]).not.toContain("starsze");
+        expect(rows()[2]).toContain("Whipster sprawdza najpierw limity.");
+        expect(list()?.querySelector("li > span")?.getAttribute("title")).toBe("/work/shop");
+        speak("en");
+        expect(rows()[0]).toContain(`Saved 2 days agoCartshop · testsStarts ${new Date(at).toLocaleString("en")} at the earliest`);
+        expect(rows()[1]).toContain("Saved 61 days agoCartshop · tests · older than 60 days");
+      });
+
+      it("starts a task, but not one that nobody could take", () => {
+        show({ hold: { kind: "off" } });
+        press("Uruchom teraz");
+        expect(api.startSaved.mock.calls).toEqual([["1"]]);
+        show({ hold: { kind: "folder" } });
+        expect(list()?.textContent).toContain("Nie ma już folderu tego zadania.");
+        expect(list()?.querySelector<HTMLButtonElement>(".actions button")?.disabled).toBe(true);
+      });
+
+      it("removes a task only after a confirmation", () => {
+        show({ hold: { kind: "busy" }, days: 0.1 });
+        press("Usuń");
+        expect(list()?.querySelector(".confirm strong")?.textContent).toBe("Usunąć to odłożone zadanie?");
+        expect(api.removeSaved).not.toHaveBeenCalled();
+        act(() => list()?.querySelector<HTMLButtonElement>(".confirm button")?.click());
+        expect(api.removeSaved.mock.calls).toEqual([["1"]]);
+      });
     });
 
     describe("changes the lead decides about", () => {
