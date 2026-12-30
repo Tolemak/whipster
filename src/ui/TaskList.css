@@ -17,6 +17,7 @@
 }
 
 .tasks li > strong,
+.tasks li > small,
 .tasks li > span {
   grid-column: 2;
 }

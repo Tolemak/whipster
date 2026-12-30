@@ -457,8 +457,8 @@ function partProblem(written: readonly string[]): Problem | null {
   return null;
 }
 
-export function checkProblem(check: string): string | null {
+export function checkProblem(check: string, name = "check"): string | null {
   const parts = partsOf(check);
   const problem = isProblem(parts) ? parts : parts.map(partProblem).find((found) => found !== null);
-  return problem ? `The check needs approval because "${problem[1]}" ${REASONS[problem[0]]}` : null;
+  return problem ? `The ${name} needs approval because "${problem[1]}" ${REASONS[problem[0]]}` : null;
 }

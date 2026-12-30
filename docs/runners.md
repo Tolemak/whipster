@@ -29,7 +29,7 @@ Give both `read` and `edit`. The first item is the program, followed by its argu
 - `{output}` is the project-relative results folder for the optional `run` command. If you omit this command, Whipster uses its built-in one.
 - `{model}` and `{effort}` come from the selected tier. Whipster skips each empty value and the flag immediately before it.
 - `{brief}` is a temporary file with the task. Read it before the command exits.
-- `{check}` is the whole check command for an edit. Your program creates the separate worktree, runs the check and handles retries itself. Leave the changes there for a decision.
+- `{check}` is the whole check command for an edit. Your program creates the separate worktree, runs the check and handles retries itself. Leave the changes there for a decision. Whipster cannot run `prepare` in a worktree that your program makes, so tasks with it go to other agents.
 
 ## Passing work on
 

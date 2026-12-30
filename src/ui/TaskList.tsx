@@ -144,6 +144,11 @@ function Task({ task, text, lang, decides = false, children }: TaskProps) {
         <Progress task={task} text={text} />
         {detailsOf(task, text, lang)}
       </span>
+      {task.prepare !== undefined && (
+        <small>
+          {text.prepare}: <code>{task.prepare}</code>
+        </small>
+      )}
       {decides && isWaiting(task) && <Decision task={task} text={text} />}
       {task.background && isOpen(task) && (
         <button type="button" onClick={() => void window.whipster.cancelTask(task.id)}>

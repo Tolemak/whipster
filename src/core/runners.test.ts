@@ -171,6 +171,14 @@ describe("runners", () => {
     expect(briefOf({ ...run, share: ["var"] })).not.toContain("linked");
   });
 
+  it("tells the agent that the environment is ready and which command did it, also in the second try", () => {
+    const prepared = { ...job, prepare: "npm ci" };
+    const ready = "The environment in this folder is ready. Whipster prepared it with: npm ci\nYour work is then checked with: npm test";
+    expect(briefOf(prepared)).toContain(ready);
+    expect(retryOf(prepared, "1 failed")).toContain(ready);
+    expect(briefOf(job)).not.toContain("environment");
+  });
+
   it("falls back to the built-in run command when the user's own has none", () => {
     const runners = parseRunners({ codex: { read: ["r"], edit: ["e"] }, grok: { read: ["r"], run: ["go", "{output}"], edit: ["e"] } });
     const run = { ...job, check: "", output: "var/out" };

@@ -110,6 +110,27 @@ describe("a background task across a restart", GIT_TIMEOUT, () => {
     expect(readdirSync(runs())).toEqual([]);
   });
 
+  it("prepares a new worktree when it was closed while the first one was being prepared", async () => {
+    const [log, gate, script] = [join(home, "prepare.log"), join(home, "gate"), join(home, "prepare.cjs")];
+    writeFileSync(script, `
+      const fs = require("fs");
+      fs.appendFileSync(${JSON.stringify(log)}, "+");
+      if (!fs.existsSync(${JSON.stringify(gate)})) setInterval(() => {}, 1000);
+    `);
+    fakeCodex('import { writeFileSync } from "node:fs";writeFileSync("cart.txt", "half and rest");console.log("done");');
+    const first = open();
+    await first.call(lead(), "send_task", { kind: "code", task: "Fix the cart", check: CHECK, prepare: `node "${script}"` });
+    await vi.waitFor(() => expect(readFileSync(log, "utf8")).toBe("+"), 30_000);
+    await first.shutdown(20_000);
+    expect(git("worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(1);
+    writeFileSync(gate, "");
+    const second = open();
+    second.resume();
+    expect((await second.call(lead(), "wait_for_result", { id: "1" })).text).toContain("codex finished task 1");
+    expect(readFileSync(log, "utf8")).toBe("++");
+    expect(second.snapshot()).toMatchObject([{ id: "1", decision: "wait", failure: null }]);
+  });
+
   it("ends the task when its worktree was deleted in between", async () => {
     fakeCodex('import { writeFileSync } from "node:fs";writeFileSync("cart.txt", "half");setTimeout(() => {}, 60000);');
     const first = open();

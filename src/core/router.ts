@@ -110,6 +110,8 @@ const OVERDUE = "This task waited for a limit reset for more than 24 hours, so i
 const NO_WINDOW = "Whipster runs without a window, so nobody can approve this here and the task was not sent. The user has not refused it.";
 const OTHER_WAY = "Send it again with a pool and options that need no approval. Do the work yourself only when there are none.";
 const CORRECT_CHECK = "Correct the check and send the task again. Do the work yourself only when no such check can prove it.";
+const PREPARE = "prepare command";
+const CORRECT_PREPARE = `Correct the ${PREPARE} and send the task again, or send it without prepare.`;
 
 const ANYWAY = " To accept it anyway, use verdict accept with override and your reason.";
 const CLOSED = "Whipster was closed before the user answered, so the task was not sent. This is not a refusal. Send it again when Whipster runs.";
@@ -123,7 +125,14 @@ const RESTARTED = "Whipster was restarted during this task, so it went on in a n
 const KEPT_CHANGE = "Whipster is closing, so this change was not sent back. It waits for a decision after the next start.";
 const ROLE_CHANGED = "The role of this task was changed or removed while it waited, or Whipster cannot confirm that it is the approved one, so the task was not started. Send it again if it is still needed.";
 
-type Requirements = Pick<RouterTask, "share" | "delegate" | "check" | "output">;
+type Requirements = Pick<RouterTask, "share" | "delegate" | "check" | "prepare" | "output">;
+
+/** A command that the user must allow first. */
+interface NewCommand {
+  readonly command: string;
+  /** Why it may not start by itself, when a rule stops it. */
+  readonly problem: string | null;
+}
 
 /** The limits and the time just before they were read, so a reset in between never hides from both. */
 interface Moment {
@@ -246,6 +255,28 @@ function assignment(task: RouterTask, prefix: string): string {
     "",
     `Work in ${task.cwd} and within your usual permissions. When it is done, call finish_task with a short report, or end your turn with the report as your last message.`,
   ].join("\n");
+}
+
+function commandIn(args: JsonObject, name: "check" | "prepare"): string {
+  const command = asString(args[name]).trim();
+  if (command.length > CHECK_LIMIT || /[\r\n]/u.test(command)) {
+    throw new BadCall(`Give a ${name} command in one line of at most ${CHECK_LIMIT} characters.${lengthOver(command.length, CHECK_LIMIT)}`);
+  }
+  return command;
+}
+
+function prepareOf(args: JsonObject, check: string, pool: Pool): Pick<RouterTask, "prepare"> {
+  const prepare = commandIn(args, "prepare");
+  if (prepare === "") {
+    return {};
+  }
+  if (check === "") {
+    throw new BadCall("Give prepare only with check. It gets the worktree of a task that changes files ready.");
+  }
+  if (!pool.background) {
+    throw new BadCall("prepare is only for pools that work in the background.");
+  }
+  return { prepare };
 }
 
 function extrasOf(args: JsonObject, check: string, pool: Pool): { output: string; share: readonly string[] } {
@@ -408,7 +439,7 @@ export class Router {
     return [
       "the user's router decides who takes this work, so this subagent or workflow was not started. Pass the task on with send_task from the whipster MCP server. Pools that can take it now:",
       ...open,
-      `Leave kind out to use the default route ${DEFAULT_POOL}. Give check when files should change, and folder when the project is not your current folder. A background agent works in a fresh worktree of the last commit, so name ignored folders it needs in share, such as var or .venv; give output instead of check when it should run scripts or use the network and only write results.`,
+      `Leave kind out to use the default route ${DEFAULT_POOL}. Give check when files should change, and folder when the project is not your current folder. A background agent works in a fresh worktree of the last commit, so name ignored folders it needs in share, such as var or .venv, or give the command that installs its dependencies in prepare, such as npm ci; give output instead of check when it should run scripts or use the network and only write results.`,
       `If no pool can do this work, for example because it needs tools, data or access that only you have here, start the subagent again with a line "${LOCAL_MARK} <why>" in its prompt. Whipster lets it start and shows the reason to the user. If send_task fails or the user refuses, you may start the subagent or workflow as well.`,
     ].join("\n");
   }
@@ -687,20 +718,22 @@ export class Router {
       ];
       return `${source} (${notes.join(", ")})`;
     };
-    const rows = routesOf(flow)
-      .filter(({ shared, background }) => (isRun(session) ? background : isMain || shared))
-      .map((pool) => {
-        const ranked = preferred(pool, routing, limits, this.trust(pool), now);
-        const order = this.spread(pool, ranked.filter((source) => source !== session.source), moment);
-        const name = isNamed(pool, DEFAULT_POOL) ? `${pool.name} (default route: any work, and every kind no other pool fits)` : pool.name;
-        const passing = isMain && pool.background && pool.delegate ? " (accepts delegate: true)" : "";
-        return `- ${name}${passing}: ${order.map((source) => describe(source, pool)).join("; ") || "nobody"}`;
-      });
+    const pools = routesOf(flow).filter(({ shared, background }) => (isRun(session) ? background : isMain || shared));
+    const rows = pools.map((pool) => {
+      const ranked = preferred(pool, routing, limits, this.trust(pool), now);
+      const order = this.spread(pool, ranked.filter((source) => source !== session.source), moment);
+      const name = isNamed(pool, DEFAULT_POOL) ? `${pool.name} (default route: any work, and every kind no other pool fits)` : pool.name;
+      const passing = isMain && pool.background && pool.delegate ? " (accepts delegate: true)" : "";
+      return `- ${name}${passing}: ${order.map((source) => describe(source, pool)).join("; ") || "nobody"}`;
+    });
     const { running, open } = this.mode();
     const own = isRun(session) ? `${TREE_OPEN} open parts, ${TREE_TOTAL} in total, and none waits in a queue` : `${open} open tasks, not counting those that wait for a limit reset`;
     rows.push(`Mode: ${this.isTurbo() ? "Turbo" : "Normal"}. At most ${running} background agents work at once and you may have ${own}. The user switches the mode in Whipster.`);
     rows.push(this.folderRule(session));
-    rows.push(`Length: at most ${TEXT_LIMIT} characters for a task, ${TEXT_LIMIT} for the notes of a redo and ${CHECK_LIMIT} for a check.`);
+    rows.push(`Length: at most ${TEXT_LIMIT} characters for a task, ${TEXT_LIMIT} for the notes of a redo and ${CHECK_LIMIT} for a check or a prepare command.`);
+    if (pools.some(({ background }) => background)) {
+      rows.push("Prepare: a background agent with a check starts in a fresh copy of the project without ignored folders such as node_modules or .venv. Give prepare, one command such as npm ci, and Whipster runs it there before the agent starts, so that the agent can run the tests itself.");
+    }
     const roles = this.options.roles?.() ?? null;
     if (roles !== null) {
       rows.push(roleList(roles));
@@ -842,15 +875,13 @@ export class Router {
     }
     const role = asString(args.role);
     const prefix = args.role === undefined ? "" : this.prefix(role);
-    const check = asString(args.check).trim();
-    if (check.length > CHECK_LIMIT || /[\r\n]/u.test(check)) {
-      throw new BadCall(`Give a check command in one line of at most ${CHECK_LIMIT} characters.${lengthOver(check.length, CHECK_LIMIT)}`);
-    }
+    const check = commandIn(args, "check");
     const pool = routeFor(flow, asString(args.kind));
     if (pool === undefined) {
       throw new BadCall("The flow has no pool with this name and no default route. Call list_agents to see the pools.");
     }
     const { output, share } = extrasOf(args, check, pool);
+    const prepared = prepareOf(args, check, pool);
     const wantedCommit = commitOf(args, check, output, pool);
     const difficulty = difficultyOf(asString(args.difficulty), asString(args.reason).trim());
     const lead = isLead(session, flow);
@@ -869,15 +900,16 @@ export class Router {
     const token = manager === undefined ? "" : (this.tokens.get(manager.id) ?? "");
     const place = this.placeOf(session, asString(args.folder).trim());
     const commit = wantedCommit === "" ? "" : await this.fullCommit(session, place.cwd, wantedCommit);
-    const requirements = { delegate, check, output, share };
+    const requirements: Requirements = { delegate, check, ...prepared, output, share };
+    const setUp = [...(share.length === 0 ? [] : ["share"]), ...Object.keys(prepared)].join(" and ");
     const able = this.able(pool, session, asString(args.to), requirements);
     const target = pool.background ? null : this.openSession(place, able);
     const connected = target === null ? this.launchable(able) : [target.source];
     const eligible = (sources: readonly Source[]) => {
       const candidates = delegate ? this.delegators(sources, check, output) : sources;
-      const available = candidates.filter((source) => this.canShare(source, share));
+      const available = candidates.filter((source) => this.canSetUp(source, requirements));
       if (available.length === 0) {
-        throw new BadCall(`Cannot use share with ${candidates.join(", ")} because their own commands in the config file create the worktrees. Send without share and install dependencies in the check, or choose another agent.`);
+        throw new BadCall(`Cannot use ${setUp} with ${candidates.join(", ")} because their own commands in the config file create the worktrees. Send without ${setUp} and install dependencies in the check, or choose another agent.`);
       }
       return available;
     };
@@ -898,6 +930,7 @@ export class Router {
     const detail = [
       text,
       ...(place.cwd === session.cwd ? [] : [place.cwd]),
+      ...(prepared.prepare === undefined ? [] : [`prepare: $ ${prepared.prepare}`]),
       ...(check === "" ? [] : [`$ ${check}`]),
       ...(level === "" ? [] : [level]),
       ...(output === "" ? [] : [`${RUN_KEY} → ${output}`]),
@@ -905,12 +938,10 @@ export class Router {
       ...(commit === "" ? [] : [`commit: ${commit}`]),
     ].join("\n\n");
     const agentDecides = pool.decider !== "user" && (lead || manager !== undefined);
-    const problem = check !== "" && agentDecides ? checkProblem(check) : null;
-    const starts = check !== "" && agentDecides && problem === null;
-    const allowed = modeOf({ check, output }) === "run" ? RUN_KEY : check;
-    const remembers = pool.background && allowed !== "" && !starts && !this.options.isKnownCheck(place.cwd, allowed);
+    const fresh = pool.background ? this.newCommands(place.cwd, requirements, agentDecides) : [];
+    const remembers = fresh.length > 0;
     if (pool.ask || remembers) {
-      const reason = pool.ask ? "" : (problem ?? "");
+      const reason = pool.ask ? "" : joined(...fresh.map(({ problem }) => problem ?? ""));
       const from = manager === undefined ? "" : `Sent by the background agent of task ${manager.id}.`;
       const request = {
         title: `→ ${takers.join(" / ")} (${pool.name})`,
@@ -928,7 +959,7 @@ export class Router {
       if (now?.id !== flow.id) {
         throw new RouterError("The flow changed while waiting for the approval. Send the task again.");
       }
-      if (manager !== undefined || share.length > 0) {
+      if (manager !== undefined || setUp !== "") {
         const route = routesOf(now).find(({ id }) => id === pool.id);
         if (!route?.background) {
           throw new RouterError("The pool of this part changed while waiting for the approval. Send it again.");
@@ -936,8 +967,8 @@ export class Router {
         takers = eligible(this.launchable(this.able(route, session, asString(args.to), requirements)));
       }
     }
-    if (remembers) {
-      quietly(() => this.options.rememberCheck(place.cwd, allowed));
+    for (const { command } of fresh) {
+      quietly(() => this.options.rememberCheck(place.cwd, command));
     }
     this.checkOpen(session);
     if (manager !== undefined) {
@@ -972,9 +1003,7 @@ export class Router {
       ...(title === "" ? {} : { title }),
       text: detail,
       brief: text,
-      check,
-      output,
-      share,
+      ...requirements,
       ...(commit === "" ? {} : { commit }),
       notes: "",
       difficulty: difficulty?.level ?? null,
@@ -992,7 +1021,6 @@ export class Router {
       hops: (parent?.hops ?? 0) + 1,
       parentId: parent?.id ?? null,
       rootId: parent?.rootId ?? id,
-      delegate,
       children: 0,
       background: pool.background,
       cwd: place.cwd,
@@ -1026,6 +1054,18 @@ export class Router {
       : `Task ${id} was started in the background by ${sent?.toSource}. It may take many minutes. Call wait_for_result with id ${id} until the report arrives. Do not pass the same work on in another way while it runs.`;
   }
 
+  private newCommands(folder: string, { check, prepare = "", output }: Requirements, agentDecides: boolean): readonly NewCommand[] {
+    const isNew = ({ command }: NewCommand) => !this.options.isKnownCheck(folder, command);
+    if (modeOf({ check, output }) === "run") {
+      return [{ command: RUN_KEY, problem: null }].filter(isNew);
+    }
+    const named = [[check, "check"], [prepare === check ? "" : prepare, PREPARE]] as const;
+    return named
+      .filter(([command]) => command !== "")
+      .map(([command, name]) => ({ command, problem: agentDecides ? checkProblem(command, name) : null }))
+      .filter((item) => (!agentDecides || item.problem !== null) && isNew(item));
+  }
+
   private async fullCommit(session: Session, folder: string, commit: string): Promise<string> {
     const found = await this.options.findCommit(folder, commit).catch((error: unknown) => {
       throw new BadCall(`The task was not sent. ${error instanceof Error ? error.message : String(error)}`);
@@ -1053,7 +1093,8 @@ export class Router {
       throw new RouterError(WITHDRAWN);
     }
     if (answer === "nobody") {
-      throw new RouterError(`${NO_WINDOW} ${reason === "" ? OTHER_WAY : `${reason} ${CORRECT_CHECK}`}`);
+      const correction = reason.startsWith(`The ${PREPARE}`) ? CORRECT_PREPARE : CORRECT_CHECK;
+      throw new RouterError(`${NO_WINDOW} ${reason === "" ? OTHER_WAY : `${reason} ${correction}`}`);
     }
     const at = this.options.now();
     this.remember({ answers: [...this.history.answers, { at, answer, ms: at - asked }] });
@@ -1202,6 +1243,7 @@ export class Router {
       cwd: task.workdir ?? task.cwd,
       text: this.roleText(task) + task.brief,
       check: task.check,
+      ...(task.prepare === undefined ? {} : { prepare: task.prepare }),
       ...(choice.model === "" ? {} : { model: choice.model }),
       ...(choice.effort === null ? {} : { effort: choice.effort }),
       place,
@@ -1673,7 +1715,7 @@ export class Router {
   }
 
   private canTake(source: Source, job: Requirements): boolean {
-    return this.options.canLaunch(clientOf(source)) && this.canShare(source, job.share) &&
+    return this.options.canLaunch(clientOf(source)) && this.canSetUp(source, job) &&
       (!job.delegate || this.canPassOn(source, job.check, job.output));
   }
 
@@ -1685,8 +1727,8 @@ export class Router {
     return connected;
   }
 
-  private canShare(source: Source, share: readonly string[]): boolean {
-    return share.length === 0 || !this.hasOwnCommand(source);
+  private canSetUp(source: Source, { share, prepare }: Requirements): boolean {
+    return (share.length === 0 && prepare === undefined) || !this.hasOwnCommand(source);
   }
 
   private hasOwnCommand(source: Source): boolean {

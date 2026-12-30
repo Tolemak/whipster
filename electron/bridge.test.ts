@@ -295,6 +295,7 @@ describe("router over MCP", () => {
     expect(field("send_task", "task")).toMatchObject(text);
     expect(field("decide_change", "notes")).toMatchObject(text);
     expect(field("decide_change", "override")).toMatchObject({ maxLength: OVERRIDE_LIMIT });
+    expect(field("send_task", "prepare")).toMatchObject({ type: "string", maxLength: 200, description: expect.stringMatching(/^Only with check: .+at most 200 characters.+before the agent starts/u) });
   });
 
   it("passes an approved task from Claude to Grok and saves the lead's rating when Grok disconnects", async () => {

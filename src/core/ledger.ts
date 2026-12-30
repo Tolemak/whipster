@@ -108,6 +108,8 @@ export interface RouterTask {
   readonly text: string;
   readonly brief: string;
   readonly check: string;
+  /** The command that gets a new worktree ready before the agent starts. Only with a check. */
+  readonly prepare?: string;
   readonly output: string;
   readonly share: readonly string[];
   /** The full SHA that a reading task works on instead of the live folder. */
@@ -239,6 +241,7 @@ function parseTask(value: unknown): RouterTask | null {
     text: asString(raw.text),
     brief: asString(raw.brief),
     check: asString(raw.check),
+    ...(asString(raw.prepare) === "" ? {} : { prepare: asString(raw.prepare) }),
     output: asString(raw.output),
     share: asArray(raw.share).map(asString).filter((path) => path !== ""),
     ...(asString(raw.commit) === "" ? {} : { commit: asString(raw.commit) }),

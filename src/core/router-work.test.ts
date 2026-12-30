@@ -1661,6 +1661,123 @@ describe("the check command", () => {
     expect(launch).not.toHaveBeenCalled();
   });
 
+  describe("with a command that prepares the worktree", () => {
+    const task = () => router.snapshot()[0];
+    const given = { prepare: "npm ci", check: "npm test" };
+
+    beforeEach(() => {
+      runners = {};
+    });
+
+    it("starts without a question when an agent decides, and shows it on the task and to the agent", async () => {
+      expect((await send({ ...given, prepare: "  npm ci " })).error).toBe(false);
+      expect(confirm).not.toHaveBeenCalled();
+      expect(launch.mock.calls[0]?.[0]).toMatchObject(given);
+      expect(task()).toMatchObject({ ...given, text: "Fix the cart\n\nprepare: $ npm ci\n\n$ npm test" });
+    });
+
+    it("is asked about once, with the check, when the user decides, and both are remembered", async () => {
+      routing = flow({ decider: "user" });
+      await send(given);
+      expect(confirm).toHaveBeenCalledTimes(1);
+      expect(confirm.mock.calls[0]?.[1]).toMatchObject({ remembers: true, detail: "Fix the cart\n\nprepare: $ npm ci\n\n$ npm test" });
+      expect(rememberCheck.mock.calls).toEqual([[FOLDER, "npm test"], [FOLDER, "npm ci"]]);
+      await send({ prepare: "npm run known", check: "npm run known" });
+      expect(confirm).toHaveBeenCalledTimes(1);
+      await send({ prepare: "npm ci", check: "npm run known" });
+      expect(confirm).toHaveBeenCalledTimes(2);
+      expect(rememberCheck.mock.calls.slice(2)).toEqual([[FOLDER, "npm ci"]]);
+    });
+
+    it("follows the rules of a check and says which command broke one", async () => {
+      await send({ ...given, prepare: "npm install left-pad" });
+      expect(confirm.mock.calls[0]?.[1]).toMatchObject({ remembers: true, detail: expect.stringContaining('The prepare command needs approval because "left-pad" can install') });
+      expect(rememberCheck.mock.calls).toEqual([[FOLDER, "npm install left-pad"]]);
+      confirm.mockResolvedValue("nobody");
+      const refused = await send({ ...given, prepare: "sudo npm ci" });
+      expect(refused).toEqual({ error: true, text: expect.stringMatching(/The prepare command needs approval because "sudo" .+Correct the prepare command and send the task again/u) });
+      expect((await send({ prepare: "npm ci | tee log", check: "npm test | tee log" })).text).toMatch(/The check needs .+\nThe prepare command needs .+Correct the check/u);
+      expect(launch).toHaveBeenCalledTimes(1);
+    });
+
+    it("is not started when the user refuses it", async () => {
+      routing = flow({ decider: "user" });
+      confirm.mockResolvedValue("deny");
+      expect((await send(given)).error).toBe(true);
+      expect(rememberCheck).not.toHaveBeenCalled();
+      expect(launch).not.toHaveBeenCalled();
+    });
+
+    it("is refused when it is too long, has two lines, comes without a check or goes to an open session", async () => {
+      const limit = "Give a prepare command in one line of at most 200 characters.";
+      expect(await send({ ...given, prepare: "a".repeat(201) })).toEqual({ error: true, text: `${limit} This one has 201.` });
+      expect(await send({ ...given, prepare: "npm ci\nnpm test" })).toEqual({ error: true, text: limit });
+      const alone = await Promise.all([{}, { output: "var/out" }].map((extra) => send({ prepare: "npm ci", ...extra })));
+      alone.forEach((answer) => expect(answer).toEqual({ error: true, text: expect.stringContaining("Give prepare only with check") }));
+      routing = flow({ background: false });
+      sessions = [lead, worker];
+      expect((await send(given)).text).toBe("prepare is only for pools that work in the background.");
+      expect(router.snapshot()).toEqual([]);
+    });
+
+    it("skips an agent with its own command and is refused before asking when there is no other", async () => {
+      routing = flow({ ask: true });
+      runners = { codex: OWN };
+      await send(given);
+      expect(clients()).toEqual(["grok"]);
+      confirm.mockClear();
+      expect(await send({ ...given, to: "codex" })).toEqual({ error: true, text: expect.stringContaining("Cannot use prepare with codex") });
+      expect((await send({ ...given, to: "codex", share: ["var"] })).text).toContain("Send without share and prepare");
+      expect(confirm).not.toHaveBeenCalled();
+    });
+
+    it("checks custom commands again after approval", async () => {
+      routing = flow({ ask: true });
+      confirm.mockImplementationOnce(async () => {
+        runners = { codex: OWN };
+        return "allow";
+      });
+      await send(given);
+      expect(clients()).toEqual(["grok"]);
+    });
+
+    it("ends the task when it fails, without another agent, and reports the end of the output", async () => {
+      await send(given);
+      const checkFailure = { step: "npm ci", code: 1, signal: null, timedOut: false, output: "ENOTFOUND registry" };
+      end(0, { failure: "setup", report: "The worktree could not be prepared.", checkFailure });
+      expect(clients()).toEqual(["codex"]);
+      expect(task()).toMatchObject({ state: "failed", failure: "setup", decision: null, place: "", tokens: null });
+      expect(await read()).toMatch(/did not finish task 1[^]+could not be prepared\.\n\nFailed step: npm ci\nResult: exit code 1\nEnd of the output:\nENOTFOUND registry/u);
+    });
+
+    it("goes with the task to the next agent after a limit and back with a redo", async () => {
+      await send(given);
+      end(0, { failure: "limit", place: "C:/runs/a" });
+      expect(launch.mock.calls[1]?.[0]).toMatchObject({ ...given, client: "grok", place: "C:/runs/a", unfinished: true });
+      end(1, { place: "C:/runs/a" });
+      await decide("redo", "Add prices");
+      expect(launch.mock.calls[2]?.[0]).toMatchObject({ ...given, place: "C:/runs/a", notes: "Add prices" });
+    });
+
+    it("is kept in tasks.json, and a file from before it loads as it did", async () => {
+      await send(given);
+      const [saved] = JSON.parse(JSON.stringify(asObject(router.saved()).tasks)) as Record<string, unknown>[];
+      expect(open({ tasks: [saved] }).snapshot()[0]).toMatchObject(given);
+      const { prepare: _prepare, ...old } = saved ?? {};
+      const [loaded] = open({ tasks: [old] }).snapshot();
+      expect(loaded).toMatchObject({ id: "1", check: "npm test" });
+      expect(loaded).not.toHaveProperty("prepare");
+    });
+
+    it("is explained by list_agents", async () => {
+      const { text } = await router.call(lead, "list_agents", {});
+      expect(text).toContain("200 for a check or a prepare command.");
+      expect(text).toContain("Give prepare, one command such as npm ci, and Whipster runs it there before the agent starts");
+      routing = flow({ background: false });
+      expect((await router.call(lead, "list_agents", {})).text).not.toContain("Give prepare");
+    });
+  });
+
   it("does not call silence a refusal", async () => {
     routing = flow({ decider: "user" });
     confirm.mockImplementationOnce(() => {
