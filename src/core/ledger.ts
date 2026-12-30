@@ -98,6 +98,8 @@ export interface RouterTask {
   readonly check: string;
   readonly output: string;
   readonly share: readonly string[];
+  /** The full SHA that a reading task works on instead of the live folder. */
+  readonly commit?: string;
   readonly notes: string;
   readonly difficulty: Difficulty | null;
   readonly state: TaskState;
@@ -207,6 +209,7 @@ function parseTask(value: unknown): RouterTask | null {
     check: asString(raw.check),
     output: asString(raw.output),
     share: asArray(raw.share).map(asString).filter((path) => path !== ""),
+    ...(asString(raw.commit) === "" ? {} : { commit: asString(raw.commit) }),
     notes: asString(raw.notes),
     difficulty: oneOf(DIFFICULTIES, raw.difficulty),
     state,

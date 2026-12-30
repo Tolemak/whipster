@@ -31,7 +31,7 @@ import {
 import { loginStart, runsHeadless, startsHidden, toolsToConnect, writeEntry } from "./autostart.ts";
 import { CatWindow } from "./cat-window.ts";
 import { ConfigFile } from "./config.ts";
-import { settleChange, startJob } from "./jobs.ts";
+import { clearCommitCopies, findCommit, settleChange, startJob } from "./jobs.ts";
 import { ProjectNames } from "./projects.ts";
 import { createBridgeServer, dropSession, forgetClosed, listen, screenSpawn } from "./server.ts";
 import { keeper, readJson, writeJson } from "./store.ts";
@@ -116,6 +116,7 @@ const router: Router = new Router({
   inScope: (session) => supervisor.inScope(session),
   realPath,
   repoOf: repoOfWorktree,
+  findCommit,
   confirm: (session, { title, ...request }, signal) =>
     supervisor.confirm(session, { toolName: title, ...request }, waitMs(session.source), signal),
   isKnownCheck: (folder, check) => isAllowedCommand(config.settings, folder, check),
@@ -457,6 +458,7 @@ async function start(): Promise<void> {
   await app.whenReady();
   refreshHook(places);
   upgradeHooks(places);
+  void clearCommitCopies(runsFolder).catch(() => {});
   const token = randomBytes(32).toString("hex");
   const bridgeHash = createHash("sha256").update(readFileSync(join(places.bridge, "whipster-mcp.mjs"))).digest("hex");
   const port = await listen(createBridgeServer({ bindings: join(places.data, "sessions.json"), supervisor, windows, router, token, bridgeHash, onTurnEnd }));

@@ -10,6 +10,7 @@ import { checkLine, isAllowedCommand, isKnownCheck, parseSettings } from "./sett
 import type { Session } from "./types.ts";
 
 const FOLDER = "C:/work/shop";
+const SHA = "1a2b3c4d".repeat(5);
 const ADOPTION_MS = 10 * 60_000;
 const lead: Session = {
   id: "claude-desktop:1", source: "claude-desktop", cwd: FOLDER, state: "working", tasks: [], whips: 0, armed: false, lastSeen: 1, transcript: "", quietMinutes: 0,
@@ -26,6 +27,7 @@ const launch = vi.fn<RouterOptions["launch"]>();
 const settle = vi.fn<RouterOptions["settle"]>();
 const realPath = vi.fn<RouterOptions["realPath"]>();
 const rememberCheck = vi.fn<RouterOptions["rememberCheck"]>();
+const findCommit = vi.fn<RouterOptions["findCommit"]>();
 let routing: Routing;
 let limits: Record<string, number | Reading>;
 let manual: Record<string, Reading>;
@@ -52,6 +54,7 @@ const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}) =
     },
     sessions: () => sessions,
     repoOf: () => null,
+    findCommit,
     inScope: () => true,
     realPath,
     confirm,
@@ -104,7 +107,95 @@ beforeEach(() => {
   settle.mockReset().mockResolvedValue("The change is now in the project.");
   realPath.mockReset().mockImplementation((path) => path);
   rememberCheck.mockReset();
+  findCommit.mockReset().mockResolvedValue(SHA);
   router = open();
+});
+
+describe("a task at a commit", () => {
+  it("reads the full SHA and shows it in the approval, the task and the report", async () => {
+    routing = flow({ ask: true });
+    expect((await send({ commit: "1A2B3C4", folder: `${FOLDER}/api` })).text).toContain("started in the background");
+    expect(findCommit).toHaveBeenCalledWith(`${FOLDER}/api`, "1A2B3C4");
+    expect(confirm.mock.calls[0]?.[1]).toMatchObject({ detail: expect.stringContaining(`commit: ${SHA}`) });
+    expect(launch.mock.calls[0]?.[0]).toMatchObject({ commit: SHA, check: "", output: "" });
+    expect(briefOf(launch.mock.calls[0]![0])).toContain(`at commit ${SHA}`);
+    launch.mock.calls[0]?.[2]("C:/runs/a");
+    router.cancel("1");
+    const text = await read();
+    expect(text).toContain(`The task was to read commit ${SHA}.\nThe user stopped this task.`);
+    expect(text).not.toContain("separate worktree");
+  });
+
+  it.each(["main", "HEAD", "--all", "-f", "1a2", "1a2b3c4^", "1a2b3c4 --force", " ", 1_234_567, null, ["1a2b3c4"]])("refuses %j without looking it up", async (commit) => {
+    expect(await send({ commit })).toEqual({ error: true, text: expect.stringContaining("Give commit as a full or short hex SHA") });
+    expect(findCommit).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("refuses an unknown commit before it asks or starts anyone", async () => {
+    routing = flow({ ask: true });
+    findCommit.mockRejectedValue(new Error("commit: there is no commit 1a2b3c4"));
+    expect(await send({ commit: "1a2b3c4" })).toEqual({ error: true, text: "The task was not sent. commit: there is no commit 1a2b3c4" });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+    expect(router.snapshot()).toEqual([]);
+  });
+
+  it("is not for a task with a check or output", async () => {
+    const answers = await Promise.all([{ check: "npm test" }, { output: "var/out" }].map((extra) => send({ ...extra, commit: "1a2b3c4" })));
+    answers.forEach((answer) => expect(answer).toEqual({ error: true, text: expect.stringContaining("without check or output") }));
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("does not go to an open session and says so", async () => {
+    routing = flow({ background: false });
+    sessions = [lead, worker];
+    expect(await send({ commit: "1a2b3c4" })).toEqual({ error: true, text: expect.stringContaining("No background agent can take this") });
+    expect(router.snapshot()).toEqual([]);
+  });
+
+  it("is not sent when its sender was closed while the commit was looked up", async () => {
+    findCommit.mockImplementation(async () => {
+      sessions = [];
+      return SHA;
+    });
+    expect(await send({ commit: "1a2b3c4" })).toEqual({ error: true, text: expect.stringContaining("was closed in the meantime") });
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the SHA in the queue, over a restart and when another agent takes over", async () => {
+    const reading: Reading = { at: now, remaining: 0, windows: [{ label: "session", remaining: 0, resetsAt: now + 60_000 }] };
+    limits = { codex: reading, grok: reading };
+    await send({ commit: "1a2b3c4" });
+    expect(router.snapshot()[0]).toMatchObject({ state: "queued", commit: SHA });
+    expect(launch).not.toHaveBeenCalled();
+    router.stopAll();
+    router = open(JSON.parse(JSON.stringify(router.saved())));
+    findCommit.mockRejectedValue(new Error("not asked again"));
+    now += 60_000;
+    limits = {};
+    router.resume();
+    end(0, { failure: "agent" });
+    expect(clients()).toEqual(["codex", "grok"]);
+    expect(launch.mock.calls.map(([job]) => job.commit)).toEqual([SHA, SHA]);
+  });
+
+  it("names no worktree after a restart in the middle, because Whipster removes it", async () => {
+    await send({ commit: "1a2b3c4" });
+    launch.mock.calls[0]?.[2]("C:/runs/a");
+    router = open(JSON.parse(JSON.stringify(router.saved())));
+    expect(router.snapshot()[0]).toMatchObject({ failure: "restart", place: "", commit: SHA, decision: null });
+    expect(await read()).toContain(`The task was to read commit ${SHA}.`);
+  });
+
+  it("starts from the project, not from the folder of the agent that passes it on", async () => {
+    routing = flow({ delegate: true });
+    await send({ to: "codex", delegate: true });
+    const manager = { ...worker, id: "background:1", workdir: "C:/runs/manager" };
+    const sent = await router.call(manager, "send_task", { kind: "code", task: "Review", commit: "1a2b3c4" });
+    expect(sent.error).toBe(false);
+    expect(launch.mock.calls[1]?.[0]).toMatchObject({ cwd: FOLDER, commit: SHA });
+  });
 });
 
 describe("a check that does not pass", () => {

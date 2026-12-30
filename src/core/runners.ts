@@ -16,6 +16,7 @@ export interface Job {
   readonly judges: boolean;
   readonly output?: string;
   readonly share?: readonly string[];
+  readonly commit?: string;
   readonly token?: string;
 }
 
@@ -45,6 +46,7 @@ const LEADING =
   "You lead this task. You may pass parts of it on to other agents with list_agents and send_task of the whipster MCP server. Wait for every part with wait_for_result before you end, because ending stops the unfinished ones. Check their reports yourself. You may only send a change back, with decide_change, verdict redo and notes; accepting and rejecting is for your lead. A part without check and output reads your current folder, uncommitted changes included; a part with check or output starts from the project itself, a check from its last commit, and does not see them. Return one report for the whole task.";
 const ALONE = "Do the whole task yourself; the Whipster tools are not available in this run.";
 
+export const COMMIT = /^[0-9a-f]{4,64}$/iu;
 const CHECK_TOKEN = /"[^"]*"|'[^']*'|&&|[^"'&]+|["'&]/gu;
 const ESCAPED_QUOTE = /\\["']/u;
 const FOLDER_CHANGE = /(?:^|[;&|(\n])\s*(?:cd|chdir|pushd|popd|set-location)(?![\w-])/iu;
@@ -195,7 +197,7 @@ function checkNote(job: Job, isOwn: boolean): string {
 
 export function briefOf(job: Job, isHere = false, isOwn = false): string {
   const rules: Readonly<Record<Mode, string>> = {
-    read: "Only read and analyse. Do not change any files.",
+    read: `Only read and analyse. Do not change any files.${job.commit === undefined ? "" : ` ${commitNote(job.commit)}`}`,
     run: `You may run commands and scripts and use the network. Write files only in ${job.output}. Do not change, add or delete any other file, and do not commit. Whipster reports tracked files that change while you work.`,
     edit: checkNote(job, isOwn),
   };
@@ -207,6 +209,10 @@ export function briefOf(job: Job, isHere = false, isOwn = false): string {
   return `${job.text}${notes}\n\n${leading}\n\nWork only in the current folder. Never commit or change branches. ${rule}
 Run each shell command alone. Do not use cd or Set-Location or chain commands with ; or &&. Headless runs cannot ask for approval.
 End with a short report: what you did, what you could not check and what is left.\n`;
+}
+
+function commitNote(commit: string): string {
+  return `The current folder is a temporary worktree of the project at commit ${commit}. Read the files here, not in the project folder, which may differ. Folders that Git ignores, such as node_modules, are missing here, and anything you write here is thrown away.`;
 }
 
 export function sharedNote(share: readonly string[]): string {

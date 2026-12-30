@@ -92,6 +92,7 @@ describe("the folder of a task from a session that moved into a worktree", () =>
       sessions: () => supervisor.snapshot().sessions,
       inScope: (session) => supervisor.inScope(session),
       repoOf: repoOfWorktree,
+      findCommit: (_folder, commit) => Promise.resolve(commit),
       realPath: (path) => {
         try {
           return realpathSync.native(path);

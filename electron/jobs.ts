@@ -12,6 +12,7 @@ import { canonical, isInside } from "../src/core/policy.ts";
 import { redact } from "../src/core/redact.ts";
 import {
   briefOf,
+  COMMIT,
   defaultCommand,
   judgeBrief,
   modeOf,
@@ -50,6 +51,7 @@ const SHARED_FILE = "whipster-shared";
 const REBUILT_FOLDER =
   /^(?:node_modules|vendor|\.?venv|dist|build|target|coverage|__pycache__|\.cache|\.(?:pytest|mypy|ruff)_cache|\.next|\.nuxt|\.output|\.svelte-kit|\.turbo|\.vite|\.gradle|\.tox|\.nox|\.npm|\.pnpm-store)$/u;
 const REBUILT_FILE = /^(?:.+\.(?:pyc|pyo|tsbuildinfo)|\.(?:es|style)lintcache|\.DS_Store|Thumbs\.db)$/u;
+const COMMIT_COPY = /^whipster-[0-9a-f]{8}-commit$/u;
 const NO_REPOSITORY = /not a git repository \(or any/u;
 const STAYS: Removal = { isGone: false, note: "" };
 const UNVERIFIED = " Could not verify the files.";
@@ -495,6 +497,25 @@ async function sharedIn(copy: string): Promise<readonly string[]> {
   }
 }
 
+/** Looks only at object names, so a branch or tag that looks like a SHA is never taken for one. */
+export async function findCommit(folder: string, commit: string): Promise<string> {
+  const objects = COMMIT.test(commit) ? await git(folder, ["rev-parse", `--disambiguate=${commit.toLowerCase()}`]) : "";
+  const kinds = objects === "" ? "" : await git(folder, ["cat-file", "--batch-check=%(objecttype) %(objectname)"], {}, `${objects}\n`);
+  const [found, ...others] = kinds.split("\n").flatMap((line) => (line.startsWith("commit ") ? [line.trim().slice("commit ".length)] : []));
+  if (found === undefined) {
+    throw new Error(`commit: there is no commit ${commit} in the repository of ${folder}`);
+  }
+  if (others.length > 0) {
+    throw new Error(`commit: ${commit} fits ${others.length + 1} commits in the repository of ${folder}, give more characters`);
+  }
+  const inside = await git(folder, ["rev-parse", "--show-prefix"]);
+  const kind = await git(folder, ["cat-file", "-t", `${found}:${inside.replace(/\/$/u, "")}`]).catch(() => "");
+  if (kind !== "tree") {
+    throw new Error(`commit: the folder ${folder} does not exist in commit ${found}`);
+  }
+  return found;
+}
+
 const isShared = (shared: readonly string[], path: string) =>
   shared.some((item) => path === item || path.startsWith(`${item}/`));
 
@@ -697,12 +718,12 @@ async function deleteCopy(root: string, place: string, platform: NodeJS.Platform
   }
 }
 
-async function makeCopy(root: string, copy: string, platform = process.platform): Promise<void> {
+async function makeCopy(root: string, copy: string, platform = process.platform, commit = "HEAD"): Promise<void> {
   if (existsSync(copy)) {
     throw new Error(`${copy} already exists`);
   }
   try {
-    await git(root, ["worktree", "add", "--detach", copy, "HEAD"]);
+    await git(root, ["worktree", "add", "--detach", copy, commit]);
   } catch (error) {
     const remove = () => git(root, ["worktree", "remove", "--force", copy]);
     let links: readonly Link[] = [];
@@ -785,6 +806,27 @@ async function removeCopy(folder: string, root: string, place: string, platform 
   const warning = ignored === null ? UNVERIFIED : ignoredNote(ignored);
   const { isGone, note } = warning === "" ? await deleteCopy(root, place, platform) : { isGone: false, note: warning };
   return { isGone, note: note === "" ? "" : note + kept(place) };
+}
+
+async function discardCopy(root: string, copy: string, platform = process.platform): Promise<string> {
+  const flags = ["--force", "--force"];
+  const { isGone } = await deleteCopy(root, copy, platform, ...flags);
+  if (!isGone) {
+    await rm(copy, REMOVAL).catch(() => {});
+    await git(root, ["worktree", "remove", ...flags, copy]).catch(() => "");
+  }
+  return existsSync(copy) ? kept(copy) : "";
+}
+
+/** Removes the worktrees of single commits that a closed Whipster left behind. Call it before any job starts. */
+export async function clearCommitCopies(folder: string): Promise<void> {
+  const left = existsSync(folder) ? readdirSync(folder).filter((name) => COMMIT_COPY.test(name)) : [];
+  if (left.length === 0) {
+    return;
+  }
+  prepare(folder);
+  const clear = async (copy: string) => discardCopy(await sharedOf(copy).catch(() => folder), copy);
+  await allOf(left.map((name) => clear(join(folder, name))));
 }
 
 async function retireCopy(folder: string, root: string, place: string, file: string, tree: string, platform = process.platform): Promise<string> {
@@ -981,6 +1023,39 @@ function filesIn(folder: string): string {
   return listed(all.map((entry) => join(entry.parentPath, entry.name).slice(folder.length + 1).replaceAll("\\", "/")).join("\n"));
 }
 
+const compareTrees = (place: string, from: string, to: string): Promise<string | null> =>
+  from === to ? Promise.resolve("") : git(place, ["diff", "--name-only", from, to]).catch(() => null);
+
+async function thrownAway(copy: string, before: string | null, file: string): Promise<string> {
+  const after = await snapshot(copy, file).catch(() => null);
+  const changed = before === null || after === null ? null : await compareTrees(copy, before, after);
+  const ignored = await ignoredIn(copy).catch(() => null);
+  if (changed === null || ignored === null) {
+    return "\n\nCould not check whether the agent changed files in the worktree. If it did, they were thrown away.";
+  }
+  const names = [listed(changed), ...firstOf(ignored.names, NAMED, ignored.count)].filter((line) => line !== "");
+  return names.length === 0 ? "" : `\n\nThe agent changed files in the worktree, although the task only reads. The changes were thrown away:\n${names.join("\n")}`;
+}
+
+async function readCommit(run: Run, wanted: string): Promise<FiledResult> {
+  const { job, options, name, onPlace } = run;
+  const commit = await findCommit(job.cwd, wanted);
+  const root = await rootOf(job.cwd);
+  const inside = await git(job.cwd, ["rev-parse", "--show-prefix"]);
+  const copy = join(options.folder, `${name}-commit`);
+  const file = join(options.folder, name);
+  await makeCopy(root, copy, options.platform, commit);
+  onPlace(copy);
+  const before = await snapshot(copy, file).catch(() => null);
+  const there: Job = { ...job, cwd: join(copy, inside), commit };
+  const result = await read({ ...run, job: there }, briefOf(there)).catch(
+    (error: unknown): FiledResult => ({ failure: "setup", stopReason: null, report: String(error), tokens: null, place: "" }),
+  );
+  const changes = await thrownAway(copy, before, file);
+  const left = await discardCopy(root, copy, options.platform);
+  return { ...result, report: `This task read commit ${commit}.${left}\n\n${result.report}${changes}`, place: "" };
+}
+
 async function runHere(run: Run): Promise<FiledResult> {
   const { job } = run;
   const output = join(job.cwd, job.output ?? "");
@@ -995,11 +1070,10 @@ async function runHere(run: Run): Promise<FiledResult> {
   }
   mkdirSync(output, { recursive: true });
   const state = (tag: string) => (isGit ? snapshot(root, join(run.options.folder, `${run.name}-${tag}`)).catch(() => null) : Promise.resolve(isUnknown ? null : ""));
-  const compare = (from: string, to: string) => (from === to ? "" : git(root, ["diff", "--name-only", from, to]).catch(() => null));
   const before = await state("before");
   const result = await read(run, briefOf({ ...job, output }));
   const after = await state("after");
-  const changed = before === null || after === null ? null : await compare(before, after);
+  const changed = before === null || after === null ? null : await compareTrees(root, before, after);
   const files = filesIn(output);
   return {
     ...result,
@@ -1024,6 +1098,9 @@ async function perform(run: Run): Promise<FiledResult> {
     }
     if (modeOf(job) === "run") {
       return await runHere(run);
+    }
+    if (modeOf(job) === "read" && job.commit !== undefined) {
+      return await readCommit(run, job.commit);
     }
     const isOwn = options.runners[job.client] !== undefined;
     if (isOwn && (job.share ?? []).length > 0) {

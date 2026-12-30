@@ -114,6 +114,7 @@ beforeEach(async () => {
     sessions: () => supervisor.snapshot().sessions,
     inScope: (session) => inScope(session),
     repoOf: repoOfWorktree,
+    findCommit: (_folder, commit) => Promise.resolve(commit),
     realPath: (path) => path,
     confirm: (session, { title, ...asked }, signal) => supervisor.confirm(session, { toolName: title, ...asked }, 20_000, signal),
     isKnownCheck: () => false,
@@ -249,7 +250,7 @@ describe("router over MCP", () => {
       result: { tools: expect.arrayContaining([expect.objectContaining({ name: "decide_change", inputSchema: expect.objectContaining({ required: ["id", "verdict"], properties: expect.objectContaining({ override: expect.objectContaining({ type: "string" }) }) }) })]) },
     });
     expect(replies.find(({ id }) => id === 2)).toMatchObject({
-      result: { tools: expect.arrayContaining([expect.objectContaining({ name: "send_task", inputSchema: expect.objectContaining({ required: ["task"], properties: expect.objectContaining({ title: { type: "string", maxLength: 80, description: expect.stringContaining("Always give it") } }) }) })]) },
+      result: { tools: expect.arrayContaining([expect.objectContaining({ name: "send_task", inputSchema: expect.objectContaining({ required: ["task"], properties: expect.objectContaining({ commit: expect.objectContaining({ type: "string" }), title: { type: "string", maxLength: 80, description: expect.stringContaining("Always give it") } }) }) })]) },
     });
     expect(replies.find(({ id }) => id === 3)).toMatchObject({ error: { code: -32601 } });
     expect(replies.find(({ id }) => id === null)).toMatchObject({ error: { code: -32700 } });

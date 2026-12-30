@@ -54,6 +54,11 @@ const TOOLS = [
         items: { type: "string", maxLength: 200 },
         description: "With check: folders of the project that Git ignores and the worktree lacks, such as var, .venv or node_modules. They are linked, not copied: the agent reads the real data, and what it writes there changes it. They never become part of the change and are never deleted.",
       },
+      commit: {
+        type: "string",
+        pattern: "^[0-9a-fA-F]{4,64}$",
+        description: "Without check and output: the full or short hex SHA of a commit to read, such as 1a2b3c4, not a branch name. A background agent then reads exactly that commit in a temporary worktree instead of the live folder, for example for a review. Folders that Git ignores, such as node_modules, are missing there.",
+      },
       folder: {
         type: "string",
         description: "Full path of the project folder when it is not your current folder, such as one project in a folder of many. It must be inside your session's folder, or be a Git worktree of a repository there. Work that changes files needs a Git project.",
