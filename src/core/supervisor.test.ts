@@ -532,6 +532,127 @@ describe("inactivity", () => {
     expect(session()?.quietMinutes).toBe(12);
   });
 
+  describe("with the sleep reported by the system", () => {
+    const SECOND = 1000;
+    const quiet = () => session()?.quietMinutes;
+    const refreshAfter = (time: number) => {
+      now += time;
+      supervisor.refresh(() => undefined);
+    };
+    const sleep = (time: number) => {
+      supervisor.suspend();
+      now += time;
+      supervisor.resume();
+    };
+
+    beforeEach(async () => {
+      await fire("UserPromptSubmit", { transcript_path: "/log" });
+      pass(10 * MINUTE);
+    });
+
+    it("does not count sleeps shorter than the gap", () => {
+      for (let round = 0; round < 5; round += 1) {
+        sleep(90 * SECOND);
+        refreshAfter(10 * SECOND);
+      }
+      expect(quiet()).toBe(10);
+      refreshAfter(10 * SECOND);
+      expect(quiet()).toBe(11);
+    });
+
+    it("counts the time awake around a long sleep", () => {
+      now += 30 * SECOND;
+      sleep(8 * HOUR);
+      refreshAfter(30 * SECOND);
+      expect(quiet()).toBe(11);
+    });
+
+    it("adds up two sleeps between checks", () => {
+      sleep(40 * SECOND);
+      now += 30 * SECOND;
+      sleep(40 * SECOND);
+      refreshAfter(29 * SECOND);
+      expect(quiet()).toBe(10);
+      refreshAfter(SECOND);
+      expect(quiet()).toBe(11);
+    });
+
+    it("does not take a sleep before the last event out of the time after it", async () => {
+      sleep(MINUTE);
+      await fire("UserPromptSubmit");
+      refreshAfter(MINUTE);
+      pass(8 * MINUTE);
+      expect(quiet()).toBe(0);
+      refreshAfter(MINUTE);
+      expect(quiet()).toBe(10);
+    });
+
+    it("takes out the sleep when a check comes before the resume", () => {
+      now += 30 * SECOND;
+      supervisor.suspend();
+      refreshAfter(SECOND);
+      refreshAfter(100 * SECOND);
+      now += SECOND;
+      supervisor.resume();
+      refreshAfter(28 * SECOND);
+      expect(quiet()).toBe(10);
+      refreshAfter(2 * SECOND);
+      expect(quiet()).toBe(11);
+    });
+
+    it("counts a suspend or a resume that comes twice once", () => {
+      supervisor.suspend();
+      now += 50 * SECOND;
+      supervisor.suspend();
+      now += 50 * SECOND;
+      supervisor.resume();
+      now += 10 * SECOND;
+      supervisor.resume();
+      refreshAfter(49 * SECOND);
+      expect(quiet()).toBe(10);
+      refreshAfter(SECOND);
+      expect(quiet()).toBe(11);
+    });
+
+    it("ignores a resume alone and leaves a long gap to the fallback", () => {
+      now += MINUTE;
+      supervisor.resume();
+      refreshAfter(0);
+      expect(quiet()).toBe(11);
+      now += 8 * HOUR;
+      supervisor.resume();
+      refreshAfter(0);
+      expect(quiet()).toBe(11);
+    });
+
+    it("counts again from the third check after a suspend alone", () => {
+      supervisor.suspend();
+      refreshAfter(MINUTE);
+      refreshAfter(MINUTE);
+      expect(quiet()).toBe(10);
+      refreshAfter(MINUTE);
+      expect(quiet()).toBe(11);
+      supervisor.resume();
+      refreshAfter(MINUTE);
+      expect(quiet()).toBe(12);
+    });
+
+    it("counts nothing when the clock goes back during the sleep", () => {
+      sleep(-HOUR);
+      refreshAfter(SECOND);
+      expect(quiet()).toBe(10);
+      refreshAfter(MINUTE);
+      expect(quiet()).toBe(11);
+    });
+
+    it("still counts the sleep against a finished session", async () => {
+      await fire("Stop");
+      sleep(2 * HOUR);
+      refreshAfter(0);
+      expect(session()?.inactive).toBe(true);
+    });
+  });
+
   it("forgets a dead session whose transcript is only touched", async () => {
     await fire("UserPromptSubmit", { transcript_path: "/log" });
     supervisor.refresh(() => ({ size: 1, at: now }));
@@ -617,6 +738,48 @@ describe("a session out of its limit", () => {
     await fire("UserPromptSubmit");
     now = 6000;
     expect(supervisor.checkLimits(spent(5000))).toEqual([]);
+    expect(session()?.limit).toBeUndefined();
+  });
+
+  it.each(["Notification", "SessionStart"])("keeps waiting after a passive %s", async (event) => {
+    await fire("StopFailure", { error: "rate_limit" });
+    supervisor.checkLimits(spent(5000));
+    now = 2000;
+    await fire(event);
+    expect(session()).toMatchObject({ state: "waiting", failure: "limit", limit: { since: 1000, until: 5000, isBack: false } });
+    now = 5000;
+    expect(supervisor.checkLimits({}).map(({ limit }) => limit?.isBack)).toEqual([true]);
+  });
+
+  it.each([
+    ["a prompt", "UserPromptSubmit", {}],
+    ["a change of the plan", "PostToolUse", { tool_name: "TodoWrite", tool_input: { todos: [] } }],
+    ["a new subagent", "PreToolUse", { tool_name: "Agent" }],
+    ["an allowed command", "PermissionRequest", { tool_name: "Bash", tool_input: { command: "npm test" } }],
+    ["a question left to the tool", "PermissionRequest", { tool_name: "AskUserQuestion" }],
+    ["the end of a turn", "Stop", {}],
+  ])("stops waiting after %s", async (_name, event, extra) => {
+    await fire("StopFailure", { error: "rate_limit" });
+    await fire(event, extra);
+    expect(session()?.failure).toBeUndefined();
+    expect(session()?.limit).toBeUndefined();
+  });
+
+  it("keeps waiting when a question that was open at the stop expires", async () => {
+    await fire("UserPromptSubmit");
+    const answer = supervisor.confirm(session()!, { toolName: "send_task", detail: "x", remembers: false }, 1);
+    await fire("StopFailure", { error: "rate_limit" });
+    expect(await answer).toBe("expired");
+    expect(session()).toMatchObject({ state: "waiting", failure: "limit", limit: { since: 1000 } });
+  });
+
+  it("stops waiting when the user answers a question that was open at the stop", async () => {
+    await fire("UserPromptSubmit");
+    const answer = supervisor.confirm(session()!, { toolName: "send_task", detail: "x", remembers: false }, 60_000);
+    await fire("StopFailure", { error: "rate_limit" });
+    supervisor.decide(supervisor.snapshot().approvals[0]?.id ?? "", "allow");
+    expect(await answer).toBe("allow");
+    expect(session()?.state).toBe("working");
     expect(session()?.limit).toBeUndefined();
   });
 

@@ -48,6 +48,16 @@ describe("limits from the tools", () => {
     expect((await readClaudeLimit(tmpdir(), command))?.remaining).toBe(55);
   });
 
+  it("dates a reading from its start, so one begun before a stop does not look newer", async ({ onTestFinished }) => {
+    vi.useFakeTimers({ toFake: ["Date"], now: 1000 });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const reading = readClaudeLimit(tmpdir(), script('console.log(JSON.stringify({ result: "Current session: 45% used" }))'));
+    vi.setSystemTime(9000);
+    expect((await reading)?.at).toBe(1000);
+  });
+
   it("asks the Codex server", async () => {
     const command = script(`
       import { createInterface } from "node:readline";

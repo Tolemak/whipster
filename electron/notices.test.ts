@@ -194,6 +194,26 @@ describe("silence and long waits", () => {
     expect(take()).toEqual([error, limit, overdue]);
   });
 
+  it("does not remind about a limit when an ordinary notification follows the stop", async () => {
+    const { fire, pass, take } = desk();
+    await fire("StopFailure", "s", "rate_limit");
+    await fire("Notification");
+    pass(30);
+    expect(take()).toEqual([limit]);
+  });
+
+  it("does not remind early after a short sleep", async () => {
+    const { supervisor, fire, pass, skip, take } = desk();
+    await fire("Notification");
+    pass(14);
+    supervisor.suspend();
+    skip(1);
+    supervisor.resume();
+    expect(take()).toEqual([waiting]);
+    pass(1);
+    expect(take()).toEqual([overdue]);
+  });
+
   it("sends nothing old at the start of the program", async () => {
     const { fire, pass, restart, take } = desk();
     await fire("UserPromptSubmit", "a");

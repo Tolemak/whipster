@@ -168,6 +168,15 @@ describe("hook bridge", () => {
     expect(supervisor.snapshot().sessions[0]?.state).toBe("idle");
   });
 
+  it("asks for a new reading only once the stop is recorded", async () => {
+    const recorded: boolean[] = [];
+    onTurnEnd.mockImplementationOnce(() => {
+      recorded.push(supervisor.snapshot().sessions[0]?.limit !== undefined);
+    });
+    await runHook("claude", { hook_event_name: "StopFailure", error: "rate_limit" });
+    expect(recorded).toEqual([true]);
+  });
+
   it("ends the task of an agent that ran out of its limit", async () => {
     const limitHit = vi.spyOn(router, "limitHit");
     await runHook("claude", { hook_event_name: "StopFailure", error: "rate_limit" });

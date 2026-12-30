@@ -4,12 +4,14 @@ import { clientOf, updateWait, waitFrom, type Readings } from "./limits.ts";
 import { isInside, isSafeCall } from "./policy.ts";
 import type { Counter } from "./shift.ts";
 import { applyTasks, openTasks } from "./tasks.ts";
-import type { AgentEvent, Approval, Choice, Reply, RoleText, Session, Settings, Snapshot, Task, Written } from "./types.ts";
+import type { AgentEvent, Approval, Choice, EventKind, Reply, RoleText, Session, Settings, Snapshot, Task, Written } from "./types.ts";
 
 export const WHIP_PREFIX = "Whipster:";
 const OWN_TOOLS = /^mcp__whipster__[a-z_]+$/u;
 const NONE: Reply = { type: "none" };
 const NATIVE_ONLY: ReadonlySet<string> = new Set(["AskUserQuestion", "ExitPlanMode"]);
+/** Events that come without any work of the agent, so they do not end a wait for the limit. */
+const PASSIVE: ReadonlySet<EventKind> = new Set(["start", "notification"]);
 const FORGET_AFTER_MS = 12 * 60 * 60 * 1000;
 const FORGET_WITH_TASK_AFTER_MS = 2 * FORGET_AFTER_MS;
 const INACTIVE_AFTER_MS = 2 * 60 * 60 * 1000;
@@ -18,6 +20,8 @@ const MINUTE_MS = 60_000;
 /** How often `refresh` has to be called. */
 export const REFRESH_EVERY_MS = 30_000;
 const SLEEP_GAP_MS = 4 * REFRESH_EVERY_MS;
+/** One check may come before the computer falls asleep and one after it wakes up but before it says so. */
+const CHECKS_WITHOUT_RESUME = 2;
 const QUIET_AFTER_MINUTES = 10;
 const OVERDUE_AFTER_MS = 15 * MINUTE_MS;
 const TOO_FAST_FOR_WORK_MS = 60_000;
@@ -45,6 +49,11 @@ interface Silence {
   readonly since: number;
   readonly quiet: number;
   readonly size: number | undefined;
+}
+
+interface Sleep {
+  readonly from: number;
+  readonly to: number;
 }
 
 export interface SupervisorOptions {
@@ -136,6 +145,10 @@ function seenAt({ lastSeen }: Session, knownSize: number | undefined, written: W
   return written === undefined || written.size === knownSize ? lastSeen : Math.max(lastSeen, written.at);
 }
 
+function asleepSince(sleeps: readonly Sleep[], start: number): number {
+  return sleeps.reduce((sum, { from, to }) => sum + Math.max(0, to - Math.max(from, start)), 0);
+}
+
 function doneCount(tasks: readonly Task[]): number {
   return tasks.filter((task) => task.status === "done").length;
 }
@@ -161,6 +174,8 @@ export class Supervisor {
   private whipped: string | null = null;
   private checkedAt: number | null = null;
   private readonly silences = new Map<string, Silence>();
+  private readonly sleeps: Sleep[] = [];
+  private suspended: { readonly at: number; readonly checks: number } | null = null;
 
   constructor(options: SupervisorOptions) {
     this.options = options;
@@ -281,7 +296,7 @@ export class Supervisor {
     }
     const reply = await this.ask(session, { ...question, handover: true }, waitMs, signal);
     const current = this.sessions.get(session.id);
-    if (current !== undefined) {
+    if (current !== undefined && (reply.type !== "none" || current.limit === undefined)) {
       this.save({ ...current, state: "working" });
     }
     if (reply.type === "allow" || reply.type === "deny") {
@@ -334,11 +349,26 @@ export class Supervisor {
     }
   }
 
+  /** The computer goes to sleep. A repeated call changes nothing. */
+  suspend(): void {
+    this.suspended ??= { at: this.options.now(), checks: 0 };
+  }
+
+  /** The computer is awake again, so the time since `suspend` does not count as silence. Without `suspend` it does nothing. */
+  resume(): void {
+    if (this.suspended !== null) {
+      this.sleeps.push({ from: this.suspended.at, to: this.options.now() });
+      this.suspended = null;
+    }
+  }
+
   refresh(writtenAt: (path: string) => Written | undefined): void {
     const now = this.options.now();
-    const elapsed = now - (this.checkedAt ?? now);
+    const last = this.checkedAt ?? now;
+    const elapsed = now - last;
     this.checkedAt = now;
-    const slept = elapsed < 0 || elapsed > SLEEP_GAP_MS;
+    const sleeps = this.takeSleeps(now);
+    const slept = elapsed < 0 || elapsed - asleepSince(sleeps, last) > SLEEP_GAP_MS;
     const stale: string[] = [];
     let changed = false;
     for (const session of this.sessions.values()) {
@@ -350,9 +380,11 @@ export class Supervisor {
       const alive = this.options.isAlive?.(session.id) ?? false;
       const isAsked = [...this.pending.values()].some(({ approval }) => approval.sessionId === session.id);
       const hasTask = this.options.hasTask?.(session.id) === true;
-      const isPaused = slept && (session.state !== "idle" || hasTask);
+      const skipsSleep = session.state !== "idle" || hasTask;
       const isSame = known !== undefined && known.since === seen;
-      const added = isPaused ? 0 : Math.max(0, isSame ? elapsed : now - lastSeen);
+      const start = isSame ? last : lastSeen;
+      const asleep = skipsSleep ? asleepSince(sleeps, start) : 0;
+      const added = slept && skipsSleep ? 0 : Math.max(0, now - start - asleep);
       const quiet = (isSame ? known.quiet : 0) + added;
       this.silences.set(session.id, { since: lastSeen, quiet, size: written?.size ?? known?.size });
       if (quiet >= (hasTask ? FORGET_WITH_TASK_AFTER_MS : FORGET_AFTER_MS) && !alive && !isAsked) {
@@ -378,6 +410,17 @@ export class Supervisor {
     if (changed) {
       this.options.onChange();
     }
+  }
+
+  /** The sleeps since the last check. One without its resume lasts for a few checks only, so that a lost event does not stop the count. */
+  private takeSleeps(now: number): readonly Sleep[] {
+    const sleeps = this.sleeps.splice(0);
+    if (this.suspended === null) {
+      return sleeps;
+    }
+    const { at, checks } = this.suspended;
+    this.suspended = checks + 1 < CHECKS_WITHOUT_RESUME ? { at, checks: checks + 1 } : null;
+    return [...sleeps, { from: at, to: now }];
   }
 
   private crack(id: string): void {
@@ -406,7 +449,7 @@ export class Supervisor {
       transcript: "",
       quietMinutes: 0,
     };
-    const isStillLimited = event.fromSubagent && base.limit !== undefined;
+    const isStillLimited = base.limit !== undefined && (event.fromSubagent || PASSIVE.has(event.kind));
     return {
       ...base,
       cwd: event.cwd || base.cwd,

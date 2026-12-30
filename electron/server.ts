@@ -243,9 +243,6 @@ async function answer(
       windows.forget(id);
       supervisor.forget(id);
     }
-    if (event.kind === "stop" || event.kind === "limit" || event.kind === "error") {
-      bridge.onTurnEnd(client, event.kind === "limit");
-    }
     if (event.kind === "limit") {
       router.limitHit(keyOf(event));
     }
@@ -260,6 +257,9 @@ async function answer(
     }
   }
   const pending = event === null ? null : supervisor.handle(event, signal);
+  if (event?.kind === "stop" || event?.kind === "limit" || event?.kind === "error") {
+    bridge.onTurnEnd(client, event.kind === "limit");
+  }
   saveBindings(bridge);
   const reply = pending === null ? null : formatReply(client, await pending);
   return { status: 200, body: reply === null ? "" : JSON.stringify(reply) };

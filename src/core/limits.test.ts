@@ -33,6 +33,22 @@ describe("updateWait", () => {
     expect(updateWait(wait, reading, NOW + 20 * HOUR)).toBe(wait);
   });
 
+  it("ends when the first full reading after the stop shows both windows available", () => {
+    const back = updateWait(wait, read([session, free], NOW + 9 * HOUR), NOW + 9 * HOUR);
+    expect(back).toMatchObject({ isBack: true, isTold: false });
+    expect(updateWait(parseWait(wait)!, read([session, free], NOW + 9 * HOUR), NOW + 9 * HOUR).isBack).toBe(true);
+  });
+
+  it.each([
+    ["was taken before the stop", read([session, free], NOW - 1)],
+    ["holds only the session window", read([session])],
+    ["holds only the week window", read([free])],
+    ["holds no window", read([])],
+    ["shows a used-up window of one model", read([session, free, spent(null, "Fable")])],
+  ])("does not end when the only reading %s", (_name, reading) => {
+    expect(updateWait(wait, reading, NOW + 9 * HOUR)).toBe(wait);
+  });
+
   it("without a reset time ends only when a later reading shows quota again", () => {
     const unknown = updateWait(wait, read([spent(null), free]), NOW + 1);
     expect(unknown).toMatchObject({ until: null, isBack: false });
@@ -129,9 +145,10 @@ describe("updateWait", () => {
       expect(updateWait(partial, read([session, free], NOW + 2), NOW + 2).isBack).toBe(true);
     });
 
-    it("does not guess before the first reading and does not repeat a notice", () => {
+    it("does not guess before the first full reading and does not repeat a notice", () => {
       const fresh = old(null, false);
-      expect(updateWait(fresh, read([session, free]), NOW + 1)).toBe(fresh);
+      expect(updateWait(fresh, read([session]), NOW + 1)).toBe(fresh);
+      expect(updateWait(fresh, read([session, free]), NOW + 1).isBack).toBe(true);
       expect(old(NOW + 1, true, true)).toMatchObject({ isBack: true, isTold: true });
     });
   });

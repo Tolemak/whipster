@@ -35,6 +35,7 @@ export interface LimitWait {
 }
 
 export const SHARED_WINDOWS: readonly string[] = ["session", "week", "month"];
+const CLAUDE_WINDOWS: readonly string[] = ["session", "week"];
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SECONDS_BELOW = 1e12;
 const WEEK_MINUTES = 7 * 24 * 60;
@@ -124,7 +125,7 @@ export function parseWait(value: unknown): LimitWait | undefined {
   if (typeof since !== "number" || (until !== null && typeof until !== "number")) {
     return undefined;
   }
-  const windows: unknown = spent ?? (isRead === true ? ["session", "week"].map((label) => ({ label, resetsAt: until })) : []);
+  const windows: unknown = spent ?? (isRead === true ? CLAUDE_WINDOWS.map((label) => ({ label, resetsAt: until })) : []);
   return Array.isArray(windows) && windows.every(isSpentWindow)
     ? { since, until, spent: windows, isBack: isBack === true, isTold: isBack === true && isTold !== false, isRestored: true }
     : undefined;
@@ -143,6 +144,11 @@ function spentAfter(known: readonly SpentWindow[], { windows, at }: Reading): re
   ];
 }
 
+/** A used-up window of one model counts too, because it may be the one that stopped the session. */
+function isAllAvailable({ windows }: Reading): boolean {
+  return CLAUDE_WINDOWS.every((label) => windows.some((window) => window.label === label)) && windows.every(({ remaining }) => remaining > 0);
+}
+
 function isSameSpent(a: readonly SpentWindow[], b: readonly SpentWindow[]): boolean {
   return a.length === b.length && a.every(({ label, resetsAt }, index) => label === b[index]?.label && resetsAt === b[index].resetsAt);
 }
@@ -152,9 +158,10 @@ export function updateWait(wait: LimitWait, reading: Reading | undefined, now: n
   if (wait.isBack) {
     return wait;
   }
-  const spent = reading === undefined || reading.at < wait.since ? wait.spent : spentAfter(wait.spent, reading);
+  const fresh = reading === undefined || reading.at < wait.since ? null : reading;
+  const spent = fresh === null ? wait.spent : spentAfter(wait.spent, fresh);
   if (spent.length === 0) {
-    return wait.spent.length === 0 ? wait : { ...wait, isBack: true };
+    return wait.spent.length > 0 || (fresh !== null && isAllAvailable(fresh)) ? { ...wait, isBack: true } : wait;
   }
   const resets = spent.flatMap(({ resetsAt }) => (resetsAt === null ? [] : [resetsAt]));
   const until = resets.length === spent.length ? Math.max(...resets) : null;

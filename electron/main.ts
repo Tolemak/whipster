@@ -4,7 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, shell, Tray } from "electron";
 import { currentLimits, retainReadings, type Readings } from "../src/core/limits.ts";
 import { Router } from "../src/core/router.ts";
 import { addToShift, currentShift, type Counter } from "../src/core/shift.ts";
@@ -480,6 +480,8 @@ async function start(): Promise<void> {
     router.dispatch();
     broadcast();
   });
+  powerMonitor.on("suspend", () => supervisor.suspend());
+  powerMonitor.on("resume", () => supervisor.resume());
   setInterval(() => {
     forgetClosed({ supervisor, windows, router });
     supervisor.refresh(writtenAt);
