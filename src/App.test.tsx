@@ -1046,6 +1046,16 @@ describe("App", () => {
       expect(container.querySelector(".folded > .ended")).toBeNull();
     });
 
+    it("shows the prepare command on the task in both languages, and nothing without one", () => {
+      const task = { id: "1", fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "working", check: "npm test" };
+      act(() => push({ ...STATE, tasks: parseTasks([{ ...task, prepare: "npm ci" }]) }));
+      expect(textOf(".tasks li > small")).toBe("Komenda przygotowująca: npm ci");
+      speak("en");
+      expect(textOf(".tasks li > small")).toBe("Prepare command: npm ci");
+      act(() => push({ ...STATE, tasks: parseTasks([task]) }));
+      expect(container.querySelector(".tasks li > small")).toBeNull();
+    });
+
     it("shows the failed step, the exit code and the end of the output in both languages", () => {
       const base = { id: "1", fromSource: "claude-desktop", toSource: "codex", kind: "tests", background: true, state: "failed", failure: "check" };
       const show = (checkFailure: object) => act(() => push({ ...STATE, tasks: parseTasks([{ ...base, checkFailure }]) }));

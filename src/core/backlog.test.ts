@@ -569,3 +569,71 @@ it("marks a task as old after 60 days and still starts it", async () => {
   router.dispatch();
   expect(started()).toEqual([["1", "codex"]]);
 });
+
+describe("a saved task with a command that prepares the worktree", () => {
+  const given = { prepare: "npm ci", check: "npm test" };
+  const soon = () => {
+    readings = { codex: week(80, 2 * HOUR) };
+  };
+
+  beforeEach(() => {
+    routing = flow({ decider: "user" });
+  });
+
+  it("keeps the command across a restart and starts with it", async () => {
+    await save(given);
+    restart();
+    expect(launch).not.toHaveBeenCalled();
+    soon();
+    router.dispatch();
+    expect(launch.mock.calls[0]?.[0]).toMatchObject(given);
+  });
+
+  it("does not start by itself once the prepare command is forgotten, and shows it before a start by hand", async () => {
+    await save(given);
+    known.delete("npm ci");
+    soon();
+    restart();
+    router.dispatch();
+    expect(launch).not.toHaveBeenCalled();
+    expect(shown()?.detail).toContain("prepare: $ npm ci\n\n$ npm test");
+    router.startSaved("1");
+    expect(launch).not.toHaveBeenCalled();
+    router.startSaved("1", shown());
+    expect(launch.mock.calls[0]?.[0]).toMatchObject(given);
+  });
+
+  it("says in the consent why a forgotten prepare command needs one", async () => {
+    routing = flow();
+    await save({ ...given, prepare: "npm install left-pad" });
+    known.clear();
+    router.dispatch();
+    expect(shown()?.detail).toContain('The prepare command needs approval because "left-pad" can install');
+  });
+
+  it("asks one question for both commands and remembers neither when the folder changed meanwhile", async () => {
+    confirm.mockImplementationOnce(() => {
+      links.set(FOLDER, "/work/elsewhere");
+      return Promise.resolve("allow");
+    });
+    expect(await save(given)).toEqual({ error: true, text: expect.stringContaining("now leads to another place") });
+    expect(known.size).toBe(0);
+    links.clear();
+    await save(given);
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect([...known]).toEqual(["npm test", "npm ci"]);
+  });
+
+  it("ends with the report when the command fails, and is not started again", async () => {
+    soon();
+    await save(given);
+    end(0, { failure: "setup", report: "The worktree could not be prepared." });
+    router.dispatch();
+    restart();
+    router.dispatch();
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(saved()).toEqual([]);
+    expect(router.snapshot()).toMatchObject([{ state: "failed", failure: "setup", prepare: "npm ci" }]);
+    expect((await read()).text).toContain("The worktree could not be prepared.");
+  });
+});

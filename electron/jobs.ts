@@ -26,7 +26,7 @@ import {
   type Runners,
 } from "../src/core/runners.ts";
 import { duration } from "../src/ui/duration.ts";
-import { cannotRun, failureDetails, missingBash, OUTPUT_LIMIT, planCheck, withGitBash, withoutMarks, type Ended } from "./check.ts";
+import { cannotRun, failureDetails, missingBash, OUTPUT_LIMIT, planCheck, withGitBash, withoutMarks, type Ended, type MissingBash, type Plan } from "./check.ts";
 import { ONLY_FROM_PATH, programOf, shellOf, systemProgram } from "./lookup.ts";
 import type { ProgramFile } from "./programs.ts";
 import { hasError, statedReason, stderrReason } from "./stop-reason.ts";
@@ -66,7 +66,7 @@ const REBUILT_FOLDER =
   /^(?:node_modules|vendor|\.?venv|dist|build|target|coverage|__pycache__|\.cache|\.(?:pytest|mypy|ruff)_cache|\.next|\.nuxt|\.output|\.svelte-kit|\.turbo|\.vite|\.gradle|\.tox|\.nox|\.npm|\.pnpm-store)$/u;
 const INSTALLED_FOLDER = /^(?:node_modules|\.?venv|__pycache__|\.cache|\.(?:pytest|mypy|ruff)_cache|\.gradle|\.tox|\.nox|\.npm|\.pnpm-store)$/u;
 const REBUILT_FILE = /^(?:.+\.(?:pyc|pyo|tsbuildinfo)|\.(?:es|style)lintcache|\.DS_Store|Thumbs\.db)$/u;
-const COMMIT_MARK = /^(whipster-[0-9a-f]{8}-commit)\.json$/u;
+const COPY_MARK = /^(whipster-[0-9a-f]{8}(?:-commit)?)\.json$/u;
 const OFFLINE = { GIT_NO_LAZY_FETCH: "1", GIT_LFS_SKIP_SMUDGE: "1" } as const;
 const LFS_POINTER = "version https://git-lfs.github.com/spec/v1";
 const LFS_POINTER_LIMIT = 1024;
@@ -86,7 +86,7 @@ export interface JobOptions {
   readonly runners: Runners;
   /** The time for the agent, all its tries together. A command of the user's own also runs its check in it. */
   readonly timeoutMs: number;
-  /** The time for each run of the check, never more than `timeoutMs`. Waiting for a free place does not count. */
+  /** The time for each run of the check and for the prepare command, never more than `timeoutMs`. Waiting for a free place does not count. */
   readonly checkTimeoutMs?: number;
   readonly platform?: NodeJS.Platform;
 }
@@ -162,6 +162,9 @@ interface Ignored {
   readonly repositories: readonly string[];
 }
 
+/** Hears where the worktree of a job is. While it `isPreparing`, no agent may start there and nobody may decide about it. */
+type OnPlace = (place: string, isPreparing?: boolean) => void;
+
 interface Run {
   readonly job: Job;
   readonly options: JobOptions;
@@ -170,7 +173,7 @@ interface Run {
   readonly temp: string;
   readonly signal: AbortSignal;
   readonly clock: Clock;
-  readonly onPlace: (place: string) => void;
+  readonly onPlace: OnPlace;
 }
 
 interface Checked {
@@ -179,6 +182,12 @@ interface Checked {
   readonly ms: number;
   /** The content at the moment the check ended with 0. */
   readonly seal: string;
+}
+
+interface Ran extends Checked {
+  readonly plan: Plan;
+  /** The step that was not started, because it needs a missing bash. */
+  readonly reached: MissingBash | null;
 }
 
 /** The time limit of the agent. It stands still from the moment the agent ends until it starts again. */
@@ -477,6 +486,23 @@ function runCheck({ options, signal, temp }: Run, command: string, cwd: string, 
     return { check: { ...check, ok: check.ok && !timedOut }, timedOut, ms, seal: await sealing };
   });
 }
+
+async function runSteps(run: Run, line: string, cwd: string, sealNow: () => Promise<string>): Promise<Ran> {
+  const plan = planCheck(line, `whipster-${randomBytes(8).toString("hex")}`);
+  const missing = missingBash(plan, environment(run.temp), process.platform);
+  const command = missing === null ? plan.command : missing.before;
+  const done = command === "" ? { check: NOT_STARTED, timedOut: false, ms: 0, seal: "" } : await runCheck(run, command, cwd, sealNow);
+  const reached = missing !== null && (command === "" || done.check.ok) ? missing : null;
+  return { ...done, plan, check: reached === null ? done.check : NOT_STARTED, reached };
+}
+
+function endingOf({ check, timedOut, ms }: Ran): string {
+  const stopped = check.isLeft ? `. ${LEFT}` : " and was stopped.";
+  return timedOut ? `timed out after ${duration(ms)}${stopped}` : "failed.";
+}
+
+const failedStep = ({ plan, check, reached, timedOut }: Ran) =>
+  reached === null ? failureDetails(plan, { ...check, stderr: check.errors, timedOut }, process.env) : notStarted(reached.step);
 
 async function limited<T>(work: () => Promise<T>): Promise<T> {
   if (files.running < FILES_AT_ONCE) {
@@ -1138,14 +1164,15 @@ async function discardCopy(root: string, copy: string, platform = process.platfo
 
 const markOf = (copy: string) => `${copy}.json`;
 
-async function makeCommitCopy(root: string, copy: string, commit: string, platform = process.platform): Promise<void> {
+/** Makes a worktree with a mark next to it. While the mark is there, the next start of Whipster may throw the worktree away. */
+async function makeMarkedCopy(root: string, copy: string, platform = process.platform, commit?: string, extra?: NodeJS.ProcessEnv): Promise<void> {
   if (existsSync(copy)) {
     throw new Error(`${copy} already exists`);
   }
   const mark = { copy: basename(copy), repository: await sharedOf(root) };
   writeFileSync(markOf(copy), JSON.stringify(mark), { mode: 0o600, flag: "wx" });
   try {
-    await makeCopy(root, copy, platform, commit, OFFLINE);
+    await makeCopy(root, copy, platform, commit, extra);
   } catch (error) {
     if (!existsSync(copy)) {
       rmSync(markOf(copy), { force: true });
@@ -1154,7 +1181,10 @@ async function makeCommitCopy(root: string, copy: string, commit: string, platfo
   }
 }
 
-async function discardCommitCopy(root: string, copy: string, platform = process.platform): Promise<string> {
+async function discardMarkedCopy(root: string, copy: string, platform = process.platform): Promise<string> {
+  if (await staysIn(copy)) {
+    return kept(copy);
+  }
   const left = await discardCopy(root, copy, platform);
   if (left === "") {
     rmSync(markOf(copy), { force: true });
@@ -1209,15 +1239,15 @@ async function clearCommitCopy(copy: string): Promise<void> {
     return;
   }
   if (found === undefined || (await isOwnCopy(repository, copy))) {
-    await discardCommitCopy(repository, copy);
+    await discardMarkedCopy(repository, copy);
   } else if (await removeEmptyFolders(copy)) {
     rmSync(markOf(copy), { force: true });
   }
 }
 
-/** Removes the worktrees of single commits that a closed Whipster left behind, only those it marked itself. Call it before any job starts. */
+/** Removes the worktrees of single commits and the half-prepared ones that a closed Whipster left behind, only those it marked itself. Call it before any job starts. */
 export async function clearCommitCopies(folder: string): Promise<void> {
-  const left = existsSync(folder) ? readdirSync(folder).flatMap((name) => COMMIT_MARK.exec(name)?.[1] ?? []) : [];
+  const left = existsSync(folder) ? readdirSync(folder).flatMap((name) => COPY_MARK.exec(name)?.[1] ?? []) : [];
   if (left.length === 0) {
     return;
   }
@@ -1374,6 +1404,77 @@ async function canContinue(root: string, job: Job): Promise<boolean> {
   }
 }
 
+async function changesIn(copy: string, base: string): Promise<{ readonly tracked: string; readonly added: string }> {
+  const shared = await sharedIn(copy);
+  const tracked = withoutShared(shared, await git(copy, ["diff", "--name-status", base]));
+  const added = withoutShared(shared, await git(copy, ["ls-files", "--others", "--exclude-standard"]));
+  return { tracked, added };
+}
+
+async function changedFiles(copy: string, base: string, staged = ""): Promise<string> {
+  const { tracked, added } = await changesIn(copy, base);
+  const lines = `${staged}\n${tracked}\n${added.replace(/^(?=.)/gmu, "A\t")}`.split("\n");
+  return listed(Array.from(new Set(lines)).join("\n"));
+}
+
+/** Tells whether a link at this path would meet something that is already there, or a part of the path that is no plain folder. */
+function isTaken(cwd: string, path: string): boolean {
+  const parts = path.split(/[\\/]+/u);
+  for (const at of parts.keys()) {
+    const found = lstatSync(join(cwd, ...parts.slice(0, at + 1)), { throwIfNoEntry: false });
+    if (found?.isDirectory() !== true) {
+      return found !== undefined;
+    }
+  }
+  return true;
+}
+
+/**
+ * Runs the prepare command in a new worktree. Gives nothing when an agent may start there. Otherwise it says why not and removes the
+ * worktree, because nobody has worked in it yet. A stopped command counts as failed, so the next run prepares a new worktree.
+ * The shared folders are linked only later, so the command cannot change the real data through them.
+ */
+async function prepareCopy(copy: string, root: string, command: string, run: Run): Promise<Omit<JobResult, "place"> | null> {
+  const { job, options, clock, onPlace } = run;
+  onPlace(copy, true);
+  clock.pause();
+  const cwd = join(copy, await git(job.cwd, ["rev-parse", "--show-prefix"]));
+  const ran = await runSteps(run, command, cwd, () => Promise.resolve(""));
+  const isLeft = await staysIn(copy);
+  const base = await baseOf(root, copy);
+  const files = await changedFiles(copy, base, await git(copy, ["diff", "--cached", "--name-status", base]));
+  const { ok } = ran.check;
+  const taken = ok ? (job.share ?? []).filter((path) => isTaken(cwd, path)) : [];
+  if (ok && !isLeft && files === "" && taken.length === 0) {
+    rmSync(markOf(copy), { force: true });
+    return null;
+  }
+  const failed = ran.reached === null ? endingOf(ran) : `could not run. ${ran.reached.reason}`;
+  const left = isLeft ? kept(copy) : await discardMarkedCopy(root, copy, options.platform);
+  const report = [
+    `The worktree could not be prepared, so no agent was started. Prepare command "${redact(command, process.env)}": ${ok ? "ended without an error." : failed}${left}`,
+    ...(files === "" ? [] : [`It changed files that Git does not ignore, and they would become part of the change. Use a command that leaves them alone, such as npm ci instead of npm install, or let Git ignore them:\n${files}`]),
+    ...(taken.length === 0 ? [] : [`share: something is already at ${taken.join(", ")} in the worktree after this command, so the folder of the project cannot be linked there. Whipster replaces neither. Leave it out of share, or use a command that does not make it.`]),
+  ].join("\n\n");
+  return { failure: "setup", stopReason: null, tokens: null, report: withLeft(report, isLeft), checkFailure: ok ? undefined : failedStep(ran) };
+}
+
+/** Removes a new worktree after an error, unless it may hold work. */
+async function undoCopy(root: string, copy: string, { folder, platform }: JobOptions): Promise<Removal> {
+  if (existsSync(markOf(copy))) {
+    const note = await discardMarkedCopy(root, copy, platform);
+    return { isGone: note === "", note };
+  }
+  const isUntouched = await baseOf(root, copy).then(async (base) => base === (await headOf(copy)), () => false);
+  return isUntouched ? removeCopy(folder, root, copy, platform) : STAYS;
+}
+
+/** The result of a job whose new worktree was not ready, with the earlier work when there is some. */
+function besideEarlier(unprepared: Omit<JobResult, "place">, place: string): JobResult {
+  const report = place === "" ? unprepared.report : `${unprepared.report}\n\nThe earlier work is untouched.${kept(place)}`;
+  return { ...unprepared, report, place };
+}
+
 async function change(run: Run): Promise<JobResult> {
   const { job, options, name, onPlace } = run;
   const root = await rootOf(job.cwd);
@@ -1384,19 +1485,22 @@ async function change(run: Run): Promise<JobResult> {
     return changeIn(job.place, root, true, run);
   }
   const copy = join(options.folder, name);
-  await makeCopy(root, copy, options.platform);
-  onPlace(copy);
+  await (job.prepare === undefined ? makeCopy : makeMarkedCopy)(root, copy, options.platform);
   const earlier = () => (isAgain && existsSync(job.place) ? job.place : "");
   const startedAgain = () => (earlier() === "" ? "" : `\n\nThe work started again from the last commit.${kept(job.place)}`);
   try {
+    const unprepared = job.prepare === undefined ? null : await prepareCopy(copy, root, job.prepare, run);
+    if (unprepared !== null) {
+      return besideEarlier(unprepared, earlier());
+    }
+    onPlace(copy);
     const result = await changeIn(copy, root, false, isAgain ? { ...run, job: { ...job, place: "" } } : run);
     if (result.place === "") {
       onPlace("");
     }
     return { ...result, report: result.report + startedAgain() };
   } catch (error) {
-    const isUntouched = await baseOf(root, copy).then(async (base) => base === (await headOf(copy)), () => false);
-    const { isGone, note } = isUntouched ? await removeCopy(options.folder, root, copy, options.platform) : STAYS;
+    const { isGone, note } = await undoCopy(root, copy, options);
     if (isGone) {
       onPlace(earlier());
     }
@@ -1406,21 +1510,15 @@ async function change(run: Run): Promise<JobResult> {
 }
 
 async function changeIn(copy: string, root: string, isAgain: boolean, run: Run): Promise<JobResult> {
-  const { job, options, name, temp, signal } = run;
+  const { job, options, name, signal } = run;
   const inside = await git(job.cwd, ["rev-parse", "--show-prefix"]);
   await linkShared(job, copy, inside);
   const base = await baseOf(root, copy);
   const cwd = join(copy, inside);
   let tokens: number | null = null;
 
-  const changes = async () => {
-    const shared = await sharedIn(copy);
-    const tracked = withoutShared(shared, await git(copy, ["diff", "--name-status", base]));
-    const added = withoutShared(shared, await git(copy, ["ls-files", "--others", "--exclude-standard"]));
-    return { tracked, added };
-  };
   const changedNames = async () => {
-    const { tracked, added } = await changes();
+    const { tracked, added } = await changesIn(copy, base);
     const paths = (line: string) => (line.includes("\t") ? line.split("\t").slice(1) : [line]);
     return `${tracked}\n${added}`.split("\n").flatMap(paths).filter((path) => path !== "");
   };
@@ -1428,18 +1526,13 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
   const sealNow = () => contentOf(root, job.cwd, copy, join(options.folder, name)).then(({ seal }) => seal, () => UNSEALED);
 
   const verify = async () => {
-    const plan = planCheck(job.check, `whipster-${randomBytes(8).toString("hex")}`);
-    const missing = missingBash(plan, environment(temp), process.platform);
-    const command = missing === null ? plan.command : missing.before;
-    const { check: done, timedOut, ms, seal } =
-      command === "" ? { check: NOT_STARTED, timedOut: false, ms: 0, seal: "" } : await runCheck(run, command, cwd, sealNow);
-    const reached = missing !== null && (command === "" || done.ok) ? missing : null;
-    const check = reached === null ? done : NOT_STARTED;
+    const ran = await runSteps(run, job.check, cwd, sealNow);
+    const { plan, check, reached, timedOut } = ran;
     const tail = redact(withoutMarks(plan, `${check.stdout}\n${check.stderr}`), process.env).trim().slice(-TAIL) || "(no output)";
     const wasStopped = signal.aborted || timedOut;
     const found = check.ok || wasStopped ? null : (reached?.reason ?? cannotRun(plan, check, await changedNames(), process.platform));
     const reason = found === null ? null : redact(found, process.env);
-    return { plan, check, reached, tail, reason, wasStopped, timedOut, ms, seal };
+    return { ran, tail, reason, wasStopped };
   };
 
   const attempt = async (round: number, text: string): Promise<Pick<JobResult, "failure" | "stopReason" | "report" | "checkFailure" | "seal">> => {
@@ -1448,7 +1541,8 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
     if (result.failure !== null) {
       return result;
     }
-    const { plan, check, reached, tail, reason, wasStopped, timedOut, ms, seal } = await verify();
+    const { ran, tail, reason, wasStopped } = await verify();
+    const { check, timedOut, seal } = ran;
     const isLeft = await staysIn(copy);
     const reportWith = (outcome: string) =>
       withLeft(`${result.report}\n\nCheck "${redact(job.check, process.env)}", attempt ${round}: ${outcome}`, isLeft);
@@ -1462,29 +1556,25 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
     const failed = timedOut ? "check-timeout" : "check";
     const unchecked = reason === null ? failed : "check-not-run";
     const failure = result.stopReason === "no-report" ? "no-report" : unchecked;
-    const stopped = check.isLeft ? `. ${LEFT}` : " and was stopped.";
-    const ending = timedOut ? `timed out after ${duration(ms)}${stopped}` : "failed.";
-    const problem = reason === null ? ending : `could not run. ${reason}`;
-    const exit = { ...check, stderr: check.errors, timedOut };
+    const problem = reason === null ? endingOf(ran) : `could not run. ${reason}`;
     return {
       failure,
       stopReason: failure === "no-report" ? failure : null,
       report: reportWith(problem),
-      checkFailure: reached === null ? failureDetails(plan, exit, process.env) : notStarted(reached.step),
+      checkFailure: failedStep(ran),
     };
   };
 
   const { failure, stopReason, checkFailure, seal, ...attempted } = await attempt(1, briefOf(job, isAgain));
   const report = withLeft(attempted.report, await staysIn(copy));
   const head = await headOf(copy);
-  const { tracked, added } = await changes();
+  const files = await changedFiles(copy, base);
   const ended = { failure, stopReason, checkFailure, tokens, ...(seal === undefined ? {} : { seal }) };
-  if (head === base && tracked === "" && added === "") {
+  if (head === base && files === "") {
     const { isGone, note } = isAgain && job.notes !== "" && failure !== null ? STAYS : await removeCopy(options.folder, root, copy, options.platform);
     return { ...ended, report: `${report}\n\nNo files were changed.${note}`, place: isGone ? "" : copy };
   }
   const commits = head === base ? [] : [`The agent committed its work in the worktree, up to ${head.slice(0, 12)}.`];
-  const files = listed(`${tracked}\n${added.replace(/^(?=.)/gmu, "A\t")}`);
   return { ...ended, report: [report, "", ...commits, "Changed files:", files].join("\n"), place: copy };
 }
 
@@ -1580,7 +1670,7 @@ async function readCommit(run: Run, wanted: string): Promise<FiledResult> {
   const copy = join(options.folder, `${name}-commit`);
   const file = join(options.folder, name);
   const submodules = await submodulesIn(root, commit);
-  await makeCommitCopy(root, copy, commit, options.platform);
+  await makeMarkedCopy(root, copy, options.platform, commit, OFFLINE);
   onPlace(copy);
   const commitGaps = submodules + (await pointersIn(copy));
   const before = await snapshot(copy, file).catch(() => null);
@@ -1589,7 +1679,7 @@ async function readCommit(run: Run, wanted: string): Promise<FiledResult> {
     (error: unknown): FiledResult => ({ failure: "setup", stopReason: null, report: String(error), tokens: null, place: "" }),
   );
   const changes = await thrownAway(copy, before, file);
-  const left = await discardCommitCopy(root, copy, options.platform);
+  const left = await discardMarkedCopy(root, copy, options.platform);
   return { ...result, report: `This task read commit ${commit}.${commitGaps}${left}\n\n${result.report}${changes}`, place: "" };
 }
 
@@ -1643,8 +1733,8 @@ async function perform(run: Run): Promise<FiledResult> {
       return await readCommit(run, job.commit);
     }
     const isOwn = options.runners[job.client] !== undefined;
-    if (isOwn && (job.share ?? []).length > 0) {
-      throw new Error(`share: ${job.client} has its own command in the config file, which makes the worktree itself, so Whipster cannot link folders into it`);
+    if (isOwn && ((job.share ?? []).length > 0 || job.prepare !== undefined)) {
+      throw new Error(`${job.prepare === undefined ? "share" : "prepare"}: ${job.client} has its own command in the config file, which makes the worktree itself, so Whipster cannot link folders into it or prepare it`);
     }
     return job.check !== "" && !isOwn ? await change(run) : await read(run, briefOf(job, false, isOwn));
   } finally {
@@ -1657,7 +1747,7 @@ export function startJob(
   job: Job,
   options: JobOptions,
   finish: (result: JobResult) => void,
-  onPlace: (place: string) => void = () => {},
+  onPlace: OnPlace = () => {},
 ): () => void {
   const stopped = new AbortController();
   const clock = new Clock(options.timeoutMs);
@@ -1672,9 +1762,9 @@ export function startJob(
     temp: join(options.folder, `${name}-temp`),
     signal: AbortSignal.any([stopped.signal, late]),
     clock,
-    onPlace: (next) => {
-      place = next;
-      onPlace(next);
+    onPlace: (next, isPreparing = false) => {
+      place = isPreparing ? place : next;
+      onPlace(next, isPreparing);
     },
   };
   const complete = ({ file = "", ...result }: FiledResult) => {

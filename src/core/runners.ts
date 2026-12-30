@@ -9,6 +9,8 @@ export interface Job {
   readonly cwd: string;
   readonly text: string;
   readonly check: string;
+  /** Runs once in each new worktree before the agent. */
+  readonly prepare?: string;
   readonly model?: string;
   readonly effort?: string;
   readonly place: string;
@@ -203,7 +205,8 @@ export function canDelegate(runners: Runners, job: Pick<Job, "client" | "check" 
 
 function checkNote(job: Job, isOwn: boolean): string {
   const commands = isOwn || !takesRules(job.client) ? [] : commandsIn(job.check);
-  const note = `Your work is then checked with: ${job.check}`;
+  const ready = job.prepare === undefined ? "" : `The environment in this folder is ready. Whipster prepared it with: ${job.prepare}\n`;
+  const note = `${ready}Your work is then checked with: ${job.check}`;
   return commands.length === 0
     ? note
     : `${note}\nYou may run these commands from it, each alone and exactly as written. Run them before you end and fix what fails:\n${commands.map((command) => `- ${command}`).join("\n")}`;

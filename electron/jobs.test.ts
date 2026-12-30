@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { shorten } from "../src/core/ledger.ts";
 import { verdictIn, type Job, type JobResult } from "../src/core/runners.ts";
 import { missingBash } from "./check.ts";
-import { settleChange } from "./jobs.ts";
+import { clearCommitCopies, settleChange } from "./jobs.ts";
 import { programOf, shellOf, systemProgram } from "./lookup.ts";
 import { PRIVATE_MODE, removeHome, removeNow } from "./test-home.ts";
 import {
@@ -1518,6 +1518,238 @@ describe("background jobs", () => {
       expect(await perform({ check, place, unfinished: true })).toMatchObject({ failure: "agent", place: "" });
       expect(copies()).toBe(1);
       expect(readdirSync(runs())).toEqual([]);
+    });
+  });
+
+  describe("a worktree prepared before the agent", GIT_TIMEOUT, () => {
+    const runs = () => join(home, "runs");
+    const logOf = (name: string) => (existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8") : "");
+    const copies = () => git("worktree", "list", "--porcelain").match(/^worktree /gmu)?.length;
+    const check = "node -e \"process.exit(require('fs').readFileSync('cart.txt','utf8')==='good'?0:1)\"";
+    const script = (code: string) => {
+      const file = join(home, "prepare.cjs");
+      writeFileSync(file, `const fs = require("fs");fs.appendFileSync(${JSON.stringify(join(home, "prepare.log"))}, "+");${code}`);
+      return `node "${file}"`;
+    };
+    const install = 'fs.mkdirSync("tools", { recursive: true });fs.writeFileSync("tools/ready", String(process.env.WHIPSTER_RUN_TOKEN));';
+    const agent = (code: string) =>
+      fakeCodex(`
+        import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+        appendFileSync(${JSON.stringify(join(home, "agent.log"))}, "+");
+        const tools = existsSync("tools/ready") ? readFileSync("tools/ready", "utf8") : "missing";
+        const price = existsSync("var/price") ? readFileSync("var/price", "utf8") : "missing";
+        ${code}
+      `);
+
+    beforeEach(() => {
+      mkdirSync(join(shop, "app"));
+      writeFileSync(join(shop, "app", "cart.txt"), "old");
+      writeFileSync(join(shop, ".gitignore"), "tools/\nvar/\n");
+      commit("app");
+      agent('writeFileSync("cart.txt", "good");console.log("done");');
+    });
+
+    it("is ready in the folder of the task for both tries, and only the work of the agent is in the change", async () => {
+      agent('const was = readFileSync("cart.txt", "utf8");writeFileSync("cart.txt", was === "old" ? "bad" : "good");console.log("tools", tools, "price", price, readFileSync(0, "utf8"));');
+      mkdirSync(join(shop, "app", "var"));
+      writeFileSync(join(shop, "app", "var", "price"), "1");
+      const prepare = script(`${install}if (fs.existsSync("var")) process.exit(1);`);
+      const result = await perform({ check, prepare, cwd: join(shop, "app"), share: ["var"], token: "run-token" });
+      expect(result).toMatchObject({ failure: null, report: expect.stringContaining("attempt 2: passed") });
+      expect(result.report).toContain("tools undefined price 1");
+      expect(result.report).toContain(`Whipster prepared it with: ${prepare}`);
+      expect(result.report).toMatch(/Changed files:\nM\tapp\/cart\.txt$/u);
+      expect([logOf("prepare.log"), logOf("agent.log")]).toEqual(["+", "++"]);
+    });
+
+    it("is not prepared again after a redo or for the next agent after a limit, but again when it is made anew", async () => {
+      const prepare = script(install);
+      agent('writeFileSync("cart.txt", "half");console.error("You hit your limit");process.exitCode = 1;');
+      const { failure, place } = await perform({ check, prepare });
+      expect(failure).toBe("limit");
+      agent('writeFileSync("cart.txt", "good");console.log("tools", tools);');
+      const next = await perform({ check, prepare, place, unfinished: true });
+      expect(next).toMatchObject({ failure: null, place, report: expect.stringContaining("tools undefined") });
+      expect(await perform({ check, prepare, place, notes: "Add prices" })).toMatchObject({ failure: null, place });
+      expect(logOf("prepare.log")).toBe("+");
+      removeNow(place);
+      const anew = await perform({ check, prepare, place, notes: "Add prices" });
+      expect(anew).toMatchObject({ failure: null, report: expect.stringContaining("tools undefined") });
+      expect(anew.place).not.toBe(place);
+      expect(logOf("prepare.log")).toBe("++");
+    });
+
+    const refused = async (job: Partial<Job>, checkMs = 50_000) => {
+      const places: string[] = [];
+      const result = await new Promise<JobResult>((resolve) => {
+        const options = { folder: runs(), runners: {}, timeoutMs: 50_000, checkTimeoutMs: checkMs };
+        start({ ...JOB, cwd: shop, check, ...job }, options, resolve, (next, isPreparing) => isPreparing === true || places.push(next));
+      });
+      expect(result).toMatchObject({ failure: "setup", stopReason: null, tokens: null, report: expect.stringContaining("so no agent was started") });
+      expect(logOf("agent.log")).toBe("");
+      expect(places).toEqual([]);
+      return result;
+    };
+
+    it("starts no agent when the command fails, and shows the end of its output without secrets", async () => {
+      vi.stubEnv("SHOP_API_KEY", "synthetic-value-123");
+      const prepare = `node --version && ${script('console.log("x".repeat(9000));console.error("no registry", process.env.SHOP_API_KEY);process.exit(3);')}`;
+      const { report, place, checkFailure } = await refused({ prepare: `${prepare} synthetic-value-123` });
+      expect(report).toBe(`The worktree could not be prepared, so no agent was started. Prepare command "${prepare} ***": failed.`);
+      expect(JSON.stringify(checkFailure)).not.toContain("synthetic-value-123");
+      expect(checkFailure).toMatchObject({ code: 3, timedOut: false, output: expect.stringContaining("no registry ***") });
+      expect(checkFailure?.step).toContain("prepare.cjs");
+      expect(checkFailure?.output.length).toBeLessThan(3100);
+      expect([place, copies(), readdirSync(runs())]).toEqual(["", 1, []]);
+    });
+
+    it("starts no agent when the command runs out of its own time", async () => {
+      const { report, checkFailure } = await refused({ prepare: script('console.log("waiting");setInterval(() => {}, 1000);') }, 2000);
+      expect(report).toMatch(/timed out after \d+ s and was stopped\.$/u);
+      expect(report).not.toContain("It ran out of time");
+      expect(checkFailure).toMatchObject({ timedOut: true, output: "waiting" });
+      expect(copies()).toBe(1);
+    });
+
+    it("does not count the time of the command against the agent", async () => {
+      agent('writeFileSync("cart.txt", "good");setTimeout(() => console.log("done"), 3000);');
+      expect(await perform({ check, prepare: script("setTimeout(() => {}, 4000);") }, {}, 6000)).toMatchObject({ failure: null });
+    });
+
+    it.each([
+      ["changes a tracked file", 'fs.writeFileSync("cart.txt", "good");', "M\tcart.txt"],
+      ["adds a file that Git does not ignore", 'fs.writeFileSync("lock.json", "{}");', "A\tlock.json"],
+      ["leaves a change only in the Git index", `
+        fs.writeFileSync("cart.txt", "good");
+        require("child_process").execFileSync("git", ["add", "cart.txt"]);
+        fs.writeFileSync("cart.txt", "old");
+      `, "M\tcart.txt"],
+    ])("starts no agent when the command %s, and names it", async (_name, code, file) => {
+      const { report, place, checkFailure } = await refused({ prepare: script(install + code) });
+      expect(report).toContain("ended without an error.");
+      expect(report.endsWith(`or let Git ignore them:\n${file}`)).toBe(true);
+      expect(checkFailure).toBeUndefined();
+      expect([place, copies(), readdirSync(runs())]).toEqual(["", 1, []]);
+    });
+
+    it("cannot change the real data of a shared folder, also when it fails", async () => {
+      mkdirSync(join(shop, "var"));
+      writeFileSync(join(shop, "var", "price"), "1");
+      await refused({ prepare: script('fs.rmSync("var/price", { force: true });process.exit(1);'), share: ["var"] });
+      expect(readFileSync(join(shop, "var", "price"), "utf8")).toBe("1");
+    });
+
+    it.each([
+      ["a folder", "var", 'fs.mkdirSync("var");'],
+      ["a link", "var", `fs.symlinkSync(__dirname, "var", "${LINK_TYPE}");`],
+      ["a file on the way", "tools/data", 'fs.writeFileSync("tools", "");'],
+      ["a link on the way", "tools/data", `fs.symlinkSync(__dirname, "tools", "${LINK_TYPE}");`],
+    ])("starts no agent when the command made %s at the path of a shared folder", async (_name, path, code) => {
+      writeFileSync(join(shop, ".gitignore"), "tools\nvar\n");
+      commit("ignore");
+      mkdirSync(join(shop, path), { recursive: true });
+      writeFileSync(join(shop, path, "price"), "1");
+      const { report, place, checkFailure } = await refused({ prepare: script(code), share: [path] });
+      expect(report).toContain(`something is already at ${path} in the worktree after this command`);
+      expect(checkFailure).toBeUndefined();
+      expect([place, copies(), readdirSync(runs())]).toEqual(["", 1, []]);
+      expect(readFileSync(join(shop, path, "price"), "utf8")).toBe("1");
+      expect(existsSync(join(home, "prepare.log"))).toBe(true);
+    });
+
+    it("links a shared folder into a folder that the command made", async () => {
+      mkdirSync(join(shop, "tools", "data"), { recursive: true });
+      expect(await perform({ check, prepare: script(install), share: ["tools/data"] })).toMatchObject({ failure: null });
+    });
+
+    it("throws the worktree away when the command broke its Git data", async () => {
+      expect(await perform({ check, prepare: script('fs.writeFileSync(".git", "broken");') })).toMatchObject({ failure: "setup", place: "" });
+      expect([logOf("agent.log"), copies(), readdirSync(runs())]).toEqual(["", 1, []]);
+    });
+
+    it("is told of before the command starts, and the next start of Whipster clears a half-prepared worktree", async () => {
+      const [ready, gate] = [join(home, "ready"), join(home, "gate")];
+      const mark = join(home, "mark.json");
+      const code = `fs.copyFileSync(process.cwd() + ".json", ${JSON.stringify(mark)});fs.writeFileSync(${JSON.stringify(ready)}, "");
+        setInterval(() => fs.existsSync(${JSON.stringify(gate)}) && process.exit(0), 50);`;
+      const onPlace = vi.fn<(place: string, isPreparing?: boolean) => void>();
+      const ended = Promise.withResolvers<JobResult>();
+      start({ ...JOB, cwd: shop, check, prepare: script(code) }, { folder: runs(), runners: {}, timeoutMs: 50_000 }, ended.resolve, onPlace);
+      await vi.waitFor(() => expect(existsSync(ready)).toBe(true), { timeout: 30_000 });
+      const copy = onPlace.mock.calls[0]?.[0] ?? "";
+      expect(onPlace.mock.calls).toEqual([[copy, true]]);
+      writeFileSync(gate, "");
+      expect(await ended.promise).toMatchObject({ failure: null, place: copy });
+      expect(onPlace.mock.calls).toEqual([[copy, true], [copy, false]]);
+      await clearCommitCopies(runs());
+      expect(readFileSync(join(copy, "cart.txt"), "utf8")).toBe("good");
+      writeFileSync(`${copy}.json`, readFileSync(mark));
+      await clearCommitCopies(runs());
+      expect([copies(), readdirSync(runs())]).toEqual([1, []]);
+    });
+
+    it("starts no agent next to a program that the command left behind, and keeps the worktree", async () => {
+      const gate = join(home, "gate");
+      const child = join(home, "child.cjs");
+      writeFileSync(child, `setInterval(() => require("fs").existsSync(${JSON.stringify(gate)}) && process.exit(0), 50);setTimeout(() => process.exit(0), 60000);`);
+      const options = '{ detached: true, stdio: ["ignore", "inherit", "inherit"] }';
+      const prepare = script(`require("child_process").spawn(process.execPath, [${JSON.stringify(child)}], ${options}).unref();`);
+      try {
+        const { report, place } = await refused({ prepare });
+        expect(report).toContain("Whipster could not stop everything it started: a program may still run and change the files.");
+        expect(report).toContain(`The worktree stays in ${runs()}`);
+        expect([place, copies()]).toEqual(["", 2]);
+      } finally {
+        writeFileSync(gate, "");
+      }
+    });
+
+    it("says why when the command needs a bash that Windows does not have", async () => {
+      const steps = await vi.importActual<typeof import("./check.ts")>("./check.ts");
+      vi.mocked(missingBash).mockImplementationOnce((plan) => steps.missingBash(plan, {}, "win32", () => false));
+      const { report, checkFailure } = await refused({ prepare: "bash install.sh" });
+      expect(report).toContain("could not run. The step \"bash install.sh\" needs bash, but there is no bash on this computer");
+      expect(checkFailure).toMatchObject({ step: "bash install.sh", code: null });
+    });
+
+    it("keeps the earlier work when a new worktree cannot be prepared", async () => {
+      agent('writeFileSync("cart.txt", "half");console.error("You hit your limit");process.exitCode = 1;');
+      const { place } = await perform({ check });
+      removeNow(join(home, "agent.log"));
+      writeFileSync(git("-C", place, "rev-parse", "--path-format=absolute", "--git-path", "index").trim(), "broken");
+      const result = await refused({ prepare: script("process.exit(1);"), place, unfinished: true });
+      expect(result).toMatchObject({ place, report: expect.stringContaining(`The earlier work is untouched. The worktree stays in ${place}`) });
+      expect(readFileSync(join(place, "cart.txt"), "utf8")).toBe("half");
+    });
+
+    it("starts no agent and leaves no worktree when the task is stopped meanwhile", async () => {
+      const ended = Promise.withResolvers<JobResult>();
+      const prepare = script("setInterval(() => {}, 1000);");
+      const stop = start({ ...JOB, cwd: shop, check, prepare }, { folder: runs(), runners: {}, timeoutMs: 50_000 }, ended.resolve);
+      await vi.waitFor(() => expect(logOf("prepare.log")).toBe("+"), { timeout: 30_000 });
+      stop();
+      expect(await ended.promise).toMatchObject({ failure: "setup", place: "" });
+      expect([logOf("agent.log"), copies()]).toEqual(["", 1]);
+    });
+
+    it("waits for a free place like a check", async () => {
+      const [gate, log] = [join(home, "gate"), join(home, "prepare.log")];
+      const prepare = script(`setInterval(() => {
+        if (!fs.existsSync(${JSON.stringify(gate)})) return;
+        fs.appendFileSync(${JSON.stringify(log)}, "-");
+        process.exit(0);
+      }, 50);`);
+      const all = [1, 2, 3].map(() => perform({ check, prepare }));
+      await vi.waitFor(() => expect(logOf("prepare.log")).toBe("++"), { timeout: 60_000 });
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      expect(logOf("prepare.log")).toBe("++");
+      writeFileSync(gate, "");
+      expect((await Promise.all(all)).map(({ failure }) => failure)).toEqual([null, null, null]);
+    });
+
+    it("is not promised to a command of the user's own", async () => {
+      const own = { read: ["node"], run: [], edit: ["node"], report: [] };
+      expect(await perform({ check, prepare: "npm ci" }, { codex: own })).toMatchObject({ failure: "setup", report: expect.stringContaining("prepare: codex has its own command") });
     });
   });
 

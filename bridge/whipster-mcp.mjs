@@ -41,7 +41,12 @@ const TOOLS = [
       check: {
         type: "string",
         maxLength: 200,
-        description: "Command that proves the change works, such as npm test, in at most 200 characters. Required when a background agent should change files; without it that agent only reads and reports. It runs in a fresh worktree made from the last commit, so install dependencies first, for example npm ci && npm test, or link them with share. Where an agent decides and the pool does not ask, any program or script inside the project passes without asking, with relative paths, cd <folder> && and installs from the project's own files or of known test tools, but not sudo, publishing, global installs, other packages by name, secret files, paths outside the project, shell syntax other than &&, double quotes and * or ? patterns, network tools, recursive rm, git commands that write or inline code.",
+        description: "Command that proves the change works, such as npm test, in at most 200 characters. Required when a background agent should change files; without it that agent only reads and reports. It runs in a fresh worktree made from the last commit, so install dependencies first, for example npm ci && npm test, or in prepare, or link them with share. Where an agent decides and the pool does not ask, any program or script inside the project passes without asking, with relative paths, cd <folder> && and installs from the project's own files or of known test tools, but not sudo, publishing, global installs, other packages by name, secret files, paths outside the project, shell syntax other than &&, double quotes and * or ? patterns, network tools, recursive rm, git commands that write or inline code.",
+      },
+      prepare: {
+        type: "string",
+        maxLength: 200,
+        description: "Only with check: one command in at most 200 characters that gets the fresh worktree ready before the agent starts, such as npm ci, so that the agent can run the tests itself. It runs once per worktree, under the same rules and approval as check, and before the folders from share are linked. When it fails, takes too long, leaves changes that Git does not ignore or makes something at the path of a shared folder, no agent starts and the report says why.",
       },
       output: {
         type: "string",

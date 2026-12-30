@@ -108,6 +108,8 @@ export interface RouterTask {
   readonly text: string;
   readonly brief: string;
   readonly check: string;
+  /** The command that gets a new worktree ready before the agent starts. Only with a check. */
+  readonly prepare?: string;
   readonly output: string;
   readonly share: readonly string[];
   /** The full SHA that a reading task works on instead of the live folder. */
@@ -121,6 +123,8 @@ export interface RouterTask {
   readonly earlier: string;
   readonly failed: readonly Source[];
   readonly place: string;
+  /** The new worktree while its prepare command runs. Apart from `place`, so it is never taken for a change or for work to continue. */
+  readonly preparing?: string | undefined;
   /** Set while `place` holds the work of a stopped run, which the next run continues there. */
   readonly unfinished?: boolean | undefined;
   /** Set only in the state of a closed Whipster: no agent works on the open task any more, so the next start may go on with it. */
@@ -216,7 +220,7 @@ export function trimmed(tasks: readonly RouterTask[], now: number): readonly Rou
   return tasks.filter((task) => isOpen(task) || isWanted(task) || latest.has(task));
 }
 
-const OPTIONAL_TEXTS = ["roleHash", "title", "commit", "override", "seal", "workdir", "scope", "fromFolder", "realCwd"] as const;
+const OPTIONAL_TEXTS = ["roleHash", "title", "commit", "override", "seal", "workdir", "scope", "fromFolder", "realCwd", "prepare", "preparing"] as const;
 const OPTIONAL_MARKS = ["unfinished", "resumed", "restored", "isStale"] as const;
 
 function parseTexts(raw: JsonObject): Partial<Record<(typeof OPTIONAL_TEXTS)[number], string>> {

@@ -29,7 +29,7 @@ Podaj zarówno `read`, jak i `edit`. Pierwszy element to program, kolejne to jeg
 - `{output}` to ścieżka folderu wyników względem projektu dla opcjonalnej komendy `run`. Jeśli ją pominiesz, Whipster użyje wbudowanej komendy.
 - `{model}` i `{effort}` wynikają z wybranego poziomu trudności. Whipster pomija każdą pustą wartość wraz z flagą bezpośrednio przed nią.
 - `{brief}` to ścieżka do tymczasowego pliku z zadaniem. Odczytaj go przed zakończeniem programu.
-- `{check}` to cała komenda sprawdzająca zmiany. Twój program sam tworzy osobny worktree, sprawdza zmiany i w razie potrzeby ponawia próbę. Zostaw tam zmiany do decyzji.
+- `{check}` to cała komenda sprawdzająca zmiany. Twój program sam tworzy osobny worktree, sprawdza zmiany i w razie potrzeby ponawia próbę. Zostaw tam zmiany do decyzji. Whipster nie może uruchomić `prepare` w worktree, który tworzy Twój program, więc zadania z tą komendą trafiają do innych agentów.
 
 ## Przekazywanie pracy dalej
 
