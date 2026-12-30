@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readCcSwitch, readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs } from "./usage.ts";
+import { keepUsage, readCcSwitch, readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs } from "./usage.ts";
 import { makeHome, removeHome } from "./test-home.ts";
 
 let home: string;
@@ -33,6 +33,25 @@ describe("UsageLogs", () => {
     appendFileSync(log, answer("3"));
     expect(await logs.read(["claude"], 0)).toHaveLength(2);
     expect(await logs.read(["claude"], Date.now() + 60_000)).toEqual([]);
+  });
+});
+
+describe("keepUsage", () => {
+  const entry = { id: "1", client: "claude", model: "m", at: 5, input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cacheLong: 0 } as const;
+
+  it("adds to the saved usage", () => {
+    const path = join(home, "usage.json");
+    keepUsage(path, [entry], {}, 0);
+    expect(keepUsage(path, [{ ...entry, id: "2" }], {}, 0).entries.map(({ id }) => id)).toEqual(["1", "2"]);
+  });
+
+  it("still returns the usage when it cannot be saved, and logs why", ({ onTestFinished }) => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+    const path = join(home, "usage.json");
+    mkdirSync(`${path}.whipster.tmp`);
+    expect(keepUsage(path, [entry], {}, 0).entries).toEqual([entry]);
+    expect(log).toHaveBeenCalledWith(expect.stringContaining("usage.json"));
   });
 });
 

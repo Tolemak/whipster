@@ -11,6 +11,15 @@ export function readJson(path: string): JsonObject {
   return existsSync(path) ? parseJson(path, readFileSync(path, "utf8")) : {};
 }
 
+/** The object in a file, or an empty one when it cannot be read. */
+export function readStored(path: string): JsonObject {
+  try {
+    return readJson(path);
+  } catch {
+    return {};
+  }
+}
+
 function parseJson(path: string, text: string): JsonObject {
   const content = text.replace(/^\uFEFF/u, "");
   if (content.trim() === "") {

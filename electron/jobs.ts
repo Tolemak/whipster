@@ -26,6 +26,7 @@ import {
 import { duration } from "../src/ui/duration.ts";
 import { cannotRun, failureDetails, missingBash, OUTPUT_LIMIT, planCheck, withGitBash, withoutMarks, type Ended } from "./check.ts";
 import { ONLY_FROM_PATH, programOf, shellOf, systemProgram } from "./lookup.ts";
+import type { ProgramFile } from "./programs.ts";
 import { hasError, statedReason, stderrReason } from "./stop-reason.ts";
 
 const PATCH_LIMIT = 60_000;
@@ -48,6 +49,7 @@ const files = { running: 0, waiting: [] as (() => void)[] };
 const leftBehind = new Map<ChildProcess, string>();
 const applying = new Map<string, Promise<string>>();
 const noHooks = { folder: "" };
+const atWork: { programs?: ProgramFile } = {};
 const IS_WINDOWS = process.platform === "win32";
 const TOKENS = /tokens used:?\s+(\d[\d\s.,]*)/giu;
 const SHARED_FILE = "whipster-shared";
@@ -87,6 +89,8 @@ interface Outcome extends Ended {
 interface Listeners {
   readonly output?: (part: string) => void;
   readonly exit?: (code: number | null) => void;
+  /** The folder whose files the program may change. It is remembered until the program ends, also across a restart. */
+  readonly place?: string;
 }
 
 interface Content {
@@ -260,6 +264,7 @@ function execute(
       typeof command === "string"
         ? spawn(program, { ...options, shell: shellOf(env, process.platform) })
         : spawn(program, command.slice(1), options);
+    keepProgram(child, on.place);
     let stdout = "";
     let stderr = "";
     let isCut = false;
@@ -309,7 +314,25 @@ function execute(
   });
 }
 
-const isLeftIn = (place: string) => Array.from(leftBehind.values()).some((cwd) => isInside(cwd, place));
+/** Sets the file that keeps the programs at work and knows the ones that outlived the last run. */
+export function keepPrograms(programs: ProgramFile): void {
+  atWork.programs = programs;
+}
+
+function keepProgram(child: ChildProcess, place?: string): void {
+  const { programs } = atWork;
+  const { pid } = child;
+  if (programs !== undefined && place !== undefined && pid !== undefined) {
+    programs.add(pid, place);
+    child.once("close", () => programs.delete(pid));
+  }
+}
+
+const isLeftIn = (place: string) =>
+  Array.from(leftBehind.values()).some((cwd) => isInside(cwd, place)) || atWork.programs?.isLeftIn(place) === true;
+
+/** The warning for a report when a program may still change the files there, or nothing. */
+export const leftNote = (place: string): string => (isLeftIn(place) ? LEFT : "");
 
 const withLeft = (report: string, isLeft: boolean) => (isLeft && !report.includes(LEFT) ? `${LEFT}\n\n${report}`.trim() : report);
 
@@ -343,7 +366,7 @@ function runCheck({ options, signal, temp }: Run, command: string, cwd: string, 
     const exit = (code: number | null) => {
       sealing = code === 0 ? sealNow() : sealing;
     };
-    const check = await execute(command, cwd, "", AbortSignal.any([signal, late]), temp, {}, { exit }, options.platform);
+    const check = await execute(command, cwd, "", AbortSignal.any([signal, late]), temp, {}, { exit, place: cwd }, options.platform);
     const ms = performance.now() - since;
     const timedOut = check.isCut && late.aborted && !signal.aborted;
     return { check: { ...check, ok: check.ok && !timedOut }, timedOut, ms, seal: await sealing };
@@ -494,7 +517,7 @@ async function builtIn(run: Run, cwd: string, text: string, session = ""): Promi
     }
   };
   clock.resume();
-  const on = { output, exit: () => clock.pause() };
+  const on = { output, exit: () => clock.pause(), place: cwd };
   const outcome = await execute(defaultCommand(job, brief, session), cwd, text, signal, temp, agentEnvironment(job), on, options.platform);
   let { ok } = outcome;
   let report = reportOf(outcome);
@@ -1055,9 +1078,6 @@ async function change(run: Run): Promise<JobResult> {
   await checkShared(job);
   if (job.notes !== "" && job.place !== "" && isInside(job.place, options.folder)) {
     onPlace(job.place);
-    if (isLeftIn(job.place)) {
-      return refused(job, `${LEFT}\n\nThe agent was not started again.`);
-    }
     return changeIn(job.place, root, true, run);
   }
   const copy = join(options.folder, name);
@@ -1185,7 +1205,8 @@ async function read(run: Run, text: string): Promise<FiledResult> {
   if (own !== undefined) {
     writeFileSync(brief, text, { mode: 0o600 });
     const exit = () => clock.pause();
-    const outcome = await execute(ownCommand(own, job, brief, name), job.cwd, "", signal, undefined, agentEnvironment(job), { exit }, options.platform);
+    const on = { exit, place: job.judges || job.place === "" ? job.cwd : job.place };
+    const outcome = await execute(ownCommand(own, job, brief, name), job.cwd, "", signal, undefined, agentEnvironment(job), on, options.platform);
     const result = ownResult(outcome, own.report, job.check);
     return signal.aborted ? { ...result, report: `${result.report}\n\nThe stopped run was called ${name}.` } : result;
   }
@@ -1237,6 +1258,9 @@ async function perform(run: Run): Promise<FiledResult> {
   try {
     if (job.judges) {
       return await judge(run);
+    }
+    if (isLeftIn(job.place)) {
+      return refused(job, `${LEFT}\n\nThe agent was not started again.`);
     }
     if (modeOf(job) === "run") {
       return await runHere(run);
