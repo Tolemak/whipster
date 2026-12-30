@@ -1769,6 +1769,37 @@ describe("the check command", () => {
       expect(loaded).not.toHaveProperty("prepare");
     });
 
+    it("never takes a half-prepared worktree for a change or for earlier work after a restart", async () => {
+      const copy = "C:/runs/new";
+      const leftNote = (place: string) => (place === copy ? "A program may still run." : "");
+      const named = `A program may still run. The worktree was not ready, so no agent worked in it. It stays in ${copy}`;
+      const saved = (): unknown => JSON.parse(JSON.stringify(router.saved()));
+      await send(given);
+      launch.mock.calls[0]?.[2](copy, true);
+      const crashed = { state: "failed", failure: "restart", decision: null, place: "" };
+      expect(open(saved(), undefined, { leftNote }).snapshot()[0]).toMatchObject({ ...crashed, earlier: named });
+      expect(open(saved()).snapshot()[0]).toMatchObject({ ...crashed, earlier: "" });
+      router.stopAll();
+      end(0, { failure: "setup" });
+      router = open(saved(), undefined, { leftNote });
+      router.resume();
+      expect(launch.mock.calls[1]?.[0]).toMatchObject({ ...given, place: "" });
+      expect(launch.mock.calls[1]?.[0]).not.toHaveProperty("unfinished");
+      expect(task()).toMatchObject({ state: "working", earlier: expect.stringContaining(named) });
+      launch.mock.calls[1]?.[2]("C:/runs/a", true);
+      launch.mock.calls[1]?.[2]("C:/runs/a");
+      expect(open(saved()).snapshot()[0]).toMatchObject({ failure: "restart", decision: "wait", place: "C:/runs/a" });
+    });
+
+    it("keeps the earlier change open to a decision when a new worktree for it was not ready", async () => {
+      await send(given);
+      end(0, { place: "C:/runs/a" });
+      await decide("redo", "Add prices");
+      launch.mock.calls[1]?.[2]("C:/runs/b", true);
+      router = open(router.saved());
+      expect(task()).toMatchObject({ failure: "restart", decision: "wait", place: "C:/runs/a" });
+    });
+
     it("is explained by list_agents", async () => {
       const { text } = await router.call(lead, "list_agents", {});
       expect(text).toContain("200 for a check or a prepare command.");

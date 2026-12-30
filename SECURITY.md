@@ -81,7 +81,7 @@ The router is off until you turn on a flow. Then an agent can pass a task with a
 - Whipster turns off repository hooks for its own Git commands.
 - The lead can accept a change whose check failed or could not run, but only with a reason, which Whipster records. An agent that Whipster started cannot. To keep this decision yourself, choose **me** under **Decides about changes** in the pool.
 - When you decide about changes, you approve each check command once per folder.
-- A `prepare` command, which runs in the worktree before the agent, follows the same rules and approval as a check.
+- A `prepare` command, which runs in the worktree before the agent, follows the same rules and approval as a check. Folders from `share` are linked only after it succeeds, so it cannot change the real data through them. It still runs with your rights, like a check.
 - With `output`, the agent works in the real project folder with a shell and the network. You approve this once per folder. Whipster reports changed project files afterwards. It does not prevent the change.
 - Folders passed with `share` are linked, not copied. What an agent writes there changes the real data.
 - The limits of a background agent come from the flags in [src/core/runners.ts](src/core/runners.ts) and from the tool itself.

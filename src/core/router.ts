@@ -63,7 +63,7 @@ export interface RouterOptions {
   /** Gives the full SHA of a commit in the repository of the folder, or throws with the reason. */
   readonly findCommit: (folder: string, commit: string) => Promise<string>;
   readonly canLaunch: (client: Client) => boolean;
-  readonly launch: (job: Job, finish: (result: JobResult) => void, onPlace: (place: string) => void) => () => void;
+  readonly launch: (job: Job, finish: (result: JobResult) => void, onPlace: (place: string, isPreparing?: boolean) => void) => () => void;
   readonly readChange: (cwd: string, place: string, file: string) => Promise<{ readonly seal: string; readonly text: string | null }>;
   readonly forgetChange?: (place: string) => void;
   readonly settle: (cwd: string, place: string, verdict: "accept" | "reject", seal?: string) => Promise<string>;
@@ -367,7 +367,10 @@ export class Router {
     const found = parseTasks(tasks);
     this.sequence = Math.max(Number.isSafeInteger(last) ? Number(last) : 0, ...found.map(({ id }) => Number(id) || 0));
     this.history = parseHistory(history, options.now());
-    this.tasks = found.map(({ stopped, cutOff, ...task }) => this.offered(isOpen(task) ? this.reopened(task, stopped, cutOff) : task));
+    this.tasks = found.map(({ stopped, cutOff, preparing = "", ...saved }) => {
+      const task = { ...saved, earlier: joined(saved.earlier, this.unprepared(preparing)) };
+      return this.offered(isOpen(task) ? this.reopened(task, stopped, cutOff) : task);
+    });
     this.tasks.filter(isInQueue).forEach(({ id }) => this.kept.add(id));
     this.asleep = this.kept.size > 0;
     if (found.some(isOpen)) {
@@ -1255,12 +1258,14 @@ export class Router {
       ...(task.commit === undefined ? {} : { commit: task.commit }),
       ...(token === "" ? {} : { token }),
     };
-    const onPlace = (next: string) => {
+    const onPlace = (next: string, isPreparing = false) => {
       const current = this.find(task.id);
-      if (current !== undefined) {
+      if (current !== undefined && isPreparing) {
+        this.replace({ ...current, preparing: next });
+      } else if (current !== undefined) {
         const isMoved = next !== current.place;
         const known = isMoved && next !== "" ? this.withPlace(current.earlier, current.place) : current.earlier;
-        this.replace({ ...current, place: next, unfinished: isMoved ? undefined : current.unfinished, earlier: known });
+        this.replace({ ...current, place: next, preparing: undefined, unfinished: isMoved ? undefined : current.unfinished, earlier: known });
       }
     };
     this.unfinished.add(task.id);
@@ -1327,7 +1332,7 @@ export class Router {
     const isRedo = found.notes !== "";
     const place = left === "" && isRedo && failure !== null ? found.place : left;
     const spent = tokens === null ? found.tokens : (found.tokens ?? 0) + tokens;
-    const task = { ...found, place, unfinished: undefined, tokens: spent, checkFailure, seal };
+    const task = { ...found, place, preparing: undefined, unfinished: undefined, tokens: spent, checkFailure, seal };
     if (!isOpen(found)) {
       this.settled({ ...task, result: shorten(`${found.result}\n\n${text}`) });
       return;
@@ -1952,6 +1957,12 @@ export class Router {
     }
     const mayReturn = stopped !== undefined && task.background && !isNested(task) && task.resumed !== true;
     return mayReturn ? this.requeued(task, stopped) : this.interrupted(task, stopped ?? cutOff);
+  }
+
+  /** Names a worktree that was still being prepared while a program may run there. Without one, Whipster removes it at its start. */
+  private unprepared(place: string): string {
+    const note = place === "" ? "" : (this.options.leftNote?.(place) ?? "");
+    return note === "" ? "" : `${note} The worktree was not ready, so no agent worked in it. It stays in ${place}`;
   }
 
   private requeued(task: RouterTask, { at, tokens }: Stopped): RouterTask {

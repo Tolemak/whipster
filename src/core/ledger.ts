@@ -123,6 +123,8 @@ export interface RouterTask {
   readonly earlier: string;
   readonly failed: readonly Source[];
   readonly place: string;
+  /** The new worktree while its prepare command runs. Apart from `place`, so it is never taken for a change or for work to continue. */
+  readonly preparing?: string | undefined;
   /** Set while `place` holds the work of a stopped run, which the next run continues there. */
   readonly unfinished?: boolean | undefined;
   /** Set only in the state of a closed Whipster: no agent works on the open task any more, so the next start may go on with it. */
@@ -254,6 +256,7 @@ function parseTask(value: unknown): RouterTask | null {
     earlier: asString(raw.earlier),
     failed: SOURCES.filter((source) => asArray(raw.failed).includes(source)),
     place: asString(raw.place),
+    ...(asString(raw.preparing) === "" ? {} : { preparing: asString(raw.preparing) }),
     ...(raw.unfinished === true ? { unfinished: true } : {}),
     ...(stopped === undefined ? {} : { stopped }),
     ...(cutOff === undefined ? {} : { cutOff }),

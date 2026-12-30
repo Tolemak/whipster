@@ -5,7 +5,8 @@ import { parseRouting } from "../src/core/flow.ts";
 import { currentLimits } from "../src/core/limits.ts";
 import { Router } from "../src/core/router.ts";
 import type { Session } from "../src/core/types.ts";
-import { findCommit, readChange, settleChange } from "./jobs.ts";
+import { clearCommitCopies, findCommit, keepPrograms, leftNote, readChange, settleChange } from "./jobs.ts";
+import { ProgramFile } from "./programs.ts";
 import { quitAfter } from "./shutdown.ts";
 import { keeper, readJson } from "./store.ts";
 import { fakeCodex, git, GIT_TIMEOUT, home, setUpJobs, shop, start } from "./test-jobs.ts";
@@ -70,6 +71,7 @@ describe("a background task across a restart", GIT_TIMEOUT, () => {
       readChange: (cwd, place, name) => readChange(runs(), cwd, place, name),
       findCommit,
       settle: (cwd, place, verdict, seal) => settleChange(runs(), cwd, place, verdict, seal),
+      leftNote,
       onChange: save,
       waitMs: () => 60_000,
       now: Date.now,
@@ -143,5 +145,31 @@ describe("a background task across a restart", GIT_TIMEOUT, () => {
     const second = open();
     second.resume();
     expect((await second.call(lead(), "wait_for_result", { id: "1" })).text).toContain(`${place()} is gone`);
+  });
+
+  it("offers no half-prepared worktree after a crash, and names it while the command still runs there", async () => {
+    const [ready, gate, script, programs] = ["ready", "gate", "prepare.cjs", "programs.json"].map((name) => join(home, name)) as [string, string, string, string];
+    writeFileSync(script, `
+      const fs = require("fs");
+      fs.writeFileSync(${JSON.stringify(ready)}, process.cwd());
+      setInterval(() => fs.existsSync(${JSON.stringify(gate)}) && process.exit(1), 50);
+    `);
+    fakeCodex("");
+    keepPrograms(new ProgramFile(programs));
+    const first = open();
+    await first.call(lead(), "send_task", { kind: "code", task: "Fix the cart", check: CHECK, prepare: `node "${script}"` });
+    await vi.waitFor(() => expect(readFileSync(ready, "utf8")).not.toBe(""), 30_000);
+    keepPrograms(new ProgramFile(programs));
+    const second = open();
+    const copy = join(runs(), readdirSync(runs()).find((name) => /^whipster-[0-9a-f]{8}$/u.test(name)) ?? "");
+    expect(second.snapshot()).toMatchObject([{ state: "failed", failure: "restart", decision: null, place: "" }]);
+    const { text } = await second.call(lead(), "wait_for_result", { id: "1" });
+    expect(text).toContain("a program may still run and change the files");
+    expect(text).toContain(`It stays in ${copy}`);
+    await clearCommitCopies(runs());
+    expect(existsSync(join(copy, "cart.txt"))).toBe(true);
+    writeFileSync(gate, "");
+    await vi.waitFor(() => expect(first.snapshot()).toMatchObject([{ failure: "setup", place: "" }]), 30_000);
+    expect(readdirSync(runs())).toEqual([]);
   });
 });

@@ -46,7 +46,7 @@ const TOOLS = [
       prepare: {
         type: "string",
         maxLength: 200,
-        description: "Only with check: one command in at most 200 characters that gets the fresh worktree ready before the agent starts, such as npm ci, so that the agent can run the tests itself. It runs once per worktree, under the same rules and approval as check. When it fails, takes too long or leaves changes that Git does not ignore, no agent starts and the report says why.",
+        description: "Only with check: one command in at most 200 characters that gets the fresh worktree ready before the agent starts, such as npm ci, so that the agent can run the tests itself. It runs once per worktree, under the same rules and approval as check, and before the folders from share are linked. When it fails, takes too long, leaves changes that Git does not ignore or makes something at the path of a shared folder, no agent starts and the report says why.",
       },
       output: {
         type: "string",
