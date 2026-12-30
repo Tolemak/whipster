@@ -243,6 +243,7 @@ function state(): AppState {
     settings: config.settings,
     configProblem: config.problem,
     damagedTasks: taskFile.damaged,
+    unreadTasks: taskFile.unread,
     unsavedTasks: taskFile.unsaved,
     connected,
     routerConnected,

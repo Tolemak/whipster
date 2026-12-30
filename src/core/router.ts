@@ -1181,9 +1181,13 @@ export class Router {
       }
       this.running.delete(task.id);
       const reason = stopReason === null ? "" : ` (${stopReason})`;
-      this.replace({ ...current, earlier: joined(current.earlier, `${source} on the change${reason}: ${shorten(text, EARLIER_LIMIT * 2)}`) });
       const verdict = failure === null ? verdictIn(text) : null;
-      const decided = verdict === null ? Promise.resolve("") : this.decide(task.id, verdict, shorten(text, TEXT_LIMIT), { by: source, seal });
+      const notes = text.trim();
+      const isTooLong = verdict === "redo" && notes.length > TEXT_LIMIT;
+      const said = `${source} on the change${reason}: ${isTooLong ? notes : shorten(text, EARLIER_LIMIT * 2)}`;
+      const refusal = isTooLong ? `The change was not sent back: these notes have ${notes.length} characters, at most ${TEXT_LIMIT} are allowed. It waits for a decision.` : "";
+      this.replace({ ...current, earlier: joined(current.earlier, said, refusal) });
+      const decided = verdict === null || isTooLong ? Promise.resolve("") : this.decide(task.id, verdict, notes, { by: source, seal });
       void decided.then(() => {
         const latest = this.find(task.id);
         if (latest?.state === "working" && latest.rounds === task.rounds) {

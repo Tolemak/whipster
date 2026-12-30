@@ -99,7 +99,17 @@ describe("currentLimits", () => {
   });
 });
 
-it("expires cached windows independently and bounds undated readings", () => {
+it("keeps a reading without a reset time visible, and the router trusts it as long as any other", () => {
+  const week = { label: "week", remaining: 30, resetsAt: null };
+  const read = { claude: { remaining: 30, at: NOW, windows: [week, { label: "session", remaining: 60, resetsAt: NOW + 1 }] } };
+  const undated = { claude: { remaining: 30, at: NOW, windows: [week] } };
+  const at = (age: number) => currentLimits(read, {}, NOW + age).claude;
+  expect(at(READING_FOR_MS - 1)).toEqual({ ...undated.claude, typed: false });
+  expect(at(READING_FOR_MS)).toBeNull();
+  expect(validReadings(read, NOW + 100 * HOUR)).toEqual(undated);
+});
+
+it("expires cached windows independently and keeps undated readings", () => {
   const read = { remaining: 0, at: NOW, windows: [
     { label: "session", remaining: 0, resetsAt: NOW + HOUR },
     { label: "week", remaining: 20, resetsAt: NOW + HOUR * 2 },
@@ -109,9 +119,7 @@ it("expires cached windows independently and bounds undated readings", () => {
   expect(failed).toEqual(last);
   expect(retainReadings(failed, [["codex", typedReading(80, NOW)]])).toEqual({ codex: typedReading(80, NOW) });
   const at = (age: number) => validReadings(failed, NOW + age);
-  expect(at(599999).codex?.remaining).toBe(0);
-  expect(at(600000).codex).toBeUndefined();
   expect(at(HOUR - 1).claude?.remaining).toBe(0);
   expect(at(HOUR).claude?.remaining).toBe(20);
-  expect(at(HOUR * 2)).toEqual({});
+  expect(at(HOUR * 2)).toEqual({ codex: typedReading(0, NOW) });
 });

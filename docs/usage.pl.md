@@ -6,7 +6,7 @@
 
 Zakładka **Zużycie i wyniki** pokazuje, ile zostało z każdego abonamentu i ile już poszło. Niżej są [wyniki routera](router.pl.md).
 
-- Claude Code, Codex i Grok same podają limity. Whipster co 5 minut pyta o nie same narzędzia, a haseł ani tokenów nie czyta. Pod limitami widać, jak stary jest odczyt. Gdy narzędzie przestaje odpowiadać, ostatni odczyt zostaje widoczny, ale po 20 minutach router uznaje ten limit za nieznany albo bierze wartość wpisaną przez Ciebie w ostatnich 24 godzinach.
+- Claude Code, Codex i Grok same podają limity. Whipster co 5 minut pyta o nie same narzędzia, a haseł ani tokenów nie czyta. Pod limitami widać, jak stary jest odczyt. Gdy narzędzie przestaje odpowiadać, ostatni odczyt zostaje widoczny do odnowienia limitu, a gdy czas odnowienia nie jest znany, do nowego odczytu. Po 20 minutach bez nowego odczytu router uznaje ten limit za nieznany albo bierze wartość wpisaną przez Ciebie w ostatnich 24 godzinach.
 - OpenCode nie udostępnia limitu, więc wpisujesz go ręcznie.
 - Przy limitach ustawiasz, kiedy router oszczędza agenta, a kiedy używa go najpierw ([wszystkie zasady](router.pl.md)):
   - **Pomijaj, gdy zostało najwyżej (%)**, domyślnie 10: agent, któremu zostało najwyżej tyle, jest pomijany.

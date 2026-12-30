@@ -52,6 +52,7 @@ function Panel({ tab, state, text, lang, hit, onTab }: PanelProps) {
     <>
       <Problem text={text.configProblem} detail={state.configProblem} />
       <Problem text={text.damagedTasks} detail={state.damagedTasks} />
+      <Problem text={text.unreadTasks} detail={state.unreadTasks} />
       <Problem text={text.unsavedTasks} detail={state.unsavedTasks} />
       {tab === "home" && <HomeView state={state} text={text} lang={lang} hit={hit} />}
       {tab === "router" && <RouterView state={state} text={text} onConnect={() => onTab("settings")} />}

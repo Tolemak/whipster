@@ -55,6 +55,7 @@ const STATE: AppState = {
   history: { runs: [], decisions: [], answers: [], kept: [] },
   configProblem: null,
   damagedTasks: null,
+  unreadTasks: null,
   unsavedTasks: null,
 };
 
@@ -191,6 +192,10 @@ describe("App", () => {
     expect(problems()).toEqual([expect.stringMatching(/był uszkodzony.+C:\/data\/kept$/u), expect.stringMatching(/Nie udaje się zapisać.+disk full$/u)]);
     speak("en");
     expect(problems()).toEqual([expect.stringMatching(/was damaged.+C:\/data\/kept$/u), expect.stringMatching(/cannot be saved.+disk full$/u)]);
+    act(() => push({ ...STATE, unreadTasks: "EBUSY" }));
+    expect(problems()).toEqual([expect.stringMatching(/could not be read.+not saved.+left as it is.+EBUSY$/u)]);
+    speak("pl");
+    expect(problems()).toEqual([expect.stringMatching(/Nie udało się odczytać.+nie są zapisywane.+nietknięty.+EBUSY$/u)]);
   });
 
   it("orders the dashboard: waiting, at work, folded lists, today", () => {

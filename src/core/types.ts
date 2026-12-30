@@ -117,6 +117,7 @@ export interface AppState extends Snapshot {
   readonly settings: Settings;
   readonly configProblem: string | null;
   readonly damagedTasks: string | null;
+  readonly unreadTasks: string | null;
   readonly unsavedTasks: string | null;
   readonly shift: Shift;
   readonly connected: Readonly<Record<Client, boolean>>;

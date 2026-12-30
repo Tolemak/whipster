@@ -10,6 +10,7 @@ vi.mock("node:fs", async (importOriginal) => {
     ...fs,
     chmodSync: vi.fn<typeof fs.chmodSync>(fs.chmodSync),
     mkdirSync: vi.fn<typeof fs.mkdirSync>(fs.mkdirSync),
+    readFileSync: vi.fn<typeof fs.readFileSync>(fs.readFileSync),
     renameSync: vi.fn<typeof fs.renameSync>(fs.renameSync),
   };
 });
@@ -82,10 +83,18 @@ describe("the file with the tasks", () => {
   let home: string;
   let file: string;
   const textOf = (path: string) => readFileSync(path, "utf8");
-  const open = (onChange: () => void = () => {}) => new TaskFile(file, () => ({ last: 13, tasks: [] }), onChange, 10);
+  const open = (onChange: () => void = () => {}) => new TaskFile(file, () => ({ last: 13, tasks: [] }), onChange, 10, 1);
+  const failToRead = (code: string, times: number) => {
+    for (let time = 0; time < times; time += 1) {
+      vi.mocked(readFileSync).mockImplementationOnce(() => {
+        throw Object.assign(new Error(`${code}: read failed`), { code });
+      });
+    }
+  };
 
   beforeEach(({ onTestFinished }) => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(readFileSync).mockReset();
     home = makeHome("tasks");
     file = join(home, "tasks.json");
     onTestFinished(() => {
@@ -118,6 +127,46 @@ describe("the file with the tasks", () => {
     expect(readJson(file)).toEqual({ last: 13, tasks: [] });
     expect([textOf(`${file}.damaged-1`), textOf(`${file}.damaged-2`)]).toEqual(["earlier", content]);
     expect(console.error).toHaveBeenCalledTimes(1);
+  });
+
+  it("goes on with the highest number of the kept copies when a crash came before the new file was written", () => {
+    writeFileSync(`${file}.damaged-2`, CUT);
+    writeFileSync(`${file}.damaged-10`, '{ "last": 9 }');
+    writeFileSync(`${file}.damaged-old`, '{ "last": 50 }');
+    expect(open()).toMatchObject({ saved: { last: 12, tasks: [] }, damaged: null, unread: null });
+    writeFileSync(file, "");
+    expect(open().saved).toEqual({ last: 12, tasks: [] });
+  });
+
+  it("starts even when a kept copy cannot be read, and names that copy in the log", () => {
+    writeFileSync(`${file}.damaged-1`, CUT);
+    failToRead("ENOENT", 1);
+    failToRead("EACCES", 10);
+    expect(open()).toMatchObject({ saved: {}, unread: null });
+    expect(console.error).toHaveBeenCalledWith(expect.stringMatching(/damaged-1 could not be read.+EACCES/u));
+  });
+
+  describe.each(["EBUSY", "EPERM", "EACCES", "EIO"])("that cannot be read because of %s", (code) => {
+    it("is read again when the error passes", () => {
+      writeFileSync(file, WHOLE);
+      failToRead(code, 2);
+      expect(open()).toMatchObject({ saved: JSON.parse(WHOLE), damaged: null, unread: null });
+      expect(textOf(file)).toBe(WHOLE);
+    });
+
+    it("is neither moved nor saved over when the error stays, and is taken in at the next start", () => {
+      writeFileSync(file, WHOLE);
+      vi.mocked(renameSync).mockClear();
+      failToRead(code, 10);
+      const opened = open();
+      expect(readFileSync).toHaveBeenCalledTimes(10);
+      expect(opened).toMatchObject({ saved: {}, damaged: null, unread: expect.stringContaining(code) });
+      opened.save();
+      expect(renameSync).not.toHaveBeenCalled();
+      expect(textOf(file)).toBe(WHOLE);
+      expect(console.error).toHaveBeenCalledTimes(1);
+      expect(open()).toMatchObject({ saved: JSON.parse(WHOLE), unread: null });
+    });
   });
 
   it("is never saved over while it cannot be moved, and that is reported once", ({ onTestFinished }) => {

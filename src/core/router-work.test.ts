@@ -1823,6 +1823,22 @@ describe("a decision about a change", () => {
       expect(launch.mock.calls[3]?.[0]).toMatchObject({ client: "grok", judges: true });
     });
 
+    it("passes on the longest allowed notes whole and leaves the change to the lead when they are longer", async () => {
+      const notesOf = (length: number) => `${"a".repeat(3500)} the middle `.padEnd(length - 14, "b").concat("\nVERDICT: redo");
+      await work();
+      end(1, { report: notesOf(TEXT_LIMIT) });
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(3));
+      expect(launch.mock.calls[2]?.[0].notes).toBe(notesOf(TEXT_LIMIT));
+      end(2, changed);
+      end(3, { report: notesOf(TEXT_LIMIT + 1) });
+      await vi.waitFor(() => expect(router.snapshot()[0]).toMatchObject({ state: "done", decision: "wait", rounds: 1, place: "C:/runs/a" }));
+      expect(launch).toHaveBeenCalledTimes(4);
+      const report = await read();
+      expect(report).toContain("You decide about this change");
+      expect(report).toContain(`${notesOf(TEXT_LIMIT + 1)}\nThe change was not sent back: these notes have 6001 characters, at most 6000 are allowed.`);
+      expect((await decide("accept")).error).toBe(false);
+    });
+
     it("cannot be stopped while it is being brought in", async () => {
       const { promise, resolve } = Promise.withResolvers<string>();
       settle.mockReturnValueOnce(promise);

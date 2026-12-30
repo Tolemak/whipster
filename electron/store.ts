@@ -1,14 +1,18 @@
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { isObject, type JsonObject } from "../src/core/json.ts";
 
 const USED_ID = /"(?:id|parentId|rootId)"\s*:\s*"(\d+)"|"last"\s*:\s*(\d+)/gu;
+const DAMAGED = ".damaged-";
+const READ_TRIES = 10;
+const READ_PAUSE_MS = 100;
 
 export function readJson(path: string): JsonObject {
-  if (!existsSync(path)) {
-    return {};
-  }
-  const content = readFileSync(path, "utf8").replace(/^﻿/u, "");
+  return existsSync(path) ? parseJson(path, readFileSync(path, "utf8")) : {};
+}
+
+function parseJson(path: string, text: string): JsonObject {
+  const content = text.replace(/^\uFEFF/u, "");
   if (content.trim() === "") {
     return {};
   }
@@ -63,63 +67,118 @@ export function keeper(path: string, value: () => object, retryMs = 2000, onProb
   return save;
 }
 
-function lastIdIn(path: string): number {
-  try {
-    const ids = Array.from(readFileSync(path, "utf8").matchAll(USED_ID), ([, id, last]) => Number(id ?? last));
-    return ids.filter(Number.isSafeInteger).reduce((most, id) => Math.max(most, id), 0);
-  } catch {
-    return 0;
+/** The text of a file, or null when there is none. A file another program holds is tried again for a short time. */
+function textAt(path: string, pauseMs: number): string | null {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return readFileSync(path, "utf8");
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+        return null;
+      }
+      if (tries === READ_TRIES) {
+        throw error;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, pauseMs);
+    }
   }
+}
+
+function lastIdIn(text: string): number {
+  const ids = Array.from(text.matchAll(USED_ID), ([, id, last]) => Number(id ?? last));
+  return ids.filter(Number.isSafeInteger).reduce((most, id) => Math.max(most, id), 0);
+}
+
+/** The highest task number in the damaged files kept earlier. One that cannot be read is named in the log and left out. */
+function lastKeptId(path: string, pauseMs: number): number {
+  const start = `${basename(path)}${DAMAGED}`;
+  const folder = dirname(path);
+  let last = 0;
+  const attempt = (place: string, read: () => void) => {
+    try {
+      read();
+    } catch (error) {
+      console.error(`The task numbers in ${place} could not be read: ${String(error)}`);
+    }
+  };
+  attempt(folder, () => {
+    const names = existsSync(folder) ? readdirSync(folder) : [];
+    for (const name of names.filter((item) => item.startsWith(start) && /^\d+$/u.test(item.slice(start.length)))) {
+      const copy = join(folder, name);
+      attempt(copy, () => {
+        last = Math.max(last, lastIdIn(textAt(copy, pauseMs) ?? ""));
+      });
+    }
+  });
+  return last;
 }
 
 function setAside(path: string): string {
   let number = 1;
-  while (existsSync(`${path}.damaged-${number}`)) {
+  while (existsSync(`${path}${DAMAGED}${number}`)) {
     number += 1;
   }
-  const kept = `${path}.damaged-${number}`;
+  const kept = `${path}${DAMAGED}${number}`;
   renameSync(path, kept);
   return kept;
 }
 
-/** The saved tasks. A damaged file is moved aside before anything is saved, and its task numbers are not used again. */
+/**
+ * The saved tasks. A damaged file is moved aside before anything is saved, and its task numbers are not used again.
+ * A file that cannot be read may be a good one, so nothing is moved or saved until the next start.
+ */
 export class TaskFile {
   readonly saved: JsonObject;
   readonly save: () => void;
   damaged: string | null = null;
+  unread: string | null = null;
   unsaved: string | null = null;
   private readonly path: string;
 
-  constructor(path: string, value: () => object, onChange: () => void, retryMs?: number) {
+  constructor(path: string, value: () => object, onChange: () => void, retryMs?: number, pauseMs = READ_PAUSE_MS) {
     this.path = path;
     const next = () => {
       this.free();
       return value();
     };
-    this.save = keeper(path, next, retryMs, (problem) => {
+    const keep = keeper(path, next, retryMs, (problem) => {
       this.unsaved = problem;
       if (problem !== null) {
         console.error(`${path} could not be saved: ${problem}`);
       }
       onChange();
     });
-    this.saved = this.read();
+    this.save = () => {
+      if (this.unread === null) {
+        keep();
+      }
+    };
+    this.saved = this.read(pauseMs);
   }
 
-  private read(): JsonObject {
-    if (!existsSync(this.path)) {
+  private read(pauseMs: number): JsonObject {
+    let text: string | null;
+    try {
+      text = textAt(this.path, pauseMs);
+    } catch (error) {
+      this.unread = String(error);
+      console.error(`${this.path} could not be read, so it is left as it is and no tasks are saved until Whipster starts again: ${this.unread}`);
       return {};
+    }
+    if (text === null) {
+      const last = lastKeptId(this.path, pauseMs);
+      return last === 0 ? {} : { last, tasks: [] };
     }
     let reason = "it has no list of tasks";
     try {
-      const found = readJson(this.path);
+      const found = parseJson(this.path, text);
       if (Array.isArray(found.tasks)) {
         return found;
       }
     } catch (error) {
       reason = String(error);
     }
-    const saved = { last: lastIdIn(this.path), tasks: [] };
+    const saved = { last: Math.max(lastIdIn(text), lastKeptId(this.path, pauseMs)), tasks: [] };
     this.damaged = this.path;
     try {
       this.free();
