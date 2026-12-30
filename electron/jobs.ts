@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { amount, oneOf, STOP_REASONS, type Failure, type StopReason } from "../src/core/history.ts";
 import { asArray, asObject, asString, isObject, type JsonObject } from "../src/core/json.ts";
 import { endOf, parseCheckFailure, shorten } from "../src/core/ledger.ts";
+import { changeText } from "../src/core/patch.ts";
 import { canonical, isInside } from "../src/core/policy.ts";
 import { redact } from "../src/core/redact.ts";
 import {
@@ -839,7 +840,7 @@ export async function settleChange(
   const found = await writePatch(root, cwd, place, file);
   if (seal !== undefined && seal !== found) {
     rmSync(file, { force: true });
-    throw new Error("the files changed after they were judged");
+    throw new Error("the files changed after they were judged or read. Read the change again with read_change and use its new seal.");
   }
   if (verdict === "accept") {
     try {
@@ -855,6 +856,20 @@ export async function settleChange(
   return verdict === "accept"
     ? `The change is now in ${root}, not committed.${left}`
     : `The change was put aside. You can bring it back with: git apply "${file}"${left}`;
+}
+
+/** Reads a change without settling it. A null text means that the file is not part of the change. */
+export async function readChange(folder: string, cwd: string, place: string, name: string): Promise<{ readonly seal: string; readonly text: string | null }> {
+  prepare(folder);
+  const root = await rootOf(cwd);
+  const file = join(folder, `read-${randomBytes(4).toString("hex")}.patch`);
+  try {
+    const seal = await writePatch(root, cwd, place, file);
+    const names = await git(place, ["diff", "--name-status", "-z", await baseOf(root, place), seal]);
+    return { seal, text: changeText(names, readFileSync(file, "utf8"), name, process.env) };
+  } finally {
+    rmSync(file, { force: true });
+  }
 }
 
 function firstOf(all: readonly string[], limit: number, count = all.length): readonly string[] {

@@ -56,7 +56,7 @@ const options = (): RouterOptions => ({
   waitMs: () => 30,
   isKnownCheck: () => false,
   rememberCheck: vi.fn<RouterOptions["rememberCheck"]>(),
-  settle: vi.fn<RouterOptions["settle"]>(),
+  readChange: vi.fn<RouterOptions["readChange"]>(), settle: vi.fn<RouterOptions["settle"]>(),
   now: Date.now,
 });
 
@@ -913,7 +913,7 @@ describe("background work", () => {
       waitMs: () => 30,
       isKnownCheck: () => false,
       rememberCheck: vi.fn<RouterOptions["rememberCheck"]>(),
-      settle: vi.fn<RouterOptions["settle"]>(),
+      readChange: vi.fn<RouterOptions["readChange"]>(), settle: vi.fn<RouterOptions["settle"]>(),
       now: Date.now,
     });
     await opencode.call(lead, "send_task", { kind: "tests", task: "Test the cart" });

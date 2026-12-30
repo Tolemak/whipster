@@ -31,7 +31,7 @@ import {
 import { loginStart, runsHeadless, startsHidden, toolsToConnect, writeEntry } from "./autostart.ts";
 import { CatWindow } from "./cat-window.ts";
 import { ConfigFile } from "./config.ts";
-import { settleChange, startJob } from "./jobs.ts";
+import { readChange, settleChange, startJob } from "./jobs.ts";
 import { ProjectNames } from "./projects.ts";
 import { createBridgeServer, dropSession, forgetClosed, listen, screenSpawn } from "./server.ts";
 import { keeper, readJson, writeJson } from "./store.ts";
@@ -140,6 +140,7 @@ const router: Router = new Router({
       onPlace,
     );
   },
+  readChange: (cwd, place, file) => readChange(runsFolder, cwd, place, file),
   settle: (cwd, place, verdict, seal) => settleChange(runsFolder, cwd, place, verdict, seal),
   onChange: () => {
     saveTasks();

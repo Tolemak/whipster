@@ -102,6 +102,7 @@ describe("the folder of a task from a session that moved into a worktree", () =>
       confirm: () => Promise.resolve("allow"),
       isKnownCheck: () => true,
       rememberCheck: () => {},
+      readChange: () => Promise.resolve({ seal: "", text: "" }),
       settle: () => Promise.resolve(""),
       now: Date.now,
       onChange: () => {},

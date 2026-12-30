@@ -23,6 +23,7 @@ const flow = (extra: object = {}): Routing =>
 const result = (extra: Partial<JobResult> = {}): JobResult => ({ failure: null, stopReason: null, report: "done", tokens: null, place: "", ...extra });
 const confirm = vi.fn<(session: Session, request: Request) => Promise<Answer | "nobody">>();
 const launch = vi.fn<RouterOptions["launch"]>();
+const readChange = vi.fn<RouterOptions["readChange"]>();
 const settle = vi.fn<RouterOptions["settle"]>();
 const realPath = vi.fn<RouterOptions["realPath"]>();
 const rememberCheck = vi.fn<RouterOptions["rememberCheck"]>();
@@ -59,6 +60,7 @@ const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}) =
     rememberCheck,
     canLaunch: (client) => client !== "opencode" || opencode,
     launch,
+    readChange,
     settle,
     onChange,
     waitMs: () => 20,
@@ -101,6 +103,7 @@ beforeEach(() => {
   sessions = [lead];
   confirm.mockReset().mockResolvedValue("allow");
   launch.mockReset().mockReturnValue(() => {});
+  readChange.mockReset().mockResolvedValue({ seal: "tree-1", text: "M cart.txt | +1 -1\n" });
   settle.mockReset().mockResolvedValue("The change is now in the project.");
   realPath.mockReset().mockImplementation((path) => path);
   rememberCheck.mockReset();
@@ -1431,6 +1434,87 @@ describe("the check command", () => {
   });
 });
 
+describe("reading a change", () => {
+  const ask = (args: object = {}, from: Session = lead) => router.call(from, "read_change", { id: "1", ...args });
+  const long = Array.from({ length: 5000 }, (_, at) => `+line ${at}\n`).join("");
+
+  beforeEach(async () => {
+    await send({ check: "npm test" });
+    end(0, { place: "C:/runs/a" });
+  });
+
+  it("is named in the report and gives the pages of the change with one seal, which goes on to the decision", async () => {
+    expect(await read()).toContain("Read all pages of it with read_change and id 1, then call decide_change with id 1 and the seal from read_change");
+    readChange.mockResolvedValue({ seal: "tree-1", text: long });
+    const readFrom = async (offset: number): Promise<string> => {
+      const { text, error } = await ask({ offset });
+      expect(error).toBe(false);
+      expect(text).toContain("\nSeal: tree-1\n");
+      const next = /^Next page: call read_change with id 1 and offset (\d+)\.$/mu.exec(text)?.[1];
+      return text.slice(text.indexOf("\n\n") + 2) + (next === undefined ? "" : await readFrom(Number(next)));
+    };
+    expect(await readFrom(0)).toBe(long);
+    await router.call(lead, "decide_change", { id: "1", verdict: "accept", seal: "tree-1" });
+    expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "accept", "tree-1");
+  });
+
+  it("starts again when the change was edited between two pages or files", async () => {
+    const again = { error: true, text: expect.stringContaining("Read it again from the start") };
+    expect(await ask({ offset: 5 })).toEqual(again);
+    readChange.mockResolvedValue({ seal: "tree-1", text: long });
+    await ask();
+    readChange.mockResolvedValue({ seal: "tree-2", text: long });
+    expect(await ask({ offset: 5 })).toEqual(again);
+    expect(await ask({ file: "yarn.lock" })).toEqual(again);
+    expect((await ask()).text).toContain("Seal: tree-2");
+    expect(await ask({ file: "yarn.lock" })).toMatchObject({ error: false, text: expect.stringContaining('call read_change with id 1, file "yarn.lock" and offset') });
+  });
+
+  it("is refused to other sessions, for the user's changes and after the decision", async () => {
+    const refused = { error: true, text: "No change of yours waits for a decision under this id." };
+    expect(await ask({}, worker)).toEqual(refused);
+    sessions = [lead, { ...lead, id: "claude-desktop:2" }];
+    expect(await ask({}, { ...lead, id: "claude-desktop:2" })).toEqual(refused);
+    expect((await ask({}, { ...lead, id: "background:1", source: "codex" })).error).toBe(true);
+    routing = flow({ decider: "user" });
+    expect((await ask()).text).toContain("The user decides");
+    routing = flow();
+    await decide("accept");
+    expect(await ask()).toEqual(refused);
+    expect(readChange).not.toHaveBeenCalled();
+  });
+
+  it("refuses a file outside the change, a wrong offset and a worktree that cannot be read", async () => {
+    expect((await ask({ offset: -1 })).error).toBe(true);
+    expect((await ask({ offset: "next" })).error).toBe(true);
+    expect(readChange).not.toHaveBeenCalled();
+    await ask();
+    expect((await ask({ offset: 500 })).text).toContain("nothing at this offset");
+    readChange.mockResolvedValue({ seal: "tree-1", text: null });
+    expect(await ask({ file: "../secret.txt" })).toEqual({ error: true, text: expect.stringContaining("not part of the change") });
+    readChange.mockRejectedValue(new Error("git broke"));
+    expect(await ask()).toEqual({ error: true, text: "The change could not be read: git broke" });
+    realPath.mockReturnValue(null);
+    expect((await ask()).text).toContain("no longer available");
+    expect(router.snapshot()[0]).toMatchObject({ decision: null, place: "" });
+  });
+
+  it("waits for no decision that is being made, and a seal never stops a rejection", async () => {
+    const { promise, resolve } = Promise.withResolvers<string>();
+    settle.mockReturnValueOnce(promise);
+    const decided = router.call(lead, "decide_change", { id: "1", verdict: "reject", seal: "old" });
+    expect((await ask()).text).toContain("being decided already");
+    resolve("put aside");
+    expect((await decided).error).toBe(false);
+    expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "reject", undefined);
+  });
+
+  it("never takes an unusable seal for a missing one", async () => {
+    await router.call(lead, "decide_change", { id: "1", verdict: "accept", seal: 5 });
+    expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "accept", "");
+  });
+});
+
 describe("a decision about a change", () => {
   const changed = { place: "C:/runs/a" };
   const work = async () => {
@@ -2542,6 +2626,8 @@ describe("a manager's say about its parts", () => {
     await part();
     const heard = await hear();
     expect(heard).toContain("verdict redo and notes, or leave it to the lead");
+    expect(heard).toContain("Read it with read_change and id 2");
+    expect((await router.call(manager(), "read_change", { id: "2" })).text).toContain("M cart.txt");
     const refused = { text: expect.stringContaining("The lead decides"), error: true };
     expect(await Promise.all([say("accept"), say("reject")])).toEqual([refused, refused]);
     expect((await say("redo")).text).toContain("Give notes");

@@ -118,6 +118,7 @@ beforeEach(async () => {
     confirm: (session, { title, ...asked }, signal) => supervisor.confirm(session, { toolName: title, ...asked }, 20_000, signal),
     isKnownCheck: () => false,
     rememberCheck: () => {},
+    readChange: () => Promise.resolve({ seal: "", text: "" }),
     settle: () => Promise.resolve(""),
     now: Date.now,
     onChange: keeper(join(home, "tasks.json"), () => router.saved()),
@@ -246,7 +247,10 @@ describe("router over MCP", () => {
     expect(JSON.stringify(replies.find(({ id }) => id === 1))).toContain("call list_agents before you start");
     expect(JSON.stringify(replies)).toContain("send_task");
     expect(replies.find(({ id }) => id === 2)).toMatchObject({
-      result: { tools: expect.arrayContaining([expect.objectContaining({ name: "decide_change", inputSchema: expect.objectContaining({ required: ["id", "verdict"], properties: expect.objectContaining({ override: expect.objectContaining({ type: "string" }) }) }) })]) },
+      result: { tools: expect.arrayContaining([expect.objectContaining({ name: "decide_change", inputSchema: expect.objectContaining({ required: ["id", "verdict"], properties: expect.objectContaining({ seal: expect.objectContaining({ type: "string" }), override: expect.objectContaining({ type: "string" }) }) }) })]) },
+    });
+    expect(replies.find(({ id }) => id === 2)).toMatchObject({
+      result: { tools: expect.arrayContaining([expect.objectContaining({ name: "read_change", inputSchema: expect.objectContaining({ required: ["id"], properties: { id: expect.anything(), file: expect.anything(), offset: expect.objectContaining({ type: "integer" }) } }) })]) },
     });
     expect(replies.find(({ id }) => id === 2)).toMatchObject({
       result: { tools: expect.arrayContaining([expect.objectContaining({ name: "send_task", inputSchema: expect.objectContaining({ required: ["task"], properties: expect.objectContaining({ title: { type: "string", maxLength: 80, description: expect.stringContaining("Always give it") } }) }) })]) },
