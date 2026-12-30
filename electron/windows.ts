@@ -6,6 +6,7 @@ export type Run = (file: string, args: readonly string[]) => Promise<string>;
 
 const TIMEOUT_MS = 8000;
 const MAX_DEPTH = 24;
+const BOOT_ID = "/proc/sys/kernel/random/boot_id";
 
 const FOCUS = `
 Add-Type -Namespace Whipster -Name Native -MemberDefinition '
@@ -54,12 +55,21 @@ export function isRunning(pid: number): boolean {
   }
 }
 
+/** The id of the current boot, or nothing when the system does not tell. Linux only. */
+export function linuxBoot(readText: (path: string) => string): string {
+  try {
+    return readText(BOOT_ID).trim();
+  } catch {
+    return "";
+  }
+}
+
 /** The boot and the moment a process started, or nothing when it ended. Linux only. */
 export function linuxBirth(pid: number, readText: (path: string) => string): string {
   try {
     const stat = readText(`/proc/${pid}/stat`);
     const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    return fields[0] === "Z" ? "" : readText("/proc/sys/kernel/random/boot_id").trim() + ":" + fields[19];
+    return fields[0] === "Z" ? "" : readText(BOOT_ID).trim() + ":" + fields[19];
   } catch {
     return "";
   }

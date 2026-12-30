@@ -28,6 +28,7 @@ import { cannotRun, failureDetails, missingBash, OUTPUT_LIMIT, planCheck, withGi
 import { ONLY_FROM_PATH, programOf, shellOf, systemProgram } from "./lookup.ts";
 import type { ProgramFile } from "./programs.ts";
 import { hasError, statedReason, stderrReason } from "./stop-reason.ts";
+import { isRunning } from "./windows.ts";
 
 const PATCH_LIMIT = 60_000;
 const TAIL = 3000;
@@ -41,12 +42,14 @@ const GIT_LIMIT_MS = 60_000;
 const KILL_GRACE_MS = 1000;
 const EXIT_GRACE_MS = 3000;
 const CLOSE_GRACE_MS = 2000;
+const GONE_CHECK_MS = 20;
 const TASKKILL_LIMIT_MS = 5000;
 const PRIVATE = 0o700;
 const REMOVAL = { recursive: true, force: true, maxRetries: 5, retryDelay: 200 } as const;
 const checks = { running: 0, waiting: new Set<() => void>() };
 const files = { running: 0, waiting: [] as (() => void)[] };
 const leftBehind = new Map<ChildProcess, string>();
+const stopping = new Map<ChildProcess, string>();
 const applying = new Map<string, Promise<string>>();
 const noHooks = { folder: "" };
 const atWork: { programs?: ProgramFile } = {};
@@ -308,13 +311,18 @@ function execute(
       leaving = schedule(stop, EXIT_GRACE_MS);
       on.exit?.(code);
     });
-    child.on("close", (code, ending) => end(code, ending));
+    child.on("close", (code, ending) => {
+      if (on.place !== undefined) {
+        stopGroup(child, on.place, closing !== undefined, platform);
+      }
+      end(code, ending);
+    });
     child.stdin.on("error", () => {});
     child.stdin.end(input);
   });
 }
 
-/** Sets the file that keeps the programs at work and knows the ones that outlived the last run. */
+/** Sets the file that keeps the programs at work and knows the ones that outlived the last run or left something running. */
 export function keepPrograms(programs: ProgramFile): void {
   atWork.programs = programs;
 }
@@ -324,12 +332,38 @@ function keepProgram(child: ChildProcess, place?: string): void {
   const { pid } = child;
   if (programs !== undefined && place !== undefined && pid !== undefined) {
     programs.add(pid, place);
-    child.once("close", () => programs.delete(pid));
+    child.once("close", () => programs.end(pid));
   }
+}
+
+const hasGroup = ({ pid }: ChildProcess) => pid !== undefined && isRunning(-pid);
+
+/**
+ * Stops what a program that ended left in its group without holding the output. A group that was stopped before gets no second signal:
+ * it has had its time, and its id may belong to another one when the output closes late. Windows has no groups.
+ */
+function stopGroup(child: ChildProcess, place: string, wasStopped: boolean, platform: NodeJS.Platform): void {
+  if (platform === "win32" || !hasGroup(child)) {
+    return;
+  }
+  if (!wasStopped) {
+    killTree(child, platform);
+  }
+  stopping.set(child, place);
+  schedule(() => stopping.delete(child), CLOSE_GRACE_MS).unref();
 }
 
 const isLeftIn = (place: string) =>
   Array.from(leftBehind.values()).some((cwd) => isInside(cwd, place)) || atWork.programs?.isLeftIn(place) === true;
+
+/** Like `isLeftIn`, but first gives the groups that are being stopped there the time to end. */
+async function staysIn(place: string): Promise<boolean> {
+  if (Array.from(stopping).some(([child, cwd]) => isInside(cwd, place) && hasGroup(child))) {
+    await delay(GONE_CHECK_MS);
+    return staysIn(place);
+  }
+  return isLeftIn(place);
+}
 
 /** The warning for a report when a program may still change the files there, or nothing. */
 export const leftNote = (place: string): string => (isLeftIn(place) ? LEFT : "");
@@ -739,7 +773,7 @@ const nestedNote = (nested: readonly string[]) =>
   `Git keeps only a link to a folder with its own Git repository, not its files: ${firstOf(nested, NAMED).join(", ")}.`;
 
 async function writePatch(root: string, cwd: string, place: string, file: string): Promise<Patch> {
-  if (isLeftIn(place)) {
+  if (await staysIn(place)) {
     throw new Error("A program left behind by an agent or a check may still run and change the files. Decide again when it has ended.");
   }
   if (canonical(await rootOf(place)) === canonical(root) || (await sharedOf(place)) !== (await sharedOf(root))) {
@@ -973,7 +1007,7 @@ async function removeCopy(folder: string, root: string, place: string, platform 
   if (!isInside(place, folder)) {
     return STAYS;
   }
-  if (isLeftIn(place)) {
+  if (await staysIn(place)) {
     return { isGone: false, note: kept(place) };
   }
   const ignored = await ignoredIn(place).catch(() => null);
@@ -1139,7 +1173,7 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
       return result;
     }
     const { plan, check, reached, tail, reason, wasStopped, timedOut, ms, seal } = await verify();
-    const isLeft = isLeftIn(copy);
+    const isLeft = await staysIn(copy);
     const reportWith = (outcome: string) =>
       withLeft(`${result.report}\n\nCheck "${redact(job.check, process.env)}", attempt ${round}: ${outcome}`, isLeft);
     if (check.ok) {
@@ -1165,7 +1199,7 @@ async function changeIn(copy: string, root: string, isAgain: boolean, run: Run):
   };
 
   const { failure, stopReason, checkFailure, seal, ...attempted } = await attempt(1, briefOf(job, isAgain));
-  const report = withLeft(attempted.report, isLeftIn(copy));
+  const report = withLeft(attempted.report, await staysIn(copy));
   const head = await headOf(copy);
   const { tracked, added } = await changes();
   const ended = { failure, stopReason, checkFailure, tokens, ...(seal === undefined ? {} : { seal }) };
@@ -1259,7 +1293,7 @@ async function perform(run: Run): Promise<FiledResult> {
     if (job.judges) {
       return await judge(run);
     }
-    if (isLeftIn(job.place)) {
+    if (await staysIn(job.place)) {
       return refused(job, `${LEFT}\n\nThe agent was not started again.`);
     }
     if (modeOf(job) === "run") {
