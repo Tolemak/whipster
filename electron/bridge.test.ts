@@ -117,10 +117,12 @@ beforeEach(async () => {
     sessions: () => supervisor.snapshot().sessions,
     inScope: (session) => inScope(session),
     repoOf: repoOfWorktree,
+    findCommit: (_folder, commit) => Promise.resolve(commit),
     realPath: (path) => path,
     confirm: (session, { title, ...asked }, signal) => supervisor.confirm(session, { toolName: title, ...asked }, 20_000, signal),
     isKnownCheck: () => false,
     rememberCheck: () => {},
+    readChange: () => Promise.resolve({ seal: "", text: "" }),
     settle: () => Promise.resolve(""),
     now: Date.now,
     onChange: keeper(join(home, "tasks.json"), () => router.saved()),
@@ -169,6 +171,15 @@ describe("hook bridge", () => {
     await runHook("claude", { hook_event_name: "Stop" });
     expect(onTurnEnd.mock.calls).toEqual([["claude", false], ["claude", true], ["claude", false]]);
     expect(supervisor.snapshot().sessions[0]?.state).toBe("idle");
+  });
+
+  it("asks for a new reading only once the stop is recorded", async () => {
+    const recorded: boolean[] = [];
+    onTurnEnd.mockImplementationOnce(() => {
+      recorded.push(supervisor.snapshot().sessions[0]?.limit !== undefined);
+    });
+    await runHook("claude", { hook_event_name: "StopFailure", error: "rate_limit" });
+    expect(recorded).toEqual([true]);
   });
 
   it("ends the task of an agent that ran out of its limit", async () => {
@@ -265,10 +276,13 @@ describe("router over MCP", () => {
     expect(JSON.stringify(replies.find(({ id }) => id === 1))).toContain("call list_agents before you start");
     expect(JSON.stringify(replies)).toContain("send_task");
     expect(replies.find(({ id }) => id === 2)).toMatchObject({
-      result: { tools: expect.arrayContaining([expect.objectContaining({ name: "decide_change", inputSchema: expect.objectContaining({ required: ["id", "verdict"], properties: expect.objectContaining({ override: expect.objectContaining({ type: "string" }) }) }) })]) },
+      result: { tools: expect.arrayContaining([expect.objectContaining({ name: "decide_change", inputSchema: expect.objectContaining({ required: ["id", "verdict"], properties: expect.objectContaining({ seal: expect.objectContaining({ type: "string" }), override: expect.objectContaining({ type: "string" }) }) }) })]) },
     });
     expect(replies.find(({ id }) => id === 2)).toMatchObject({
-      result: { tools: expect.arrayContaining([expect.objectContaining({ name: "send_task", inputSchema: expect.objectContaining({ required: ["task"], properties: expect.objectContaining({ title: { type: "string", maxLength: 80, description: expect.stringContaining("Always give it") } }) }) })]) },
+      result: { tools: expect.arrayContaining([expect.objectContaining({ name: "read_change", inputSchema: expect.objectContaining({ required: ["id"], properties: { id: expect.anything(), file: expect.anything(), offset: expect.objectContaining({ type: "integer" }) } }) })]) },
+    });
+    expect(replies.find(({ id }) => id === 2)).toMatchObject({
+      result: { tools: expect.arrayContaining([expect.objectContaining({ name: "send_task", inputSchema: expect.objectContaining({ required: ["task"], properties: expect.objectContaining({ commit: expect.objectContaining({ type: "string" }), title: { type: "string", maxLength: 80, description: expect.stringContaining("Always give it") } }) }) })]) },
     });
     expect(replies.find(({ id }) => id === 3)).toMatchObject({ error: { code: -32601 } });
     expect(replies.find(({ id }) => id === null)).toMatchObject({ error: { code: -32700 } });
@@ -465,7 +479,7 @@ describe("router over MCP", () => {
     skew = 13 * 60 * 60_000;
     await runHook("claude", { hook_event_name: "UserPromptSubmit", cwd: home });
     expect(router.snapshot()[0]?.state).toBe("queued");
-    supervisor.refresh(() => 0);
+    supervisor.refresh(() => undefined);
     expect(supervisor.snapshot().sessions.map(({ source }) => source)).toEqual(["claude-desktop"]);
     expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "closed" });
   });
@@ -486,7 +500,7 @@ describe("router over MCP", () => {
       isClosed.mockRestore();
       const tracked = vi.spyOn(windows, "isTracked").mockReturnValue(false);
       skew = 13 * 60 * 60_000;
-      supervisor.refresh(() => 0);
+      supervisor.refresh(() => undefined);
       tracked.mockRestore();
       expect(supervisor.snapshot().sessions).toEqual([]);
       expect(["ended", "closed", "silent"].map(isTracked)).toEqual([false, false, false]);

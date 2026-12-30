@@ -5,12 +5,14 @@
   "type": "module",
   "scripts": {
     "start": "npm run build && electron .",
-    "demo": "node scripts/demo.mjs",
+    "demo": "npm run build && node scripts/demo.mjs",
     "lint": "oxlint --deny-warnings",
     "typecheck": "tsc -b",
     "test": "vitest run --coverage",
     "build": "tsc -b && vite build && vite build --config vite.electron.config.ts && vite build --config vite.electron.config.ts --mode preload",
-    "capture": "npm run build && electron scripts/capture.mjs",
+    "capture": "npm run build && node scripts/demo.mjs --record",
+    "video": "node scripts/video.mjs",
+    "stills": "npm run build && node scripts/demo.mjs --stills",
     "package": "npm run build && electron-builder --publish never",
     "smoke": "node scripts/smoke.mjs"
   },

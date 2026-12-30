@@ -35,6 +35,16 @@ function blowOf(session: Session, hit: Hit | null): string {
   return hit.real ? " hit real" : " hit";
 }
 
+function statusOf({ state, limit }: Session, text: Messages, lang: Lang): string {
+  if (limit === undefined) {
+    return text.states[state];
+  }
+  if (limit.isBack) {
+    return text.limitBack;
+  }
+  return limit.until === null ? text.limitUnknown : `${text.limitWait} ${new Date(limit.until).toLocaleString(lang)}`;
+}
+
 function Facts({ session, called, text }: { readonly session: Session; readonly called: number; readonly text: Messages }) {
   const { tasks, whips, quietMinutes } = session;
   const done = tasks.filter((task) => task.status === "done").length;
@@ -75,7 +85,7 @@ function SessionRow({ row: { session, called, families }, state, text, lang, hit
       <div className="who">
         <strong title={[name, session.cwd].filter(Boolean).join("\n")}>{name}</strong>
         <span className="source">{SOURCE_NAMES[session.source]}</span>
-        <em>{isAway ? text.inactive : text.states[session.state]}</em>
+        <em>{isAway ? text.inactive : statusOf(session, text, lang)}</em>
       </div>
       <div className="buttons">
         <button

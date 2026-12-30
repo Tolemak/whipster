@@ -9,7 +9,7 @@ import { formatReply } from "../src/core/replies.ts";
 import type { RouterTask } from "../src/core/ledger.ts";
 import type { Caller, Router } from "../src/core/router.ts";
 import { keyOf, type Supervisor } from "../src/core/supervisor.ts";
-import { clientOf } from "../src/core/limits.ts";
+import { clientOf, parseWait, type Readings } from "../src/core/limits.ts";
 import { readJson, writeJson } from "./store.ts";
 import { CLIENTS, SOURCES, type Client, type Session } from "../src/core/types.ts";
 import type { SessionWindows } from "./windows.ts";
@@ -60,14 +60,14 @@ async function restoreBindings({ bindings, windows, supervisor }: Bridge): Promi
     if (version !== 1 || !Array.isArray(sessions)) {
       return;
     }
-    const rows = sessions.map(asObject).map(({ id, cwd, folder, isSettled, pid, birth, lastSeen }) => {
+    const rows = sessions.map(asObject).map(({ id, cwd, folder, isSettled, pid, birth, lastSeen, limit }) => {
       const source = SOURCES.find((name) => asString(id).startsWith(name + ":"));
       if (!source || typeof id !== "string" || typeof cwd !== "string" || typeof folder !== "string" ||
         typeof isSettled !== "boolean" || typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 0 ||
         typeof birth !== "string" || !birth || typeof lastSeen !== "number") {
         throw new Error("Invalid session binding");
       }
-      return { id, source, cwd, folder, isSettled, pid, birth, lastSeen };
+      return { id, source, cwd, folder, isSettled, pid, birth, lastSeen, limit: parseWait(limit) };
     });
     await windows.restore(rows);
     const missed = join(dirname(bindings), "sessions.missed");
@@ -77,9 +77,10 @@ async function restoreBindings({ bindings, windows, supervisor }: Bridge): Promi
       unlinkSync(missed);
       return;
     }
-    for (const { id, source, cwd, folder, isSettled, lastSeen } of rows) {
+    for (const { id, source, cwd, folder, isSettled, lastSeen, limit } of rows) {
       if (windows.isTracked(id)) {
-        supervisor.restore({ id, source, cwd, lastSeen, state: "idle", inactive: true, tasks: [], whips: 0, armed: false, transcript: "", quietMinutes: 0 }, { folder, isSettled });
+        const status = limit === undefined ? ({ state: "idle", inactive: true } as const) : ({ state: "waiting", failure: "limit", limit } as const);
+        supervisor.restore({ id, source, cwd, lastSeen, ...status, tasks: [], whips: 0, armed: false, transcript: "", quietMinutes: 0 }, { folder, isSettled });
       }
     }
   } catch {
@@ -87,20 +88,49 @@ async function restoreBindings({ bindings, windows, supervisor }: Bridge): Promi
   }
 }
 
-function saveBindings({ bindings, windows, supervisor }: Bridge): void {
+type Saved = Pick<Bridge, "bindings" | "windows" | "supervisor">;
+
+/** The supervisors whose last write failed, so the file holds an older state. */
+const unsaved = new WeakSet<Supervisor>();
+
+/** Stores the sessions, those in `told` as already notified, and says whether the write succeeded. */
+function saveBindings({ bindings, windows, supervisor }: Saved, told: ReadonlySet<string> = new Set()): boolean {
   if (!bindings) {
-    return;
+    return true;
   }
-  const sessions = supervisor.snapshot().sessions.flatMap(({ id, cwd, lastSeen }) => {
+  const sessions = supervisor.snapshot().sessions.flatMap(({ id, cwd, lastSeen, limit }) => {
     const owner = windows.identity(id);
     const opening = supervisor.opening(id);
-    return owner && opening ? [{ id, cwd, lastSeen, ...opening, ...owner }] : [];
+    const wait = limit && told.has(id) ? { ...limit, isTold: true } : limit;
+    return owner && opening ? [{ id, cwd, lastSeen, limit: wait, ...opening, ...owner }] : [];
   });
   try {
     writeJson(bindings, { version: 1, sessions });
+    unsaved.delete(supervisor);
+    return true;
   } catch {
-    return;
+    unsaved.add(supervisor);
+    return false;
   }
+}
+
+/**
+ * Returns the sessions to notify that their limit is back. They are stored as notified first, so a restart does not
+ * return them again. After a failed write it returns none, and the next call tries again.
+ */
+export function settleLimits(saved: Saved, readings: Readings): readonly Session[] {
+  const { supervisor } = saved;
+  const changed = supervisor.checkLimits(readings);
+  const back = supervisor.snapshot().sessions.filter(({ limit }) => limit?.isBack === true && !limit.isTold);
+  if (changed.length === 0 && back.length === 0 && !unsaved.has(supervisor)) {
+    return [];
+  }
+  const told = new Set(back.map(({ id }) => id));
+  if (!saveBindings(saved, told)) {
+    return [];
+  }
+  supervisor.markTold(told);
+  return back;
 }
 
 export function dropSession(id: string, { windows, router }: Pick<Bridge, "windows" | "router">): void {
@@ -213,9 +243,6 @@ async function answer(
       windows.forget(id);
       supervisor.forget(id);
     }
-    if (event.kind === "stop" || event.kind === "limit" || event.kind === "error") {
-      bridge.onTurnEnd(client, event.kind === "limit");
-    }
     if (event.kind === "limit") {
       router.limitHit(keyOf(event));
     }
@@ -230,6 +257,9 @@ async function answer(
     }
   }
   const pending = event === null ? null : supervisor.handle(event, signal);
+  if (event?.kind === "stop" || event?.kind === "limit" || event?.kind === "error") {
+    bridge.onTurnEnd(client, event.kind === "limit");
+  }
   saveBindings(bridge);
   const reply = pending === null ? null : formatReply(client, await pending);
   return { status: 200, body: reply === null ? "" : JSON.stringify(reply) };

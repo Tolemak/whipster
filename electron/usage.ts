@@ -85,8 +85,9 @@ export function keepUsage(path: string, entries: readonly UsageEntry[], prices: 
 }
 
 export async function readClaudeLimit(cwd: string, command = CLAUDE_COMMAND): Promise<Reading | null> {
+  const startedAt = Date.now();
   const output = await runCommand(command, cwd);
-  return claudeReading(asString(asObject(JSON.parse(output)).result), Date.now());
+  return claudeReading(asString(asObject(JSON.parse(output)).result), startedAt);
 }
 
 interface Question {

@@ -10,6 +10,7 @@ import { checkLine, isAllowedCommand, isKnownCheck, parseSettings } from "./sett
 import type { Session } from "./types.ts";
 
 const FOLDER = "C:/work/shop";
+const SHA = "1a2b3c4d".repeat(5);
 const ADOPTION_MS = 10 * 60_000;
 const lead: Session = {
   id: "claude-desktop:1", source: "claude-desktop", cwd: FOLDER, state: "working", tasks: [], whips: 0, armed: false, lastSeen: 1, transcript: "", quietMinutes: 0,
@@ -23,9 +24,12 @@ const flow = (extra: object = {}): Routing =>
 const result = (extra: Partial<JobResult> = {}): JobResult => ({ failure: null, stopReason: null, report: "done", tokens: null, place: "", ...extra });
 const confirm = vi.fn<(session: Session, request: Request) => Promise<Answer | "nobody">>();
 const launch = vi.fn<RouterOptions["launch"]>();
+const readChange = vi.fn<RouterOptions["readChange"]>();
+const forgetChange = vi.fn<(place: string) => void>();
 const settle = vi.fn<RouterOptions["settle"]>();
 const realPath = vi.fn<RouterOptions["realPath"]>();
 const rememberCheck = vi.fn<RouterOptions["rememberCheck"]>();
+const findCommit = vi.fn<RouterOptions["findCommit"]>();
 let routing: Routing;
 let limits: Record<string, number | Reading>;
 let manual: Record<string, Reading>;
@@ -53,6 +57,7 @@ const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}, e
     },
     sessions: () => sessions,
     repoOf: () => null,
+    findCommit,
     inScope: () => true,
     realPath,
     confirm,
@@ -60,6 +65,8 @@ const open = (saved?: unknown, onChange: RouterOptions["onChange"] = () => {}, e
     rememberCheck,
     canLaunch: (client) => client !== "opencode" || opencode,
     launch,
+    readChange,
+    forgetChange,
     settle,
     onChange,
     waitMs: () => 20,
@@ -102,10 +109,100 @@ beforeEach(() => {
   sessions = [lead];
   confirm.mockReset().mockResolvedValue("allow");
   launch.mockReset().mockReturnValue(() => {});
+  readChange.mockReset().mockResolvedValue({ seal: "tree-1", text: "M cart.txt | +1 -1\n" });
+  forgetChange.mockReset();
   settle.mockReset().mockResolvedValue("The change is now in the project.");
   realPath.mockReset().mockImplementation((path) => path);
   rememberCheck.mockReset();
+  findCommit.mockReset().mockResolvedValue(SHA);
   router = open();
+});
+
+describe("a task at a commit", () => {
+  it("reads the full SHA and shows it in the approval, the task and the report", async () => {
+    routing = flow({ ask: true });
+    expect((await send({ commit: "1A2B3C4", folder: `${FOLDER}/api` })).text).toContain("started in the background");
+    expect(findCommit).toHaveBeenCalledWith(`${FOLDER}/api`, "1A2B3C4");
+    expect(confirm.mock.calls[0]?.[1]).toMatchObject({ detail: expect.stringContaining(`commit: ${SHA}`) });
+    expect(launch.mock.calls[0]?.[0]).toMatchObject({ commit: SHA, check: "", output: "" });
+    expect(briefOf(launch.mock.calls[0]![0])).toContain(`at commit ${SHA}`);
+    launch.mock.calls[0]?.[2]("C:/runs/a");
+    router.cancel("1");
+    const text = await read();
+    expect(text).toContain(`The task was to read commit ${SHA}.\nThe user stopped this task.`);
+    expect(text).not.toContain("separate worktree");
+  });
+
+  it.each(["main", "HEAD", "--all", "-f", "1a2", "1a2b3c4^", "1a2b3c4 --force", " ", 1_234_567, null, ["1a2b3c4"]])("refuses %j without looking it up", async (commit) => {
+    expect(await send({ commit })).toEqual({ error: true, text: expect.stringContaining("Give commit as a full or short hex SHA") });
+    expect(findCommit).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("refuses an unknown commit before it asks or starts anyone", async () => {
+    routing = flow({ ask: true });
+    findCommit.mockRejectedValue(new Error("commit: there is no commit 1a2b3c4"));
+    expect(await send({ commit: "1a2b3c4" })).toEqual({ error: true, text: "The task was not sent. commit: there is no commit 1a2b3c4" });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+    expect(router.snapshot()).toEqual([]);
+  });
+
+  it("is not for a task with a check or output", async () => {
+    const answers = await Promise.all([{ check: "npm test" }, { output: "var/out" }].map((extra) => send({ ...extra, commit: "1a2b3c4" })));
+    answers.forEach((answer) => expect(answer).toEqual({ error: true, text: expect.stringContaining("without check or output") }));
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("does not go to an open session and says so", async () => {
+    routing = flow({ background: false });
+    sessions = [lead, worker];
+    expect(await send({ commit: "1a2b3c4" })).toEqual({ error: true, text: expect.stringContaining("No background agent can take this") });
+    expect(router.snapshot()).toEqual([]);
+  });
+
+  it("is not sent when its sender was closed while the commit was looked up", async () => {
+    findCommit.mockImplementation(async () => {
+      sessions = [];
+      return SHA;
+    });
+    expect(await send({ commit: "1a2b3c4" })).toEqual({ error: true, text: expect.stringContaining("was closed in the meantime") });
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it("keeps the SHA in the queue, over a restart and when another agent takes over", async () => {
+    const reading: Reading = { at: now, remaining: 0, windows: [{ label: "session", remaining: 0, resetsAt: now + 60_000 }] };
+    limits = { codex: reading, grok: reading };
+    await send({ commit: "1a2b3c4" });
+    expect(router.snapshot()[0]).toMatchObject({ state: "queued", commit: SHA });
+    expect(launch).not.toHaveBeenCalled();
+    router.stopAll();
+    router = open(JSON.parse(JSON.stringify(router.saved())));
+    findCommit.mockRejectedValue(new Error("not asked again"));
+    now += 60_000;
+    limits = {};
+    router.resume();
+    end(0, { failure: "agent" });
+    expect(clients()).toEqual(["codex", "grok"]);
+    expect(launch.mock.calls.map(([job]) => job.commit)).toEqual([SHA, SHA]);
+  });
+
+  it("names no worktree after a restart in the middle, because Whipster removes it", async () => {
+    await send({ commit: "1a2b3c4" });
+    launch.mock.calls[0]?.[2]("C:/runs/a");
+    router = open(JSON.parse(JSON.stringify(router.saved())));
+    expect(router.snapshot()[0]).toMatchObject({ failure: "restart", place: "", commit: SHA, decision: null });
+    expect(await read()).toContain(`The task was to read commit ${SHA}.`);
+  });
+
+  it("starts from the project, not from the folder of the agent that passes it on", async () => {
+    routing = flow({ delegate: true });
+    await send({ to: "codex", delegate: true });
+    const manager = { ...worker, id: "background:1", workdir: "C:/runs/manager" };
+    const sent = await router.call(manager, "send_task", { kind: "code", task: "Review", commit: "1a2b3c4" });
+    expect(sent.error).toBe(false);
+    expect(launch.mock.calls[1]?.[0]).toMatchObject({ cwd: FOLDER, commit: SHA });
+  });
 });
 
 describe("a check that does not pass", () => {
@@ -1578,6 +1675,109 @@ describe("the check command", () => {
   });
 });
 
+describe("reading a change", () => {
+  const ask = (args: object = {}, from: Session = lead) => router.call(from, "read_change", { id: "1", ...args });
+  const long = Array.from({ length: 5000 }, (_, at) => `+line ${at}\n`).join("");
+
+  beforeEach(async () => {
+    await send({ check: "npm test" });
+    end(0, { place: "C:/runs/a" });
+  });
+
+  it("is named in the report and gives the pages of the change with one seal, which goes on to the decision", async () => {
+    expect(await read()).toContain("Read all pages of it with read_change and id 1, then call decide_change with id 1 and the seal from read_change");
+    readChange.mockResolvedValue({ seal: "tree-1", text: long });
+    const readFrom = async (offset: number): Promise<string> => {
+      const { text, error } = await ask({ offset });
+      expect(error).toBe(false);
+      expect(text).toContain("\nSeal: tree-1\n");
+      const next = /^Next page: call read_change with id 1 and offset (\d+)\.$/mu.exec(text)?.[1];
+      return text.slice(text.indexOf("\n\n") + 2) + (next === undefined ? "" : await readFrom(Number(next)));
+    };
+    expect(await readFrom(0)).toBe(long);
+    await router.call(lead, "decide_change", { id: "1", verdict: "accept", seal: "tree-1" });
+    expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "accept", "tree-1");
+  });
+
+  it("starts again when the change was edited between two pages or files", async () => {
+    const again = { error: true, text: expect.stringContaining("Read it again from the start") };
+    expect(await ask({ offset: 5 })).toEqual(again);
+    readChange.mockResolvedValue({ seal: "tree-1", text: long });
+    await ask();
+    readChange.mockResolvedValue({ seal: "tree-2", text: long });
+    expect(await ask({ offset: 5 })).toEqual(again);
+    expect(await ask({ file: "yarn.lock" })).toEqual(again);
+    expect((await ask()).text).toContain("Seal: tree-2");
+    expect(await ask({ file: "yarn.lock" })).toMatchObject({ error: false, text: expect.stringContaining('call read_change with id 1, file "yarn.lock" and offset') });
+  });
+
+  it("is refused to other sessions, for the user's changes and after the decision", async () => {
+    const refused = { error: true, text: "No change of yours waits for a decision under this id." };
+    expect(await ask({}, worker)).toEqual(refused);
+    sessions = [lead, { ...lead, id: "claude-desktop:2" }];
+    expect(await ask({}, { ...lead, id: "claude-desktop:2" })).toEqual(refused);
+    expect((await ask({}, { ...lead, id: "background:1", source: "codex" })).error).toBe(true);
+    routing = flow({ decider: "user" });
+    expect((await ask()).text).toContain("The user decides");
+    routing = flow();
+    await decide("accept");
+    expect(await ask()).toEqual(refused);
+    expect(readChange).not.toHaveBeenCalled();
+  });
+
+  it("refuses a file outside the change, a wrong offset and a worktree that cannot be read", async () => {
+    expect((await ask({ offset: -1 })).error).toBe(true);
+    expect((await ask({ offset: "next" })).error).toBe(true);
+    expect(readChange).not.toHaveBeenCalled();
+    await ask();
+    expect((await ask({ offset: 500 })).text).toContain("nothing at this offset");
+    readChange.mockResolvedValue({ seal: "tree-1", text: null });
+    expect(await ask({ file: "../secret.txt" })).toEqual({ error: true, text: expect.stringContaining("not part of the change") });
+    realPath.mockReturnValue(null);
+    expect((await ask()).text).toContain("no longer available");
+    expect(router.snapshot()[0]).toMatchObject({ decision: null, place: "" });
+  });
+
+  it("keeps the words of Git out of the answer and writes them to the log", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      readChange.mockRejectedValue(new Error("fatal: cannot open 'C:/Users/someone/private/index'"));
+      const { text, error } = await ask();
+      expect(error).toBe(true);
+      expect(text).toContain("The change could not be read.");
+      expect(text).not.toMatch(/fatal|someone/u);
+      expect(log).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("C:/Users/someone/private/index"));
+      expect(router.snapshot()[0]).toMatchObject({ decision: "wait", place: "C:/runs/a" });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each(["accept", "reject", "redo"])("lets the kept text go after %s, but not while the change still waits", async (verdict) => {
+    await ask();
+    settle.mockRejectedValueOnce(new Error("does not fit"));
+    await decide("accept");
+    expect(forgetChange).not.toHaveBeenCalled();
+    await decide(verdict, "Fix the test");
+    expect(forgetChange).toHaveBeenCalledExactlyOnceWith("C:/runs/a");
+  });
+
+  it("waits for no decision that is being made, and a seal never stops a rejection", async () => {
+    const { promise, resolve } = Promise.withResolvers<string>();
+    settle.mockReturnValueOnce(promise);
+    const decided = router.call(lead, "decide_change", { id: "1", verdict: "reject", seal: "old" });
+    expect((await ask()).text).toContain("being decided already");
+    resolve("put aside");
+    expect((await decided).error).toBe(false);
+    expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "reject", undefined);
+  });
+
+  it("never takes an unusable seal for a missing one", async () => {
+    await router.call(lead, "decide_change", { id: "1", verdict: "accept", seal: 5 });
+    expect(settle).toHaveBeenCalledWith(FOLDER, "C:/runs/a", "accept", "");
+  });
+});
+
 describe("a decision about a change", () => {
   const changed = { place: "C:/runs/a" };
   const work = async () => {
@@ -2176,6 +2376,900 @@ describe("a decision about a change", () => {
     const job = { id: "1", client: "grok", cwd: FOLDER, text: "Fix", check: "npm test", place: "C:/runs/a", notes: "Add prices", judges: false } as const;
     expect(briefOf(job)).toContain("is in C:/runs/a; read it there");
     expect(judgeBrief(job, "+new")).toContain("The change:\n\n+new");
+  });
+});
+
+describe("work that a stopped run left unfinished", () => {
+  const place = "C:/runs/a";
+  const stop = (call: number, failure: "limit" | "timeout" | "agent", left = place) => end(call, { failure, report: "stopped", place: left });
+  const job = (call: number) => launch.mock.calls[call]?.[0];
+  const exhausted = (resetsAt: number): Reading => ({ at: now, remaining: 0, windows: [{ label: "session", remaining: 0, resetsAt }] });
+  const saved = () => asObject(JSON.parse(JSON.stringify(router.saved())));
+
+  beforeEach(() => {
+    runners = {};
+  });
+
+  it("goes to the next agent in the same worktree after a limit, and is offered only once the check passed", async () => {
+    await send({ check: "npm test" });
+    stop(0, "limit");
+    expect(job(1)).toMatchObject({ client: "grok", place, unfinished: true, notes: "", check: "npm test" });
+    expect(router.snapshot()[0]).toMatchObject({ state: "working", place, decision: null });
+    expect((await decide("accept")).error).toBe(true);
+    end(1, { place });
+    expect(router.snapshot()[0]).toMatchObject({ state: "done", decision: "wait", place });
+    expect(router.snapshot()[0]?.unfinished).toBeUndefined();
+    await decide("accept");
+    expect(settle.mock.calls).toEqual([[FOLDER, place, "accept", undefined]]);
+  });
+
+  it("goes back to the same agent after the reset, also across a restart", async () => {
+    await send({ to: "codex", check: "npm test" });
+    limits = { codex: exhausted(now + 60_000) };
+    stop(0, "limit");
+    expect(router.snapshot()[0]).toMatchObject({ state: "queued", place, unfinished: true, decision: null });
+    router.stopAll();
+    router = open(saved());
+    now += 60_000;
+    router.resume();
+    expect(job(1)).toMatchObject({ client: "codex", place, unfinished: true });
+  });
+
+  it("stays with the task when the agent that continues it fails or hits its limit too", async () => {
+    routing = flow({ providers: ["codex", "grok", "claude-cli"], pick: "order" });
+    await send({ check: "npm test" });
+    stop(0, "limit");
+    stop(1, "agent");
+    expect(job(2)).toMatchObject({ client: "claude", place, unfinished: true });
+    stop(2, "limit");
+    expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "limit", decision: "wait", place });
+    expect((await decide("accept")).error).toBe(true);
+  });
+
+  it("keeps the notes of a correction that hit a limit", async () => {
+    await send({ check: "npm test" });
+    end(0, { place });
+    await decide("redo", "Add prices");
+    expect(job(1)).not.toHaveProperty("unfinished");
+    stop(1, "limit");
+    expect(job(2)).toMatchObject({ client: "grok", place, unfinished: true, notes: "Add prices" });
+  });
+
+  it.each(["", "Add prices"])("starts clean without an error when the worktree is gone, with notes '%s'", async (notes) => {
+    await send({ check: "npm test" });
+    if (notes !== "") {
+      end(0, { place });
+      await decide("redo", notes);
+    }
+    realPath.mockImplementation((path) => (path === place ? null : path));
+    stop(launch.mock.calls.length - 1, "limit");
+    const last = launch.mock.calls.length - 1;
+    expect(job(last)).toMatchObject({ client: "grok", notes });
+    expect(job(last)).not.toHaveProperty("unfinished");
+    launch.mock.calls[last]?.[2]("C:/runs/b");
+    end(last, { place: "C:/runs/b" });
+    expect(router.snapshot()[0]).toMatchObject({ state: "done", failure: null, decision: "wait", place: "C:/runs/b" });
+  });
+
+  it("is forgotten once the next run had to start in a new worktree", async () => {
+    routing = flow({ providers: ["codex", "grok", "claude-cli"], pick: "order" });
+    await send({ check: "npm test" });
+    stop(0, "limit");
+    launch.mock.calls[1]?.[2]("C:/runs/b");
+    expect(router.snapshot()[0]?.unfinished).toBeUndefined();
+    stop(1, "agent", "C:/runs/b");
+    expect(job(2)).toMatchObject({ client: "claude", place: "" });
+  });
+
+  it("is not continued after a failure that is not a limit", async () => {
+    await send({ check: "npm test" });
+    stop(0, "agent");
+    expect(job(1)).toMatchObject({ client: "grok", place: "" });
+    expect(job(1)).not.toHaveProperty("unfinished");
+  });
+
+  it.each([
+    ["stopped", { codex: OWN }],
+    ["comes next", { grok: OWN }],
+  ])("is not handed over when the agent with its own command %s", async (_name, own) => {
+    runners = own;
+    await send({ check: "npm test" });
+    stop(0, "limit");
+    expect(job(1)).toMatchObject({ client: "grok", place: "" });
+    expect(job(1)).not.toHaveProperty("unfinished");
+    expect(router.snapshot()[0]).toMatchObject({ place: "", earlier: expect.stringContaining(`Its changes are in ${place}`) });
+  });
+
+  it("can be sent back after a timeout and continues there, but never accepted before the check passes", async () => {
+    await send({ check: "npm test" });
+    stop(0, "timeout");
+    expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "timeout", decision: "wait", place });
+    expect(await read()).toContain("accept is unavailable: The check has not passed");
+    const forced = await router.call(lead, "decide_change", { id: "1", verdict: "accept", override: "looks fine" });
+    expect([forced.error, (await decide("accept")).error]).toEqual([true, true]);
+    expect(settle).not.toHaveBeenCalled();
+    expect((await decide("redo", "Finish it")).error).toBe(false);
+    expect(job(1)).toMatchObject({ client: "codex", place, unfinished: true, notes: "Finish it" });
+    end(1, { place });
+    expect((await decide("accept")).error).toBe(false);
+  });
+
+  describe("in a pool that mixes an ordinary agent and one with its own command", () => {
+    const own = "C:/own/b";
+    const restart = () => {
+      router.stopAll();
+      router = open(saved());
+    };
+    const toOwn = () => {
+      routing = flow({ providers: ["grok"] });
+    };
+    const expectClean = (call: number) => {
+      expect(job(call)).toMatchObject({ client: "grok", place: "", notes: "Finish it" });
+      expect(job(call)).not.toHaveProperty("unfinished");
+      expect(briefOf(job(call)!, false, true)).not.toContain(place);
+    };
+
+    beforeEach(() => {
+      runners = { grok: OWN };
+      routing = flow({ pick: "order" });
+    });
+
+    it("starts clean when the one with its own command takes a correction after a timeout, and the report names the old worktree", async () => {
+      await send({ check: "npm test" });
+      stop(0, "timeout");
+      toOwn();
+      await decide("redo", "Finish it");
+      expectClean(1);
+      expect(router.snapshot()[0]).toMatchObject({ place: "", earlier: expect.stringContaining(place) });
+      end(1, { place: own });
+      const text = await read();
+      expect(text).toContain(`separate worktree: ${own}`);
+      expect(text).toContain(`Earlier work stays in ${place}`);
+    });
+
+    it("goes on in the same worktree when the ordinary agent takes the correction after a timeout", async () => {
+      await send({ check: "npm test" });
+      stop(0, "timeout");
+      await decide("redo", "Finish it");
+      expect(job(1)).toMatchObject({ client: "codex", place, unfinished: true, notes: "Finish it" });
+    });
+
+    it("keeps an ordinary correction after a failed check as it was", async () => {
+      await send({ check: "npm test" });
+      end(0, { failure: "check", place });
+      toOwn();
+      await decide("redo", "Finish it");
+      expect(job(1)).toMatchObject({ client: "grok", place, notes: "Finish it" });
+      expect(job(1)).not.toHaveProperty("unfinished");
+      expect(briefOf(job(1)!, false, true)).toContain(`is in ${place}; read it there and start from it`);
+      expect(router.snapshot()[0]?.earlier).not.toContain("Earlier work stays");
+    });
+
+    it("starts clean when a correction hits a limit and moves to the one with its own command", async () => {
+      await send({ check: "npm test" });
+      end(0, { failure: "check", place });
+      await decide("redo", "Finish it");
+      stop(1, "limit");
+      expectClean(2);
+      expect(router.snapshot()[0]?.earlier.split(place)).toHaveLength(2);
+    });
+
+    it("gives the attempt that was sent back, not the stopped one, to the next agent after a limit of the one with its own command", async () => {
+      runners = { codex: OWN };
+      await send({ check: "npm test" });
+      end(0, { failure: "check", place });
+      await decide("redo", "Finish it");
+      stop(1, "limit", own);
+      expect(job(2)).toMatchObject({ client: "grok", place, notes: "Finish it" });
+      expect(job(2)).not.toHaveProperty("unfinished");
+      expect(router.snapshot()[0]?.earlier).toContain(`Its changes are in ${own}`);
+    });
+
+    it("starts clean when a run cut off by a restart is sent back to the one with its own command", async () => {
+      await send({ check: "npm test" });
+      launch.mock.calls[0]?.[2](place);
+      restart();
+      expect(router.snapshot()[0]).toMatchObject({ failure: "restart", decision: "wait", place });
+      toOwn();
+      await decide("redo", "Finish it");
+      expectClean(1);
+      expect(router.snapshot()[0]?.earlier).toContain(`Earlier work stays in ${place}`);
+    });
+
+    it("is marked for the ordinary agent when a run cut off by a restart is sent back", async () => {
+      await send({ check: "npm test" });
+      launch.mock.calls[0]?.[2](place);
+      restart();
+      await decide("redo", "Finish it");
+      expect(job(1)).toMatchObject({ client: "codex", place, unfinished: true });
+    });
+
+    it("is not assumed after a restart that only cut off the decision", async () => {
+      routing = flow({ pick: "order", decider: "grok" });
+      await send({ check: "npm test" });
+      end(0, { place });
+      expect(job(1)).toMatchObject({ judges: true });
+      restart();
+      toOwn();
+      await decide("redo", "Finish it");
+      expect(job(2)).toMatchObject({ client: "grok", place, notes: "Finish it", judges: false });
+    });
+
+    it("stays named when the task is cancelled after the hand-over", async () => {
+      await send({ check: "npm test" });
+      stop(0, "timeout");
+      toOwn();
+      await decide("redo", "Finish it");
+      router.cancel("1");
+      stop(1, "agent", "");
+      expect(router.snapshot()[0]).toMatchObject({ failure: "user", decision: null, place: "" });
+      expect(await read()).toContain(`Earlier work stays in ${place}`);
+    });
+  });
+
+  it.each([
+    ["cancelled", () => router.cancel("1")],
+    ["cut off by a restart", () => {
+      router.stopAll();
+      router = open(saved());
+    }],
+  ])("stays named when the correction had to start in a new worktree and was then %s", async (_name, interrupt) => {
+    await send({ check: "npm test" });
+    stop(0, "timeout");
+    await decide("redo", "Finish it");
+    launch.mock.calls[1]?.[2]("C:/runs/b");
+    interrupt();
+    const text = await read();
+    expect(text).toContain("separate worktree: C:/runs/b");
+    expect(text).toContain(`Earlier work stays in ${place}`);
+  });
+
+  it("is cleaned up by a rejection after a timeout", async () => {
+    await send({ check: "npm test" });
+    stop(0, "timeout");
+    await decide("reject");
+    expect(settle.mock.calls).toEqual([[FOLDER, place, "reject", undefined]]);
+    expect(router.snapshot()[0]).toMatchObject({ decision: "reject", place: "" });
+  });
+
+  it("offers the change after a timeout of an agent with its own command, which gets the old folder only to read", async () => {
+    runners = { codex: OWN };
+    await send({ check: "npm test" });
+    stop(0, "timeout");
+    expect(await read()).toContain("decide_change");
+    expect(router.snapshot()[0]).toMatchObject({ failure: "timeout", decision: "wait", place });
+    await decide("redo", "Finish it");
+    expect(job(1)).toMatchObject({ place });
+    expect(job(1)).not.toHaveProperty("unfinished");
+  });
+
+  it("offers the change of a cancelled task, and the report still names its worktree", async () => {
+    await send({ to: "codex", check: "npm test" });
+    limits = { codex: exhausted(now + 60_000) };
+    stop(0, "limit");
+    router.cancel("1");
+    expect(router.snapshot()[0]).toMatchObject({ state: "failed", failure: "user", decision: "wait" });
+    const text = await read();
+    expect(text).toContain(`separate worktree: ${place}`);
+    expect(text).toContain("decide_change");
+    now += 60_000;
+    router.dispatch();
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts clean from a state file without the mark, as the previous version writes it", async () => {
+    await send({ to: "codex", check: "npm test" });
+    limits = { codex: exhausted(now + 60_000) };
+    stop(0, "limit");
+    router.stopAll();
+    const { tasks, ...rest } = saved();
+    const [task] = Array.isArray(tasks) ? tasks : [];
+    const { unfinished, ...older } = asObject(task);
+    expect(unfinished).toBe(true);
+    router = open({ ...rest, tasks: [older] });
+    now += 60_000;
+    router.resume();
+    expect(job(1)).toMatchObject({ client: "codex", notes: "" });
+    expect(job(1)).not.toHaveProperty("unfinished");
+  });
+
+  it("is named in the brief only to the agent that starts in its worktree", () => {
+    const given = { id: "1", client: "codex", cwd: FOLDER, text: "Fix", check: "npm test", place, notes: "", judges: false } as const;
+    const text = briefOf({ ...given, unfinished: true }, true);
+    expect(text).toMatch(/work in this folder is unfinished\. An earlier run .+Review it/u);
+    expect(briefOf(given, true)).not.toContain("unfinished");
+    expect(briefOf({ ...given, unfinished: true }, false, true)).toBe(briefOf(given, false, true));
+    expect(briefOf({ ...given, place: "", notes: "Add prices" })).toContain("An earlier attempt is no longer available. It was sent back with these notes:\nAdd prices");
+  });
+});
+
+describe("a planned restart", () => {
+  const place = "C:/runs/a";
+  const job = (call: number) => launch.mock.calls[call]?.[0];
+  const task = (id = "1") => router.snapshot().find((item) => item.id === id);
+  const states = () => router.snapshot().map(({ state }) => state);
+  const failures = () => router.snapshot().map(({ failure }) => failure);
+  const written = () => JSON.parse(JSON.stringify(router.saved())) as { tasks: Record<string, unknown>[] };
+  const exhausted = (resetsAt: number): Reading => ({ at: now, remaining: 0, windows: [{ label: "session", remaining: 0, resetsAt }] });
+  const close = async (left: Readonly<Record<number, Partial<JobResult>>> = {}, limitMs = 1000) => {
+    const closing = router.shutdown(limitMs);
+    Object.entries(left).forEach(([call, extra]) => end(Number(call), { failure: "agent", report: "", ...extra }));
+    await closing;
+    return written();
+  };
+  const restart = async (left: Readonly<Record<number, Partial<JobResult>>> = {}) => {
+    router = open(await close(left));
+  };
+  const isOver = async (closing: Promise<void>) => {
+    const later = new Promise<boolean>((resolve) => {
+      setTimeout(() => resolve(false), 120);
+    });
+    return Promise.race([closing.then(() => true), later]);
+  };
+
+  beforeEach(() => {
+    runners = {};
+  });
+
+  it("stops the agents, waits for them and marks each task whose agent ended", async () => {
+    const stops: string[] = [];
+    launch.mockImplementation((given) => () => stops.push(given.id));
+    await send({ check: "npm test" });
+    await send({ to: "grok", check: "npm test" });
+    const closing = router.shutdown(5000);
+    expect(stops).toEqual(["1", "2"]);
+    now += 500;
+    end(0, { failure: "agent", place });
+    expect(await isOver(closing)).toBe(false);
+    end(1, { failure: "check", place: "C:/runs/b", tokens: 7 });
+    await closing;
+    expect(written().tasks).toMatchObject([
+      { state: "working", place, stopped: { at: now, tokens: null } },
+      { state: "working", place: "C:/runs/b", stopped: { at: now, tokens: 7 } },
+    ]);
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
+  it("waits for a change that is being applied", async () => {
+    await send({ check: "npm test" });
+    end(0, { place });
+    const applied = Promise.withResolvers<string>();
+    settle.mockReturnValueOnce(applied.promise);
+    const decided = decide("accept");
+    const closing = router.shutdown(5000);
+    expect(await isOver(closing)).toBe(false);
+    applied.resolve("The change is now in the project.");
+    await Promise.all([decided, closing]);
+    expect(task()).toMatchObject({ state: "done", decision: "accept" });
+  });
+
+  it("returns the task to the queue with the same role, difficulty, check and share, and continues in the same worktree", async () => {
+    roles.set("tester", () => "Approved instructions\n");
+    await send({ role: "tester", difficulty: "hard", reason: "big", check: "npm test", share: ["var"], title: "Cart" });
+    launch.mock.calls[0]?.[2](place);
+    const before = task();
+    await restart({ 0: { place } });
+    expect(task()).toMatchObject({
+      id: "1", state: "queued", role: "tester", difficulty: "hard", check: "npm test", share: ["var"], title: "Cart", place, unfinished: true, failure: null, decision: null, startedAt: null,
+    });
+    expect(task()?.stopped).toBeUndefined();
+    router.dispatch();
+    expect(launch).toHaveBeenCalledTimes(1);
+    router.resume();
+    expect(job(1)).toEqual({ ...job(0), place, unfinished: true });
+    expect(briefOf(job(1)!, true)).toContain("The work in this folder is unfinished.");
+    expect(task()).toMatchObject({ state: "working", toSource: before?.toSource, sentAt: before?.sentAt });
+    end(1, { place });
+    expect(task()).toMatchObject({ state: "done", failure: null, decision: "wait", place });
+    expect(await read()).toContain("Whipster was restarted during this task, so it went on in a new run.");
+  });
+
+  it("goes back to the agent that began, and to the next one when that one is out of its limit", async () => {
+    limits = { codex: 40, grok: 30 };
+    await send({ check: "npm test" });
+    const saved = await close({ 0: { place } });
+    limits = { codex: 40, grok: 90 };
+    router = open(saved);
+    router.resume();
+    expect(clients()).toEqual(["codex", "codex"]);
+    limits = { codex: 1, grok: 90 };
+    router = open(saved);
+    router.resume();
+    expect(job(2)).toMatchObject({ client: "grok", place, unfinished: true });
+  });
+
+  it.each([
+    ["was killed", () => Promise.resolve(written())],
+    ["closed before the agent ended", () => close({}, 60)],
+    ["closed while a process of the agent was still alive", () => close({ 0: { place, isAlive: true } })],
+  ])("does not touch a task again when Whipster %s, because its agent may still work", async (_name, leaveIt) => {
+    await send({ check: "npm test" });
+    await send({ to: "codex" });
+    launch.mock.calls[0]?.[2](place);
+    router = open(await leaveIt());
+    router.resume();
+    expect(task()).toMatchObject({ state: "failed", failure: "restart", decision: "wait", place, result: expect.stringContaining("Whipster was closed") });
+    expect(launch.mock.calls.slice(1).map(([given]) => given.id)).not.toContain("1");
+    expect(router.past().runs).toMatchObject([{ failure: "restart", moved: false }]);
+  });
+
+  it("ends the queue too after a crash, as before", async () => {
+    await send({ to: "codex" });
+    await send({ to: "codex" });
+    router = open(written());
+    router.resume();
+    expect(failures()).toEqual(["restart", "restart"]);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns a task only once: the second interruption ends it and offers its work", async () => {
+    await send({ check: "npm test" });
+    await restart({ 0: { place } });
+    router.resume();
+    await restart({ 1: { place } });
+    router.resume();
+    expect(launch).toHaveBeenCalledTimes(2);
+    expect(task()).toMatchObject({ state: "failed", failure: "restart", decision: "wait", place });
+    await decide("redo", "Finish it");
+    expect(job(2)).toMatchObject({ place, unfinished: true, notes: "Finish it" });
+  });
+
+  it("records a second interruption with its tokens and end, without the time Whipster was closed", async () => {
+    await send({ check: "npm test" });
+    await restart({ 0: { place, tokens: 5 } });
+    router.resume();
+    now += 1000;
+    const saved = await close({ 1: { place, tokens: 7 } });
+    const ended = now;
+    expect(saved.tasks[0]).not.toHaveProperty("stopped");
+    now += 60_000;
+    router = open(saved);
+    expect(task()).toMatchObject({ state: "failed", failure: "restart", tokens: 12, endedAt: ended });
+    expect(task()).not.toHaveProperty("cutOff");
+    expect(router.past().runs).toMatchObject([{ tokens: 5, moved: true }, { failure: "restart", moved: false, at: ended, ms: 1000, tokens: 7 }]);
+  });
+
+  it.each([
+    ["had a process that was still alive", { 0: { place, isAlive: true, tokens: 7 } }, 7],
+    ["did not end in time", {}, null],
+  ])("records the end of a run that %s, and does not offer it to a version that would resume it", async (_name, left, tokens) => {
+    await send({ check: "npm test" });
+    now += 1000;
+    const saved = await close(left, 60);
+    const ended = now;
+    expect(saved.tasks[0]).not.toHaveProperty("stopped");
+    now += 60_000;
+    router = open(saved);
+    expect(task()).toMatchObject({ state: "failed", failure: "restart", endedAt: ended });
+    expect(router.past().runs).toMatchObject([{ at: ended, ms: 1000, tokens }]);
+  });
+
+  it("reads the end of a second interruption that is marked as stopped", async () => {
+    await send({ check: "npm test" });
+    const saved = await close({ 0: { place, tokens: 7 } });
+    const ended = now;
+    now += 60_000;
+    router = open({ ...saved, tasks: saved.tasks.map((item) => Object.assign({}, item, { resumed: true })) });
+    expect(task()).toMatchObject({ state: "failed", failure: "restart", endedAt: ended });
+    expect(router.past().runs).toMatchObject([{ at: ended, ms: 0, tokens: 7 }]);
+  });
+
+  it("does not spend that one return on a second restart before the task started again", async () => {
+    await send({ check: "npm test" });
+    await restart({ 0: { place } });
+    await restart();
+    expect(task()).toMatchObject({ state: "queued", place, unfinished: true });
+    router.resume();
+    expect(job(1)).toMatchObject({ place, unfinished: true });
+    expect(router.past().runs).toHaveLength(1);
+  });
+
+  it("forgets the clean end as soon as the next start has saved its state", async () => {
+    await send({ check: "npm test" });
+    await send({ to: "codex" });
+    let saved: unknown = await close({ 0: { place } });
+    router = open(saved, () => {
+      saved = written();
+    });
+    await Promise.resolve();
+    expect(JSON.stringify(saved)).not.toContain("stopped");
+    router = open(saved);
+    router.resume();
+    expect(failures()).toEqual(["restart", "restart"]);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes no old mark for a clean end when a task cancelled during the closing is sent back and then cut off", async () => {
+    await send({ check: "npm test" });
+    const closing = router.shutdown(1000);
+    end(0, { failure: "agent", place });
+    router.cancel("1");
+    await closing;
+    const { tasks, ...rest } = written();
+    expect(tasks).toMatchObject([{ state: "failed", failure: "user", stopped: { at: now } }]);
+    router = open({ ...rest, tasks: tasks.map((item) => Object.assign({}, item, { decision: "wait" })) });
+    await decide("redo", "Finish it");
+    expect(task()?.state).toBe("working");
+    router = open(written());
+    expect(task()).toMatchObject({ state: "failed", failure: "restart" });
+  });
+
+  it("keeps the place in the queue: the interrupted task first, then the others, and new ones last", async () => {
+    await send({ to: "codex", check: "npm test" });
+    await send({ to: "codex" });
+    await send({ to: "codex" });
+    await restart({ 0: { place } });
+    expect(states()).toEqual(["queued", "queued", "queued"]);
+    expect((await send({ to: "codex" })).text).toContain("is in the queue, because Whipster has just started and reads the limits first");
+    expect(launch).toHaveBeenCalledTimes(1);
+    router.resume();
+    end(1);
+    end(2);
+    end(3);
+    expect(launch.mock.calls.slice(1).map(([given]) => given.id)).toEqual(["1", "2", "3", "4"]);
+  });
+
+  it("takes a task sent while it closes and starts it after the next start", async () => {
+    await send({ to: "codex" });
+    const closing = router.shutdown(1000);
+    expect((await send({ to: "grok" })).text).toContain("is in the queue, because Whipster is closing");
+    end(0, { failure: "agent" });
+    await closing;
+    router = open(written());
+    router.resume();
+    expect(launch.mock.calls.slice(1).map(([given]) => given.id)).toEqual(["1", "2"]);
+  });
+
+  it("counts the interrupted run once, without the time Whipster was closed, and no round, failure or rating", async () => {
+    await send({ check: "npm test" });
+    end(0, { place, tokens: 5 });
+    await decide("redo", "Add prices");
+    now += 1000;
+    await restart({ 1: { place, tokens: 10 } });
+    now += 60_000;
+    router.resume();
+    end(2, { place, tokens: 20 });
+    expect(task()).toMatchObject({ rounds: 1, failed: [], tokens: 35, rating: { outcome: "rework" }, notes: "Add prices", decision: "wait" });
+    expect(router.past().runs).toMatchObject([
+      { failure: null, tokens: 5 },
+      { failure: "restart", moved: true, ms: 1000, tokens: 10 },
+      { failure: null, moved: false, ms: 0, tokens: 20 },
+    ]);
+    expect(router.past().decisions).toHaveLength(1);
+  });
+
+  it("continues a correction with its notes", async () => {
+    await send({ check: "npm test" });
+    end(0, { place });
+    await decide("redo", "Add prices");
+    await restart({ 1: { place: "" } });
+    router.resume();
+    expect(job(2)).toMatchObject({ place, unfinished: true, notes: "Add prices" });
+  });
+
+  it("starts again when the interrupted run had changed nothing", async () => {
+    await send({ check: "npm test" });
+    launch.mock.calls[0]?.[2](place);
+    await restart({ 0: { place: "" } });
+    router.resume();
+    expect(job(1)).toMatchObject({ place: "" });
+    expect(job(1)).not.toHaveProperty("unfinished");
+  });
+
+  it.each([
+    ["worktree", place],
+    ["folder", FOLDER],
+  ])("ends with a clear reason when the %s of the task is gone", async (_name, gone) => {
+    await send({ check: "npm test" });
+    const saved = await close({ 0: { place } });
+    realPath.mockImplementation((path) => (path === gone ? null : path));
+    router = open(saved);
+    router.resume();
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(task()).toMatchObject({ state: "failed", failure: "setup", decision: gone === place ? null : "wait" });
+    expect(await read()).toContain(`Whipster was restarted before this task ended, and ${gone} is gone`);
+  });
+
+  it("ends a queued task whose folder is gone, and starts the others", async () => {
+    await send({ to: "codex" });
+    await send({ to: "codex", folder: `${FOLDER}/web` });
+    await send({ to: "codex" });
+    const saved = await close({ 0: {} });
+    realPath.mockImplementation((path) => (path === `${FOLDER}/web` ? null : path));
+    router = open(saved);
+    router.resume();
+    end(1);
+    expect(states()).toEqual(["done", "failed", "working"]);
+  });
+
+  it("gives the lead that waits the result under the same id", async () => {
+    await send({ check: "npm test" });
+    await restart({ 0: { place } });
+    router.resume();
+    const waiting = router.call(lead, "wait_for_result", { id: "1" });
+    end(1, { report: "all prices added", place });
+    expect((await waiting).text).toContain("all prices added");
+  });
+
+  it("tells a lead that waits while Whipster closes to ask again under the same id", async () => {
+    await send();
+    const closing = router.shutdown(1000);
+    const waiting = router.call(lead, "wait_for_result", { id: "1" });
+    end(0, { failure: "agent" });
+    await closing;
+    expect((await waiting).text).toBe(
+      "Whipster is closing, so task 1 has no report yet. Do not send it again: call wait_for_result with id 1 once Whipster runs.",
+    );
+  });
+
+  it("keeps a run that finished while Whipster was closing, and starts no judge for it", async () => {
+    routing = flow({ decider: "grok" });
+    await send({ check: "npm test" });
+    await restart({ 0: { failure: null, report: "finished", place } });
+    router.resume();
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(task()).toMatchObject({ state: "done", decision: "wait", place, result: "finished" });
+  });
+
+  it("ends a run that had used up its time, instead of giving it more", async () => {
+    await send({ check: "npm test" });
+    await restart({ 0: { failure: "timeout", place } });
+    expect(task()).toMatchObject({ state: "failed", failure: "timeout", decision: "wait" });
+  });
+
+  it("keeps a finished change for a decision when it stops the agent that was judging it", async () => {
+    routing = flow({ decider: "grok" });
+    await send({ check: "npm test" });
+    end(0, { place });
+    expect(job(1)).toMatchObject({ judges: true });
+    await restart({ 1: {} });
+    router.resume();
+    expect(launch).toHaveBeenCalledTimes(2);
+    expect(task()).toMatchObject({ state: "done", failure: null, decision: "wait", place });
+  });
+
+  it("returns a task whose agent had just run out of its limit", async () => {
+    refreshLimits = () => new Promise(() => {});
+    router = open();
+    await send({ to: "codex", check: "npm test" });
+    end(0, { failure: "limit", place, tokens: 3 });
+    const saved = await close();
+    limits = { codex: exhausted(now + 60_000) };
+    router = open(saved);
+    router.resume();
+    expect(task()).toMatchObject({ state: "queued", place, unfinished: true, waitUntil: now + 60_000, tokens: 3 });
+    now += 60_000;
+    router.dispatch();
+    expect(job(1)).toMatchObject({ client: "codex", place, unfinished: true });
+    router.stopAll();
+  });
+
+  it("keeps the wait for a reset, and gives an interrupted task that had waited a new day", async () => {
+    limits = { codex: exhausted(now + 1000) };
+    await send({ to: "codex" });
+    await restart();
+    expect(task()).toMatchObject({ state: "queued", waitUntil: now + 1000 });
+    now += 1000;
+    router.resume();
+    expect(states()).toEqual(["working"]);
+    now += 86_400_000;
+    await restart({ 0: {} });
+    limits = {};
+    router.resume();
+    expect(states()).toEqual(["working"]);
+  });
+
+  it("does not give the task to an agent the approval did not name", async () => {
+    routing = { ...flow({ ask: true }), paused: ["grok"] };
+    await send({ check: "npm test" });
+    const saved = await close({ 0: { place } });
+    routing = { ...flow({ ask: true }), paused: ["codex"] };
+    router = open(saved);
+    router.resume();
+    expect(clients()).toEqual(["codex"]);
+    expect(task()).toMatchObject({ state: "failed", failure: "nobody" });
+  });
+
+  describe("a queued task that the user approved for one agent", () => {
+    const only = (paused: "codex" | "grok"): Routing => ({ ...flow({ ask: true }), paused: [paused] });
+    const queued = async () => {
+      routing = only("grok");
+      await send();
+      await send({ check: "npm test" });
+      expect(task("2")).toMatchObject({ state: "queued", approved: ["codex"] });
+      expect(task("2")?.waitSince).toBeUndefined();
+      await restart({ 0: { failure: null } });
+    };
+
+    it("does not go to another one when the pool changed over the restart", async () => {
+      await queued();
+      routing = only("codex");
+      router.resume();
+      expect(clients()).toEqual(["codex"]);
+      expect(task("2")).toMatchObject({ state: "failed", failure: "nobody" });
+    });
+
+    it("does not go to another one after its first run failed", async () => {
+      await queued();
+      router.resume();
+      routing = flow({ ask: true });
+      end(1, { failure: "agent" });
+      expect(clients()).toEqual(["codex", "codex"]);
+      expect(task("2")).toMatchObject({ state: "failed", failure: "agent" });
+    });
+
+    it("keeps to the approval over further restarts", async () => {
+      await queued();
+      router.resume();
+      end(1, { place });
+      router = open(written());
+      routing = only("codex");
+      expect((await decide("redo", "Add prices", "2")).text).toContain("Nobody can correct this change now");
+      expect(clients()).toEqual(["codex", "codex"]);
+    });
+
+    it("still goes to the approved one", async () => {
+      await queued();
+      routing = flow({ ask: true });
+      limits = { codex: 30, grok: 90 };
+      router.resume();
+      expect(clients()).toEqual(["codex", "codex"]);
+    });
+  });
+
+  it.each([
+    ["interrupted", { 0: { place } }, "1"],
+    ["queued", { 0: { failure: null } }, "2"],
+  ])("does not start a task that was %s when its role changed meanwhile", async (_name, left, id) => {
+    roles.set("tester", () => "Approved instructions");
+    await send({ to: "codex", role: "tester", check: "npm test" });
+    await send({ to: "codex", role: "tester" });
+    const saved = await close(left);
+    roles.set("tester", () => "Other instructions");
+    router = open(saved);
+    router.resume();
+    expect(launch).toHaveBeenCalledTimes(1);
+    expect(task(id)).toMatchObject({ state: "failed", failure: "setup", result: expect.stringContaining("role of this task was changed") });
+  });
+
+  it("starts a queued task with its role once the agent is free", async () => {
+    roles.set("tester", () => "Approved instructions");
+    await send({ to: "codex" });
+    await send({ to: "codex", role: "tester" });
+    await restart({ 0: {} });
+    router.resume();
+    end(1);
+    expect(job(2)?.text).toBe("Approved instructions\n\nFix the cart");
+  });
+
+  it("starts an agent with its own command afresh and names the worktree it left", async () => {
+    runners = { codex: OWN };
+    await send({ to: "codex", check: "npm test" });
+    await restart({ 0: { place: "C:/own/a" } });
+    router.resume();
+    expect(job(1)).toMatchObject({ client: "codex", place: "" });
+    expect(job(1)).not.toHaveProperty("unfinished");
+    end(1, { place: "C:/own/b" });
+    expect(await read()).toContain("Earlier work stays in C:/own/a");
+  });
+
+  it("tells the agent of a task with an output folder that its results are unfinished", async () => {
+    await send({ output: "var/research" });
+    await restart({ 0: {} });
+    router.resume();
+    expect(job(1)).toMatchObject({ output: "var/research", place: "", unfinished: true });
+    expect(briefOf(job(1)!)).toContain("The results in var/research are unfinished.");
+    expect(briefOf(job(0)!)).not.toContain("unfinished");
+  });
+
+  it("leaves the parts of a task as they are after a crash, but returns the task itself", async () => {
+    routing = parseRouting({
+      active: "f",
+      flows: [{
+        id: "f",
+        main: "claude-desktop",
+        pools: [
+          { name: "team", providers: ["codex"], ask: false, background: true, delegate: true },
+          { name: "code", providers: ["grok"], ask: false, background: true },
+        ],
+      }],
+    });
+    runners = { codex: OWN };
+    await send({ kind: "team", delegate: true });
+    await router.call({ ...worker, id: "background:1" }, "send_task", { kind: "code", task: "Part", check: "npm run known" });
+    await restart({ 0: {}, 1: { place } });
+    router.resume();
+    expect(task("1")).toMatchObject({ state: "working", delegate: true, children: 1 });
+    expect(task("2")).toMatchObject({ state: "failed", failure: "restart", decision: "wait", place });
+    expect(clients()).toEqual(["codex", "grok", "codex"]);
+    expect(job(2)?.token).not.toBe(job(0)?.token);
+  });
+
+  describe("a judge that answers redo while Whipster closes", () => {
+    const REDO = { failure: null, report: "Add prices\nVERDICT: redo" };
+
+    it("starts nothing for a part, whose change waits for a decision after the next start", async () => {
+      routing = parseRouting({
+        active: "f",
+        flows: [{
+          id: "f",
+          main: "claude-desktop",
+          pools: [
+            { name: "team", providers: ["codex"], ask: false, background: true, delegate: true },
+            { name: "code", providers: ["claude-cli"], ask: false, background: true, decider: "grok" },
+          ],
+        }],
+      });
+      runners = { codex: OWN };
+      await send({ kind: "team", delegate: true });
+      await router.call({ ...worker, id: "background:1" }, "send_task", { kind: "code", task: "Part", check: "npm run known" });
+      end(1, { place });
+      expect(job(2)).toMatchObject({ judges: true, client: "grok" });
+      await restart({ 0: {}, 2: REDO });
+      expect(launch).toHaveBeenCalledTimes(3);
+      expect(task("2")).toMatchObject({ state: "done", failure: null, decision: "wait", rounds: 0, place, earlier: expect.stringContaining("Add prices") });
+      expect(task("2")?.earlier).toContain("Whipster is closing");
+      expect(task("2")?.earlier).not.toContain("No agent is free");
+      expect(router.past().decisions).toEqual([]);
+      router.resume();
+      expect((await decide("redo", "Add prices", "2")).error).toBe(false);
+      expect(job(4)).toMatchObject({ client: "claude", place, notes: "Add prices" });
+    });
+
+    it("sends the task back after the next start", async () => {
+      routing = flow({ decider: "grok" });
+      await send({ to: "codex", check: "npm test" });
+      end(0, { place });
+      await restart({ 1: REDO });
+      expect(launch).toHaveBeenCalledTimes(2);
+      expect(task()).toMatchObject({ state: "queued", rounds: 1 });
+      router.resume();
+      expect(job(2)).toMatchObject({ client: "codex", place, notes: expect.stringContaining("Add prices") });
+    });
+  });
+
+  it("starts no part when the closing begins while the part is being stored", async () => {
+    routing = flow({ delegate: true });
+    runners = { codex: OWN };
+    router = open(undefined, () => {
+      if (router?.snapshot().length === 2) {
+        router.stopAll();
+      }
+    });
+    await send({ to: "codex", delegate: true });
+    await router.call({ ...worker, id: "background:1" }, "send_task", { kind: "code", task: "Part", to: "grok" });
+    expect(router.snapshot()).toHaveLength(2);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it("ends a task in an open session, as before", async () => {
+    routing = flow({ background: false });
+    sessions = [lead, worker];
+    await send({ to: "codex" });
+    router.onStop(worker, "", false);
+    await restart();
+    expect(task()).toMatchObject({ state: "failed", failure: "restart" });
+  });
+
+  it("writes a state that the previous version reads as an interrupted task, and reads the one that version writes", async () => {
+    await send({ check: "npm test" });
+    await send({ to: "codex" });
+    const saved = await close({ 0: { place, tokens: 4 } });
+    const NEW = new Set(["stopped", "resumed"]);
+    const older = saved.tasks.map((item) => Object.fromEntries(Object.entries(item).filter(([key]) => !NEW.has(key))));
+    expect(older).toMatchObject([{ state: "working", failure: null, place, tokens: 4 }, { state: "queued" }]);
+    expect(saved).toMatchObject({ last: 2, history: { runs: [] } });
+    router = open({ ...saved, tasks: older });
+    router.resume();
+    expect(failures()).toEqual(["restart", "restart"]);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, {}, { at: "now" }, { at: -1 }])("takes the damaged mark %j for none", async (stopped) => {
+    await send();
+    const saved = await close({ 0: {} });
+    router = open({ ...saved, tasks: saved.tasks.map((item) => Object.assign({}, item, { stopped })) });
+    expect(task()).toMatchObject({ state: "failed", failure: "restart" });
   });
 });
 
@@ -2905,6 +3999,8 @@ describe("a manager's say about its parts", () => {
     await part();
     const heard = await hear();
     expect(heard).toContain("verdict redo and notes, or leave it to the lead");
+    expect(heard).toContain("Read it with read_change and id 2");
+    expect((await router.call(manager(), "read_change", { id: "2" })).text).toContain("M cart.txt");
     const refused = { text: expect.stringContaining("The lead decides"), error: true };
     expect(await Promise.all([say("accept"), say("reject")])).toEqual([refused, refused]);
     expect((await say("redo")).text).toContain("Give notes");

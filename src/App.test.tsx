@@ -202,6 +202,18 @@ describe("App", () => {
     expect([...(container.querySelector(".home")?.children ?? [])].map(({ className }) => className)).toEqual(["waiting", "at-work", "folded", "today"]);
   });
 
+  it("says that a session waits for its limit, until when, and when it is back", () => {
+    const [first] = STATE.sessions;
+    const show = (until: number | null, isBack = false) => {
+      act(() => push({ ...STATE, sessions: [{ ...first!, failure: "limit", limit: { since: 0, until, spent: [], isBack, isTold: false } }] }));
+      return textOf(".sessions .who em");
+    };
+    const until = Date.now() + 3_600_000;
+    expect(show(until)).toBe(`Czeka na odnowienie limitu do ${new Date(until).toLocaleString("pl")}`);
+    expect(show(null)).toBe("limit wyczerpany, czas odnowienia nieznany");
+    expect(show(until, true)).toBe("limit odnowiony, czeka na Ciebie");
+  });
+
   it("keeps a running agent visible after its caller closes and removes it when finished", () => {
     const run = {
       id: "1", from: approval.sessionId, fromSource: approval.source, toSource: "grok", cwd: "/src/cart",

@@ -1,57 +1,126 @@
 import { isOpen } from "../src/core/ledger.ts";
-import { waitsForUser } from "../src/core/live.ts";
-import type { AppState } from "../src/core/types.ts";
+import { REMIND_AFTER_MINUTES, waitsForUser } from "../src/core/live.ts";
+import type { AppState, Session } from "../src/core/types.ts";
 import { MESSAGES, type Lang } from "../src/i18n.ts";
 
-interface Notice {
+const REMIND_AFTER_MS = REMIND_AFTER_MINUTES * 60_000;
+
+type Kind = "approval" | "waiting" | "limit" | "limit-back" | "error" | "silence" | "change" | "report" | "reminder";
+
+/** What leaves Whipster: the project and what waits, never the text of a task, a command, a path or notes. */
+export interface Message {
   readonly title: string;
-  readonly body: string;
+  readonly text: string;
+  readonly kind: Kind;
 }
 
-export function notices() {
+/** The title and body of the system notification may name the task or the tool. */
+export interface Notice {
+  readonly title: string;
+  readonly body: string;
+  readonly kind: Kind;
+  readonly message: Message;
+}
+
+interface Subject {
+  readonly name: string;
+  readonly project: string;
+}
+
+interface Wait {
+  readonly due: number;
+  readonly isDone: boolean;
+}
+
+function noticeOf(kind: Kind, { name, project }: Subject, body: string, what = body): Notice {
+  return { title: `Whipster · ${name}`, body, kind, message: { title: "Whipster", text: `${project}: ${what}`, kind } };
+}
+
+function subjectOf({ project, source }: Session): Subject {
+  const name = project ?? source;
+  return { name, project: name };
+}
+
+export function limitNotices(sessions: readonly Session[], lang: Lang): Notice[] {
+  return sessions.map((session) => noticeOf("limit-back", subjectOf(session), MESSAGES[lang].alerts.limitBack));
+}
+
+export function notices(clock: () => number = Date.now) {
   let seen: Set<string> | undefined;
+  let listed = new Set<string>();
+  let waits = new Map<string, Wait>();
   return ({ sessions, tasks, approvals, routing }: AppState, lang: Lang): Notice[] => {
     const text = MESSAGES[lang];
+    const now = clock();
     const fresh: Notice[] = [];
     const active = new Set<string>();
-    const add = (key: string, name: string, body: string) => {
+    const waiting = new Map<string, Wait>();
+    const add = (key: string, notice: Notice) => {
       if (seen !== undefined && !seen.has(key) && !active.has(key)) {
-        fresh.push({ title: `Whipster · ${name}`, body });
+        fresh.push(notice);
       }
       active.add(key);
     };
+    /** For a change: a session has its own `overdue`, which leaves out the sleep of the computer. */
+    const remind = (key: string, start: number, subject: Subject, what: string) => {
+      const known = waits.get(key);
+      const due = known?.due ?? start + REMIND_AFTER_MS;
+      const isDone = now >= due;
+      if (known?.isDone === false && isDone) {
+        fresh.push(noticeOf("reminder", subject, `${text.alerts.reminder}: ${what}`));
+      }
+      waiting.set(key, { due, isDone: isDone || known?.isDone === true });
+    };
     const asked = new Set(approvals.map(({ sessionId }) => sessionId));
-    for (const approval of approvals) {
-      add(`approval:${approval.id}`, approval.source, approval.toolName);
+    const projects = new Map(sessions.map(({ id, project }) => [id, project]));
+    for (const { id, sessionId, source, toolName } of approvals) {
+      add(`approval:${id}`, noticeOf("approval", { name: source, project: projects.get(sessionId) ?? source }, toolName, text.alerts.approval));
     }
     const idle = new Set<string>();
     for (const session of sessions) {
+      const subject = subjectOf(session);
+      const isLimited = session.limit?.isBack === false;
       if (session.state === "idle") {
         idle.add(session.id);
+      }
+      if (session.state === "working" && session.quietMinutes > 0 && !isLimited) {
+        add(`silent:${session.id}`, noticeOf("silence", subject, text.alerts.silent));
       }
       if (session.state === "waiting") {
         const reason = session.failure ?? "waiting";
         const key = `${reason}:${session.id}`;
-        if (reason === "waiting" && asked.has(session.id)) {
+        if ((reason === "waiting" && asked.has(session.id)) || session.limit?.isRestored === true) {
           active.add(key);
         } else {
-          add(key, session.project ?? session.source, text.alerts[reason]);
+          add(key, noticeOf(reason, subject, text.alerts[reason]));
+        }
+        if (session.overdue === true && (reason !== "limit" || session.limit?.isBack === true)) {
+          const what = reason === "limit" ? text.alerts.limitBack : text.alerts[reason];
+          const overdue = `overdue:${session.id}`;
+          if (listed.has(session.id)) {
+            add(overdue, noticeOf("reminder", subject, text.alerts.overdue, `${text.alerts.reminder}: ${what}`));
+          } else {
+            active.add(overdue);
+          }
         }
       }
     }
     for (const task of tasks) {
       const key = `${task.id}:${task.rounds}`;
-      const name = task.title ?? task.id;
+      const subject = { name: task.title ?? task.id, project: task.project ?? task.fromSource };
       if (waitsForUser(task, routing)) {
-        add(`decision:${key}`, name, text.decisions.wait);
+        add(`decision:${key}`, noticeOf("change", subject, text.decisions.wait));
+        remind(`decision:${key}`, seen === undefined ? (task.endedAt ?? 0) : now, subject, text.decisions.wait);
       } else if (!isOpen(task) && !task.returned) {
         const report = `report:${key}`;
         if (idle.has(task.from) || seen?.has(report) === true || seen === undefined) {
-          add(report, name, text.alerts.report);
+          add(report, noticeOf("report", subject, text.alerts.report));
         }
       }
     }
     seen = active;
+    listed = new Set(sessions.map(({ id }) => id));
+    waits = waiting;
     return fresh;
   };
 }

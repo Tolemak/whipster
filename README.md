@@ -42,7 +42,7 @@ npm start
 
 Approvals and the whip start on only for Claude Desktop. For other tools, the Claude Code CLI included, tick **Handle approvals** and **Use the whip** in **Settings**, under **Approvals and whip**. Grok has no approvals.
 
-To try it without an agent you need the sources: run `npm run demo` in a second terminal while Whipster is open.
+To try it without an agent you need the sources: run `npm ci` and `npm run demo`. It plays 60 seconds with made-up agents in a temporary folder.
 
 ## What it does
 

@@ -1,8 +1,158 @@
 import { describe, expect, it } from "vitest";
-import { claudeReading, clientOf, codexReading, currentLimits, grokReading, LIMITS_EVERY_MS, percent, READING_FOR_MS, retainReadings, typedReading, validReadings } from "./limits.ts";
+import { claudeReading, clientOf, codexReading, currentLimits, grokReading, LIMITS_EVERY_MS, percent, parseWait, READING_FOR_MS, retainReadings, typedReading, updateWait, validReadings, waitFrom, type LimitWindow } from "./limits.ts";
 
 const NOW = new Date(2026, 11, 16, 15, 0).getTime();
 const HOUR = 3_600_000;
+
+describe("updateWait", () => {
+  const wait = waitFrom(NOW);
+  const read = (windows: readonly LimitWindow[], at = NOW + 1) => ({ remaining: 0, at, windows });
+  const spent = (resetsAt: number | null, label = "session") => ({ label, remaining: 0, resetsAt });
+  const free = { label: "week", remaining: 40, resetsAt: NOW + 50 * HOUR };
+  const session = { label: "session", remaining: 80, resetsAt: NOW + 5 * HOUR };
+
+  it("takes the reset of the used-up window and ends once at that time", () => {
+    const known = updateWait(wait, read([spent(NOW + HOUR), free]), NOW + 1);
+    expect(known).toMatchObject({ until: NOW + HOUR, isBack: false });
+    expect(updateWait(known, read([spent(NOW + HOUR), free]), NOW + HOUR - 1)).toBe(known);
+    const back = updateWait(known, undefined, NOW + HOUR);
+    expect(back.isBack).toBe(true);
+    expect(updateWait(back, read([spent(NOW + 9 * HOUR)], NOW + 2 * HOUR), NOW + 2 * HOUR)).toBe(back);
+  });
+
+  it("waits for the last reset when two windows are used up", () => {
+    expect(updateWait(wait, read([spent(NOW + HOUR), spent(NOW + 9 * HOUR, "week")]), NOW + 1).until).toBe(NOW + 9 * HOUR);
+    expect(updateWait(wait, read([spent(NOW + HOUR), spent(null, "week")]), NOW + 1).until).toBeNull();
+  });
+
+  it.each([
+    ["there is no reading", undefined],
+    ["the reading is older than the stop", read([spent(NOW + HOUR)], NOW - 1)],
+    ["no shared window is used up", read([free, spent(NOW + HOUR, "Fable")])],
+  ])("does not guess when %s", (_name, reading) => {
+    expect(updateWait(wait, reading, NOW + 20 * HOUR)).toBe(wait);
+  });
+
+  it("ends when the first full reading after the stop shows both windows available", () => {
+    const back = updateWait(wait, read([session, free], NOW + 9 * HOUR), NOW + 9 * HOUR);
+    expect(back).toMatchObject({ isBack: true, isTold: false });
+    expect(updateWait(parseWait(wait)!, read([session, free], NOW + 9 * HOUR), NOW + 9 * HOUR).isBack).toBe(true);
+  });
+
+  it.each([
+    ["was taken before the stop", read([session, free], NOW - 1)],
+    ["holds only the session window", read([session])],
+    ["holds only the week window", read([free])],
+    ["holds no window", read([])],
+    ["shows a used-up window of one model", read([session, free, spent(null, "Fable")])],
+  ])("does not end when the only reading %s", (_name, reading) => {
+    expect(updateWait(wait, reading, NOW + 9 * HOUR)).toBe(wait);
+  });
+
+  it("without a reset time ends only when a later reading shows quota again", () => {
+    const unknown = updateWait(wait, read([spent(null), free]), NOW + 1);
+    expect(unknown).toMatchObject({ until: null, isBack: false });
+    expect(updateWait(unknown, read([spent(null), free]), NOW + 6 * HOUR)).toBe(unknown);
+    expect(updateWait(unknown, read([{ ...spent(null), remaining: 100 }, free], NOW + 6 * HOUR), NOW + 6 * HOUR).isBack).toBe(true);
+  });
+
+  it("keeps waiting for the used-up week when a reading holds only the session window", () => {
+    const known = updateWait(wait, read([spent(NOW + 50 * HOUR, "week"), session]), NOW + 1);
+    const partial = updateWait(known, read([session], NOW + HOUR), NOW + HOUR);
+    expect(partial).toMatchObject({ until: NOW + 50 * HOUR, isBack: false });
+    expect(updateWait(partial, read([session, free], NOW + 2 * HOUR), NOW + 2 * HOUR).isBack).toBe(true);
+    expect(updateWait(partial, read([session], NOW + 50 * HOUR), NOW + 50 * HOUR).isBack).toBe(true);
+  });
+
+  it("asks for each of two used-up windows, also in separate readings", () => {
+    const known = updateWait(wait, read([spent(null), spent(null, "week")]), NOW + 1);
+    const half = updateWait(known, read([session], NOW + 2), NOW + 2);
+    expect(half).toMatchObject({ until: null, isBack: false });
+    expect(updateWait(half, read([free], NOW + 3), NOW + 3).isBack).toBe(true);
+  });
+
+  it("ends with the later of two different resets", () => {
+    const known = updateWait(wait, read([spent(NOW + HOUR), spent(NOW + 9 * HOUR, "week")]), NOW + 1);
+    expect(updateWait(known, undefined, NOW + HOUR).isBack).toBe(false);
+    const renewed = updateWait(known, read([session, spent(NOW + 9 * HOUR, "week")], NOW + 2 * HOUR), NOW + 2 * HOUR);
+    expect(renewed).toMatchObject({ until: NOW + 9 * HOUR, isBack: false });
+    expect(updateWait(renewed, undefined, NOW + 9 * HOUR).isBack).toBe(true);
+  });
+
+  it("moves the time when a reading after it still shows a used-up limit", () => {
+    const known = updateWait(wait, read([spent(NOW + HOUR), free]), NOW + 1);
+    const later = NOW + HOUR + 1;
+    const moved = updateWait(known, read([spent(NOW + 6 * HOUR), free], later), later);
+    expect(moved).toMatchObject({ until: NOW + 6 * HOUR, isBack: false });
+    expect(updateWait(moved, undefined, NOW + 6 * HOUR).isBack).toBe(true);
+  });
+
+  it.each([
+    ["no time", null],
+    ["only the passed time", NOW + HOUR],
+  ])("waits for proof when a used-up reading after the reset gives %s", (_name, resetsAt) => {
+    const known = updateWait(wait, read([spent(NOW + HOUR), free]), NOW + 1);
+    const reading = read([spent(resetsAt), free], NOW + HOUR);
+    const unknown = updateWait(known, reading, NOW + HOUR);
+    expect(unknown).toMatchObject({ until: null, isBack: false });
+    expect(updateWait(unknown, reading, NOW + 2 * HOUR)).toBe(unknown);
+    expect(updateWait(unknown, read([session], NOW + 2 * HOUR), NOW + 2 * HOUR).isBack).toBe(true);
+  });
+
+  it.each([
+    ["there is no reading", undefined],
+    ["the last reading is older than the stop", read([spent(NOW + 9 * HOUR)], NOW - 1)],
+    ["the last reading is older than the reset", read([spent(NOW + HOUR), free], NOW + 2)],
+  ])("trusts the passed time when %s", (_name, reading) => {
+    const known = updateWait(wait, read([spent(NOW + HOUR), free]), NOW + 1);
+    expect(updateWait(known, reading, NOW + HOUR - 1).isBack).toBe(false);
+    expect(updateWait(known, reading, NOW + HOUR).isBack).toBe(true);
+  });
+
+  it("keeps a known time when an earlier reading leaves it out", () => {
+    const known = updateWait(wait, read([spent(NOW + HOUR), free]), NOW + 1);
+    expect(updateWait(known, read([spent(null), free], NOW + 2), NOW + 2)).toBe(known);
+  });
+
+  it("ignores a damaged saved wait", () => {
+    const damaged = [
+      undefined,
+      {},
+      { since: NOW },
+      { since: "x", until: null },
+      { since: NOW, until: null, spent: [{ label: "week" }] },
+      { since: NOW, until: null, spent: [{ resetsAt: null }] },
+    ];
+    expect(damaged.map(parseWait)).toEqual(damaged.map(() => undefined));
+    expect(parseWait(wait)).toEqual({ ...wait, isRestored: true });
+    const known = updateWait(wait, read([spent(NOW + HOUR), spent(NOW + 9 * HOUR, "week")]), NOW + 1);
+    expect(parseWait(JSON.parse(JSON.stringify(known)))).toEqual({ ...known, isRestored: true });
+  });
+
+  describe("saved without the used-up windows", () => {
+    const old = (until: number | null, isRead = true, isBack = false) => parseWait({ since: NOW, until, isRead, isBack })!;
+
+    it("ends at its time or once both windows are renewed", () => {
+      const partial = updateWait(old(NOW + 9 * HOUR), read([session]), NOW + 1);
+      expect(partial).toMatchObject({ until: NOW + 9 * HOUR, isBack: false });
+      expect(updateWait(partial, undefined, NOW + 9 * HOUR).isBack).toBe(true);
+      expect(updateWait(partial, read([free], NOW + 2), NOW + 2).isBack).toBe(true);
+    });
+
+    it("needs proof of both windows without a time", () => {
+      const partial = updateWait(old(null), read([session]), NOW + 1);
+      expect(partial.isBack).toBe(false);
+      expect(updateWait(partial, read([session, free], NOW + 2), NOW + 2).isBack).toBe(true);
+    });
+
+    it("does not guess before the first full reading and does not repeat a notice", () => {
+      const fresh = old(null, false);
+      expect(updateWait(fresh, read([session]), NOW + 1)).toBe(fresh);
+      expect(updateWait(fresh, read([session, free]), NOW + 1).isBack).toBe(true);
+      expect(old(NOW + 1, true, true)).toMatchObject({ isBack: true, isTold: true });
+    });
+  });
+});
 
 describe("claudeReading", () => {
   it("reads every window and its reset", () => {

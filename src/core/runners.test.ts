@@ -31,7 +31,7 @@ describe("runners", () => {
   });
 
   it("allows the bridge tools only to a Claude run with a token, and widens nothing else", () => {
-    const tools = "mcp__whipster__list_agents,mcp__whipster__send_task,mcp__whipster__wait_for_result,mcp__whipster__decide_change";
+    const tools = "mcp__whipster__list_agents,mcp__whipster__send_task,mcp__whipster__wait_for_result,mcp__whipster__read_change,mcp__whipster__decide_change";
     const claude: Job = { ...job, client: "claude", check: "" };
     const run = { ...claude, output: "var/out" };
     for (const each of [claude, { ...claude, check: "npm test" }, run]) {
@@ -83,7 +83,7 @@ describe("runners", () => {
 
     it("keeps the rules next to the bridge tools and in a resumed run", () => {
       const rules = '"Bash(npm test)"';
-      const tools = "mcp__whipster__list_agents,mcp__whipster__send_task,mcp__whipster__wait_for_result,mcp__whipster__decide_change";
+      const tools = "mcp__whipster__list_agents,mcp__whipster__send_task,mcp__whipster__wait_for_result,mcp__whipster__read_change,mcp__whipster__decide_change";
       expect(defaultCommand({ ...claude, token: "t" }, "b.md")).toBe(`${edit} --allowedTools ${rules},${tools} --max-turns 200`);
       expect(defaultCommand(claude, "b.md", "cart-1")).toBe(`${edit} --allowedTools ${rules} --max-turns 40 --resume cart-1`);
     });

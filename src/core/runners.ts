@@ -13,9 +13,13 @@ export interface Job {
   readonly effort?: string;
   readonly place: string;
   readonly notes: string;
+  /** The worktree in `place`, or the `output` folder, holds the work of a stopped run. */
+  readonly unfinished?: boolean;
   readonly judges: boolean;
   readonly output?: string;
   readonly share?: readonly string[];
+  readonly commit?: string;
+  readonly commitGaps?: string;
   readonly token?: string;
   /** For a judge: the content the check passed on. */
   readonly seal?: string;
@@ -35,6 +39,8 @@ export interface JobResult {
   /** The Git tree of the content that was checked or judged. */
   readonly seal?: string;
   readonly checkFailure?: CheckFailure | undefined;
+  /** Set when the agent was stopped but some of its processes did not end in time, or nothing confirms that they ended. */
+  readonly isAlive?: boolean;
 }
 
 export interface Runner {
@@ -46,11 +52,15 @@ export interface Runner {
 
 export type Runners = Readonly<Partial<Record<Client, Runner>>>;
 
-const BRIDGE_TOOLS = ["list_agents", "send_task", "wait_for_result", "decide_change"].map((name) => `mcp__whipster__${name}`).join(",");
+const BRIDGE_TOOLS = ["list_agents", "send_task", "wait_for_result", "read_change", "decide_change"].map((name) => `mcp__whipster__${name}`).join(",");
 const LEADING =
-  "You lead this task. You may pass parts of it on to other agents with list_agents and send_task of the whipster MCP server. Wait for every part with wait_for_result before you end, because ending stops the unfinished ones. Check their reports yourself. You may only send a change back, with decide_change, verdict redo and notes; accepting and rejecting is for your lead. A part without check and output reads your current folder, uncommitted changes included; a part with check or output starts from the project itself, a check from its last commit, and does not see them. Return one report for the whole task.";
+  "You lead this task. You may pass parts of it on to other agents with list_agents and send_task of the whipster MCP server. Wait for every part with wait_for_result before you end, because ending stops the unfinished ones. Check their reports yourself and read their changes with read_change. You may only send a change back, with decide_change, verdict redo and notes; accepting and rejecting is for your lead. A part without check and output reads your current folder, uncommitted changes included; a part with check or output starts from the project itself, a check from its last commit, and does not see them. Return one report for the whole task.";
 const ALONE = "Do the whole task yourself; the Whipster tools are not available in this run.";
 
+const UNFINISHED =
+  "The work in this folder is unfinished. An earlier run made it and was stopped by a usage limit, a timeout or a restart, so nobody has checked it. Review it first (git status, git diff and the new files), correct what is wrong, then continue from it.";
+
+export const COMMIT = /^[0-9a-f]{4,64}$/iu;
 const CHECK_TOKEN = /"[^"]*"|'[^']*'|&&|[^"'&]+|["'&]/gu;
 const ESCAPED_QUOTE = /\\["']/u;
 const FOLDER_CHANGE = /(?:^|[;&|(\n])\s*(?:cd|chdir|pushd|popd|set-location)(?![\w-])/iu;
@@ -201,18 +211,27 @@ function checkNote(job: Job, isOwn: boolean): string {
 
 export function briefOf(job: Job, isHere = false, isOwn = false): string {
   const rules: Readonly<Record<Mode, string>> = {
-    read: "Only read and analyse. Do not change any files.",
+    read: `Only read and analyse. Do not change any files.${job.commit === undefined ? "" : ` ${commitNote(job.commit)}${job.commitGaps ?? ""}`}`,
     run: `You may run commands and scripts and use the network. Write files only in ${job.output}. Do not change, add or delete any other file, and do not commit. Whipster reports tracked files that change while you work.`,
     edit: checkNote(job, isOwn),
   };
   const shared = (job.share ?? []).length === 0 ? "" : `\n${sharedNote(job.share ?? [])}`;
   const rule = `${rules[modeOf(job)]}${modeOf(job) === "edit" ? shared : ""}`;
-  const where = isHere ? "is already in this folder" : `is in ${job.place}; read it there and start from it`;
+  const away = job.place === "" ? "is no longer available" : `is in ${job.place}; read it there and start from it`;
+  const where = isHere ? "is already in this folder" : away;
   const notes = job.notes === "" ? "" : `\n\nAn earlier attempt ${where}. It was sent back with these notes:\n${job.notes}`;
+  const remains = modeOf(job) === "run"
+    ? `The results in ${job.output} are unfinished. An earlier run of this task was stopped by a restart, so some steps may already be done. Review what is there first, then continue from it.`
+    : UNFINISHED;
+  const unfinished = job.unfinished === true && (isHere || modeOf(job) === "run") ? `\n\n${remains}` : "";
   const leading = job.token === undefined ? ALONE : LEADING;
-  return `${job.text}${notes}\n\n${leading}\n\nWork only in the current folder. Never commit or change branches. ${rule}
+  return `${job.text}${notes}${unfinished}\n\n${leading}\n\nWork only in the current folder. Never commit or change branches. ${rule}
 Run each shell command alone. Do not use cd or Set-Location or chain commands with ; or &&. Headless runs cannot ask for approval.
 End with a short report: what you did, what you could not check and what is left.\n`;
+}
+
+function commitNote(commit: string): string {
+  return `The current folder is a temporary worktree of the project at commit ${commit}. Read the files here, not in the project folder, which may differ. Folders that Git ignores, such as node_modules, are missing here, and anything you write here is thrown away.`;
 }
 
 export function sharedNote(share: readonly string[]): string {
@@ -238,5 +257,5 @@ export function verdictIn(text: string): Verdict | null {
 }
 
 export function retryOf(job: Job, output: string): string {
-  return `${briefOf(job, true)}\nAn earlier attempt is already in this folder, but the check failed. Fix the cause, not the tests, unless a test is wrong. The end of the output:\n\n${output}\n`;
+  return `${briefOf({ ...job, unfinished: false }, true)}\nAn earlier attempt is already in this folder, but the check failed. Fix the cause, not the tests, unless a test is wrong. The end of the output:\n\n${output}\n`;
 }

@@ -1,15 +1,15 @@
-import { notices } from "./notices.ts";
+import { limitNotices, notices, type Notice } from "./notices.ts";
 import { initialLang, isLang, type Lang } from "../src/i18n.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerMonitor, shell, Tray } from "electron";
 import { currentLimits, LIMITS_EVERY_MS, retainReadings, validReadings, type Readings } from "../src/core/limits.ts";
 import { quietly } from "../src/core/quietly.ts";
 import { Router } from "../src/core/router.ts";
 import { addToShift, currentShift, type Counter } from "../src/core/shift.ts";
-import { Supervisor } from "../src/core/supervisor.ts";
+import { REFRESH_EVERY_MS, Supervisor } from "../src/core/supervisor.ts";
 import { checkLine, isAllowedCommand } from "../src/core/settings.ts";
 import { AUTHOR_URL, REPO_URL } from "../src/keys.ts";
 import { CLIENTS, type AppState, type Choice, type Client, type Source } from "../src/core/types.ts";
@@ -32,14 +32,17 @@ import {
 import { loginStart, runsHeadless, startsHidden, toolsToConnect, writeEntry } from "./autostart.ts";
 import { CatWindow } from "./cat-window.ts";
 import { ConfigFile } from "./config.ts";
-import { keepPrograms, leftNote, settleChange, startJob } from "./jobs.ts";
+import { clearCommitCopies, findCommit, forgetChange, keepPrograms, leftNote, readChange, settleChange, startJob } from "./jobs.ts";
 import { ProgramFile } from "./programs.ts";
+import { Notifier } from "./notify.ts";
 import { ProjectNames } from "./projects.ts";
-import { createBridgeServer, dropSession, forgetClosed, listen, screenSpawn } from "./server.ts";
+import { createBridgeServer, dropSession, forgetClosed, listen, screenSpawn, settleLimits } from "./server.ts";
 import { keeper, readStored, TaskFile, writeJson } from "./store.ts";
 import { foreignRows, parsePrices, reportOf, type Prices, type UsageReport } from "../src/core/usage.ts";
 import { keepUsage, readCcSwitch, readClaudeLimit, readCodexLimit, readGrokLimit, UsageLogs, type LoggedClient } from "./usage.ts";
 import { loginPath } from "./shell-path.ts";
+import { writtenAt } from "./transcript.ts";
+import { quitAfter } from "./shutdown.ts";
 import { SessionWindows } from "./windows.ts";
 import { repoOfWorktree } from "./worktree.ts";
 
@@ -48,17 +51,18 @@ const ROUTER_WAIT_MS = 45_000;
 const LONG_WAIT_MS = 4 * 60_000;
 const JOB_LIMIT_MS = 90 * 60_000;
 const CHECK_LIMIT_MS = 20 * 60_000;
+const SHUTDOWN_LIMIT_MS = 15_000;
 const USAGE_EVERY_MS = 10 * 60_000;
 const USAGE_FOR_MS = 31 * 24 * 60 * 60_000;
 const PRICES_FOR_MS = 24 * 60 * 60_000;
 const PRICES_URL = "https://models.dev/api.json";
-const REFRESH_MS = 30_000;
 const headless = runsHeadless(process.argv);
 if (headless) {
   process.on("uncaughtException", (error) => {
     console.error(`Whipster stopped: ${String(error)}`);
     app.exit(1);
   });
+  process.on("SIGTERM", () => app.quit());
 }
 const root = app.getAppPath();
 const preload = join(root, "dist-electron", "preload.cjs");
@@ -69,6 +73,7 @@ const places: Places = {
 };
 const usageFile = join(places.data, "usage.json");
 const shiftFile = join(places.data, "shift.json");
+const sessionsFile = join(places.data, "sessions.json");
 const runsFolder = join(places.data, "runs");
 
 const config = new ConfigFile(places.data, places.bridge);
@@ -84,6 +89,7 @@ let prices: Prices = {};
 let pricesAt = 0;
 let routerConnected = routerConnections(places.home);
 const newNotices = notices();
+const notifier = new Notifier({ command: () => config.notify, folder: places.data, log: (line) => console.error(line) });
 const shown = new Set<Notification>();
 let language: Lang | undefined;
 let quitting = false;
@@ -123,6 +129,7 @@ const router: Router = new Router({
   inScope: (session) => supervisor.inScope(session),
   realPath,
   repoOf: repoOfWorktree,
+  findCommit,
   confirm: (session, { title, ...request }, signal) =>
     supervisor.confirm(session, { toolName: title, ...request }, waitMs(session.source), signal),
   isKnownCheck: (folder, check) => isAllowedCommand(config.settings, folder, check),
@@ -140,13 +147,15 @@ const router: Router = new Router({
       (result) => {
         judges.delete(job.id);
         finish(result);
-        if (job.judges || result.failure !== "limit") {
+        if (!quitting && (job.judges || result.failure !== "limit")) {
           void refreshLimits();
         }
       },
       onPlace,
     );
   },
+  readChange: (cwd, place, file) => readChange(runsFolder, cwd, place, file),
+  forgetChange,
   settle: (cwd, place, verdict, seal) => settleChange(runsFolder, cwd, place, verdict, seal),
   leftNote,
   onChange: () => {
@@ -177,6 +186,11 @@ function onTurnEnd(_client: Client, outOfLimit: boolean): void {
   }
 }
 
+function checkLimits(): void {
+  const back = settleLimits({ bindings: sessionsFile, windows, supervisor }, readings);
+  notify(limitNotices(projects.label(back), currentLanguage()));
+}
+
 async function refreshLimits(): Promise<void> {
   const readers = { claude: readClaudeLimit, codex: readCodexLimit, grok: readGrokLimit };
   const wanted = (["claude", "codex", "grok"] as const).filter((client) => connected[client]);
@@ -184,6 +198,7 @@ async function refreshLimits(): Promise<void> {
     wanted.map(async (client) => [client, await readers[client](places.data).catch(() => null)] as const),
   );
   readings = retainReadings(readings, found);
+  checkLimits();
   router.dispatch();
   broadcast();
 }
@@ -215,10 +230,6 @@ function realPath(path: string): string | null {
   } catch {
     return null;
   }
-}
-
-function activityAt(path: string): number {
-  return statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0;
 }
 
 function tasksWithJudges(): AppState["tasks"] {
@@ -263,17 +274,22 @@ function broadcast(): void {
   for (const window of BrowserWindow.getAllWindows()) {
     window.webContents.send("state", current);
   }
-  if (headless) {
-    return;
-  }
-  const fresh = newNotices(current, language ?? initialLang(null, app.getPreferredSystemLanguages()));
-  if (fresh.length === 0 || (panel?.isVisible() === true && panel.isFocused())) {
+  notify(newNotices(current, currentLanguage()));
+}
+
+function currentLanguage(): Lang {
+  return language ?? initialLang(null, app.getPreferredSystemLanguages());
+}
+
+function notify(fresh: readonly Notice[]): void {
+  notifier.send(fresh.map(({ message }) => message));
+  if (headless || fresh.length === 0 || (panel?.isVisible() === true && panel.isFocused())) {
     return;
   }
   panel?.flashFrame(true);
   if (Notification.isSupported()) {
-    for (const options of fresh) {
-      const notice = new Notification(options);
+    for (const { title, body } of fresh) {
+      const notice = new Notification({ title, body });
       shown.add(notice);
       notice.on("click", openPanel);
       notice.on("close", () => shown.delete(notice));
@@ -460,9 +476,10 @@ async function start(): Promise<void> {
   await app.whenReady();
   refreshHook(places);
   upgradeHooks(places);
+  void clearCommitCopies(runsFolder).catch(() => {});
   const token = randomBytes(32).toString("hex");
   const bridgeHash = createHash("sha256").update(readFileSync(join(places.bridge, "whipster-mcp.mjs"))).digest("hex");
-  const port = await listen(createBridgeServer({ bindings: join(places.data, "sessions.json"), supervisor, windows, router, token, bridgeHash, onTurnEnd }));
+  const port = await listen(createBridgeServer({ bindings: sessionsFile, supervisor, windows, router, token, bridgeHash, onTurnEnd }));
   writeJson(join(places.data, "bridge.json"), { port, token });
   registerIpc();
   app.on("before-quit", () => {
@@ -478,10 +495,14 @@ async function start(): Promise<void> {
     router.dispatch();
     broadcast();
   });
+  powerMonitor.on("suspend", () => supervisor.suspend());
+  powerMonitor.on("resume", () => supervisor.resume());
   setInterval(() => {
     forgetClosed({ supervisor, windows, router });
-    supervisor.refresh(activityAt);
-  }, REFRESH_MS);
+    supervisor.refresh(writtenAt);
+    checkLimits();
+    notify(newNotices(state(), currentLanguage()));
+  }, REFRESH_EVERY_MS);
   setInterval(() => void refreshLimits(), LIMITS_EVERY_MS);
   setInterval(() => void usage().catch(() => {}), USAGE_EVERY_MS);
   if (headless) {
@@ -515,10 +536,17 @@ app.on("second-instance", (_event, argv) => {
     openPanel();
   }
 });
-app.on("before-quit", () => {
-  quitting = true;
-  router.stopAll();
-});
+app.on(
+  "before-quit",
+  quitAfter(
+    () => {
+      quitting = true;
+      notifier.stop();
+      return router.shutdown(SHUTDOWN_LIMIT_MS);
+    },
+    () => app.quit(),
+  ),
+);
 app.on("window-all-closed", () => {});
 
 start().catch((error: unknown) => {

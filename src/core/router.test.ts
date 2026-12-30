@@ -50,6 +50,7 @@ const options = (): RouterOptions => ({
   inScope: ({ cwd }) => cwd !== "C:/secret",
   realPath: (path) => (path.endsWith("/link") ? "C:/private" : path.endsWith("/gone") ? null : path),
   repoOf: (folder) => (folder.startsWith("D:/trees/") ? `${FOLDER}${folder.endsWith("other") ? "/../other" : ""}` : null),
+  findCommit: (_folder, commit) => Promise.resolve(commit),
   confirm,
   onChange: vi.fn<() => void>(),
   canLaunch: (client) => client !== "opencode",
@@ -57,7 +58,7 @@ const options = (): RouterOptions => ({
   waitMs: () => 30,
   isKnownCheck: () => false,
   rememberCheck: vi.fn<RouterOptions["rememberCheck"]>(),
-  settle: vi.fn<RouterOptions["settle"]>(),
+  readChange: vi.fn<RouterOptions["readChange"]>(), settle: vi.fn<RouterOptions["settle"]>(),
   now: Date.now,
 });
 
@@ -987,6 +988,7 @@ describe("background work", () => {
       inScope: () => true,
       realPath: (path) => path,
       repoOf: () => null,
+      findCommit: (_folder, commit) => Promise.resolve(commit),
       confirm,
       onChange: vi.fn<() => void>(),
       canLaunch: () => true,
@@ -994,7 +996,7 @@ describe("background work", () => {
       waitMs: () => 30,
       isKnownCheck: () => false,
       rememberCheck: vi.fn<RouterOptions["rememberCheck"]>(),
-      settle: vi.fn<RouterOptions["settle"]>(),
+      readChange: vi.fn<RouterOptions["readChange"]>(), settle: vi.fn<RouterOptions["settle"]>(),
       now: Date.now,
     });
     await opencode.call(lead, "send_task", { kind: "tests", task: "Test the cart" });
