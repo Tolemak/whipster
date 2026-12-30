@@ -1155,6 +1155,9 @@ async function makeCommitCopy(root: string, copy: string, commit: string, platfo
 }
 
 async function discardCommitCopy(root: string, copy: string, platform = process.platform): Promise<string> {
+  if (await staysIn(copy)) {
+    return kept(copy);
+  }
   const left = await discardCopy(root, copy, platform);
   if (left === "") {
     rmSync(markOf(copy), { force: true });
@@ -1633,7 +1636,7 @@ async function perform(run: Run): Promise<FiledResult> {
     if (job.judges) {
       return await judge(run);
     }
-    if (await staysIn(job.place)) {
+    if (await staysIn(modeOf(job) === "run" ? job.cwd : job.place)) {
       return refused(job, `${LEFT}\n\nThe agent was not started again.`);
     }
     if (modeOf(job) === "run") {

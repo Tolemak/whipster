@@ -711,6 +711,32 @@ describe("background jobs", () => {
     expect((await perform({ output: "res", cwd: home })).report).toMatch(/calm\n\nResults are in .+res:\n\(no files\)$/su);
   });
 
+  it("does not hand a task with output to the next agent while the one before may still run", GIT_TIMEOUT, async () => {
+    writeFileSync(join(shop, ".gitignore"), "var/\n");
+    git("add", "-A");
+    git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "ignore");
+    const [gate, mark] = [join(home, "gate"), join(home, "second")];
+    const child = `const { existsSync } = require("node:fs"); setInterval(() => existsSync(${JSON.stringify(gate)}) && process.exit(), 50); setTimeout(() => process.exit(), 60000);`;
+    fakeCodex(`
+      import { spawn } from "node:child_process";
+      spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { detached: true, stdio: ["ignore", "inherit", "inherit"] }).unref();
+      console.error("You've hit your usage limit.");
+      process.exitCode = 1;
+    `);
+    fakeAgent("claude", `import { writeFileSync } from "node:fs";writeFileSync(${JSON.stringify(mark)}, "");console.log(JSON.stringify({ result: "done" }));`);
+    try {
+      const first = await perform({ output: "var/out" });
+      expect(first.report).toContain("usage limit");
+      expect(first.failure).not.toBeNull();
+      expect(await perform({ client: "claude", output: "var/out" })).toMatchObject({ failure: "setup", report: expect.stringContaining("was not started again") });
+      expect(existsSync(mark)).toBe(false);
+    } finally {
+      writeFileSync(gate, "");
+    }
+    await vi.waitFor(async () => expect(await perform({ client: "claude", output: "var/out" })).toMatchObject({ failure: null }), { timeout: 20_000, interval: 200 });
+    expect(existsSync(mark)).toBe(true);
+  });
+
   it("says that files could not be compared when Git fails for another reason than a missing repository", GIT_TIMEOUT, async () => {
     const cwd = join(home, "broken");
     mkdirSync(cwd);

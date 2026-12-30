@@ -1,10 +1,12 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { JobResult } from "../src/core/runners.ts";
-import { clearCommitCopies, findCommit } from "./jobs.ts";
+import { clearCommitCopies, findCommit, keepPrograms } from "./jobs.ts";
+import { ProgramFile } from "./programs.ts";
 import { commit, fakeCodex, git, GIT_TIMEOUT, home, JOB, LINK_TYPE, perform, setUpJobs, shop, start } from "./test-jobs.ts";
 import { gitIn } from "./test-home.ts";
 
@@ -126,6 +128,32 @@ describe("a reading task at a commit", GIT_TIMEOUT, () => {
     expectClean();
   });
 
+  it("keeps the worktree while a program that the review started may still run there", async () => {
+    const [gate, pid] = [join(home, "gate"), join(home, "pid")];
+    const child = `const { existsSync } = require("node:fs"); setInterval(() => existsSync(${JSON.stringify(gate)}) && process.exit(), 50); setTimeout(() => process.exit(), 60000);`;
+    fakeCodex(`
+      import { spawn } from "node:child_process";
+      import { writeFileSync } from "node:fs";
+      const left = spawn(process.execPath, ["-e", ${JSON.stringify(child)}], { detached: true, stdio: ["ignore", "inherit", "inherit"] });
+      left.unref();
+      writeFileSync(${JSON.stringify(pid)}, String(left.pid));
+      console.log("done");
+    `);
+    try {
+      const { report } = await perform({ commit: first });
+      expect(report).toContain(`The worktree stays in ${runs()}`);
+      expect(worktrees()).toBe(2);
+      await clearCommitCopies(runs());
+      expect(readdirSync(runs()).filter((name) => name.includes("-commit"))).toHaveLength(2);
+    } finally {
+      writeFileSync(gate, "");
+    }
+    await vi.waitFor(async () => {
+      await clearCommitCopies(runs());
+      expectClean();
+    }, { timeout: 20_000, interval: 200 });
+  });
+
   it("never starts the agent for a commit that is unknown or not a commit", async () => {
     const mark = join(home, "started");
     fakeCodex(`import { writeFileSync } from "node:fs";writeFileSync(${JSON.stringify(mark)}, "");`);
@@ -201,6 +229,26 @@ describe("a reading task at a commit", GIT_TIMEOUT, () => {
       ["only the marker", () => {}],
     ])("clears %s", async (_name, leave) => {
       leave();
+      await clearCommitCopies(runs());
+      expect(readdirSync(runs())).toEqual([]);
+      expect(worktrees()).toBe(1);
+    });
+
+    it("keeps a copy while a program of the closed Whipster runs there and clears it once that has ended", async () => {
+      add();
+      const agent = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { cwd: home, detached: true, stdio: "ignore" });
+      const ended = once(agent, "exit");
+      try {
+        const programs = join(home, "programs.json");
+        new ProgramFile(programs).add(agent.pid ?? 0, copy);
+        keepPrograms(new ProgramFile(programs));
+        await clearCommitCopies(runs());
+        expect(readFileSync(join(copy, "cart.txt"), "utf8")).toBe("old");
+        expect(existsSync(mark)).toBe(true);
+      } finally {
+        agent.kill("SIGKILL");
+      }
+      await ended;
       await clearCommitCopies(runs());
       expect(readdirSync(runs())).toEqual([]);
       expect(worktrees()).toBe(1);
