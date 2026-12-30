@@ -680,6 +680,26 @@ describe("background jobs", () => {
     expect(readFileSync(join(shop, "var", "prices", "btc.csv"), "utf8")).toBe("1,2");
   });
 
+  it("does not inspect a shared link reported by Git as an ignored directory", GIT_TIMEOUT, async () => {
+    writeFileSync(join(shop, ".gitignore"), "var/\n");
+    commit("ignore");
+    mkdirSync(join(shop, "var"));
+    writeFileSync(join(shop, "var", "data.txt"), "keep");
+    fakeCodex('console.log("nothing");');
+    const processes = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    vi.mocked(spawn).mockImplementation((program, args, options) => {
+      const child = processes.spawn(program, args, options);
+      if (Array.isArray(args) && args.includes("--ignored=matching")) {
+        child.stdout?.push("!! var/\0");
+      }
+      return child;
+    });
+    expect(await perform({ check: "node -e 0", share: ["var"] })).toMatchObject({ failure: null, place: "" });
+    expect(spawn).toHaveBeenCalledWith(expect.anything(), expect.arrayContaining(["--ignored=matching"]), expect.anything());
+    expect(opendir).not.toHaveBeenCalledWith(expect.stringMatching(/var$/u));
+    expect(readFileSync(join(shop, "var", "data.txt"), "utf8")).toBe("keep");
+  });
+
   it("links only folders that Git ignores", GIT_TIMEOUT, async () => {
     mkdirSync(join(shop, "src"));
     fakeCodex('console.log("nothing");');
