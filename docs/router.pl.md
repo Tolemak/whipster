@@ -63,16 +63,17 @@ Sprawdzone z prawdziwymi narzędziami: Claude Code przekazał zadanie Codexowi w
 
 ## Zadania odłożone na później
 
-Z `later: true` w `send_task` prowadzący odkłada zadanie dla zbiornika w tle, zamiast je uruchamiać. To sposób na pożyteczną pracę, która może poczekać. Whipster sprawdza je jak każde inne i od razu pyta o zgodę, jeśli jest potrzebna, a nie dopiero przy starcie. Odpowiedź podaje numer, a `wait_for_result` mówi, że zadanie jest odłożone.
+Z `later: true` w `send_task` prowadzący odkłada zadanie dla zbiornika w tle, zamiast je uruchamiać. To sposób na pożyteczną pracę, która może poczekać. Whipster sprawdza je jak każde inne i od razu pyta o zgodę, jeśli jest potrzebna, a nie dopiero przy starcie. Odpowiedź podaje numer, a `wait_for_result` mówi, że zadanie jest odłożone. Gdy nie da się zapisać `tasks.json`, Whipster odmawia i nie zachowuje zadania.
 
 Odłożone zadanie rusza samo, gdy spełnione jest to wszystko:
 
-- Limit tygodniowy agenta, który może je wziąć, a w Groku także miesięczny, odnowi się w ciągu godzin z ustawienia **Najpierw zużyj limit, który odnowi się w ciągu (h)** i zostało co najmniej 30%. Dotyczy to każdego zbiornika w tle, nie tylko „inteligentnie”. Odczyt starszy niż 20 minut i wartość wpisana ręcznie się nie liczą, więc OpenCode nigdy nie zaczyna takiego zadania sam. Gdy godziny są ustawione na 0, odłożone zadania ruszają tylko ręcznie.
+- Limit tygodniowy agenta, który może je wziąć, a w Groku także miesięczny, odnowi się w ciągu godzin z ustawienia **Najpierw zużyj limit, który odnowi się w ciągu (h)** i zostało co najmniej 30%. Dotyczy to każdego zbiornika w tle, nie tylko „inteligentnie”. Odczyt starszy niż 20 minut, odczyt z przyszłości po cofnięciu zegara i wartość wpisana ręcznie się nie liczą, więc OpenCode nigdy nie zaczyna takiego zadania sam. Gdy godziny są ustawione na 0, odłożone zadania ruszają tylko ręcznie. Prowadzący może korzystać z tego samego abonamentu. Odłożone zadanie zużywa wtedy także ich wspólny limit tygodniowy. To celowe, bo rusza samo tylko wtedy, gdy ten limit i tak by przepadł.
 - Ten agent jest wolny i nie robi innego odłożonego zadania, w żadnym folderze. Limit 5-godzinny, rezerwy, wstrzymani agenci i liczba zadań naraz działają jak przy każdym zadaniu.
 - Folder projektu, zbiornik i rola nadal istnieją. W zbiorniku, który pyta, zadanie mogą wziąć tylko agenci wymienieni w zgodzie.
-- Ustawienia nadal pozwalają na to bez pytania. Gdy zbiornik zaczął pytać, komenda sprawdzająca nie jest już zapamiętana albo folder nie jest już dozwolony, zadanie czeka, aż sam je uruchomisz.
+- Ustawienia nadal pozwalają na to bez pytania. Gdy zbiornik zaczął pytać, komenda sprawdzająca nie jest już zapamiętana, folder nie jest już dozwolony albo link prowadzi go teraz w inne miejsce, zadanie czeka. Lista pokazuje wtedy całą prośbę z agentami, rolą, sprawdzeniem i folderami, a **Zgódź się i uruchom** oznacza Twoją zgodę. Zadanie mogą wziąć tylko wymienieni tam agenci.
+- Start da się zapisać w `tasks.json`, dzięki czemu po awarii żadne zadanie nie rusza drugi raz. Jeśli się nie da, Whipster próbuje później.
 
-Whipster szuka takich zadań przy każdym odczycie limitów, co 5 minut, i gdy kończy się inne zadanie. Jeśli właściwy moment trwa już przy odkładaniu, zadanie rusza od razu, a odpowiedź o tym mówi. Gdy agentowi się nie uda, zadanie przejmuje następny w zbiorniku, jak zawsze.
+Whipster szuka takich zadań przy każdym odczycie limitów, co 5 minut, gdy kończy się inne zadanie i gdy zmienisz ustawienia. Zadania z kolejki mają pierwszeństwo. Jeśli właściwy moment trwa już przy odkładaniu, zadanie rusza od razu, a odpowiedź o tym mówi. Gdy agentowi się nie uda, zadanie przejmuje następny w zbiorniku, jak zawsze.
 
 **Odłożone na później** w zakładce Pulpit pokazuje te zadania z folderem, wiekiem i powodem, dla którego jeszcze nie ruszyły. **Uruchom teraz** uruchamia zadanie według zwykłych zasad, także przy wyłączonym ustawieniu; może ono wtedy poczekać w kolejce. **Usuń** je kasuje. Odłożonych zadań może być 50. Starsze niż 60 dni są oznaczone, a nie kasowane.
 

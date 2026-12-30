@@ -5,7 +5,9 @@ import type { Lang, Messages } from "../i18n.ts";
 import { ConfirmButton } from "./ConfirmButton.tsx";
 import { projectName } from "./folder.ts";
 import { PagedList } from "./PagedList.tsx";
+import { RequestText } from "./RequestText.tsx";
 import { titleOf } from "./title.ts";
+import { useGuard } from "./useGuard.ts";
 import "./TaskList.css";
 
 const MINUTE_MS = 60_000;
@@ -33,6 +35,15 @@ function reasonOf(hold: Hold | null, text: Messages, lang: Lang): string {
   return hold.kind === "early" ? text.holdEarly(new Date(hold.at).toLocaleString(lang)) : text.holds[hold.kind];
 }
 
+function ApproveButton({ label, onApprove }: { readonly label: string; readonly onApprove: () => void }) {
+  const [ready] = useGuard();
+  return (
+    <button type="button" disabled={!ready} onClick={onApprove}>
+      {label}
+    </button>
+  );
+}
+
 export function Backlog({ tasks, text, lang }: Props) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -42,6 +53,8 @@ export function Backlog({ tasks, text, lang }: Props) {
   const items = tasks.map((task) => {
     const { id, cwd, hold, kind, savedAt = task.sentAt } = task;
     const preset = PRESETS.find((name) => name === kind);
+    const request = hold?.kind === "consent" ? hold.request : undefined;
+    const start = () => void window.whipster.startSaved(id, request);
     return (
       <li key={id}>
         <b>{text.savedAge(ageOf(Math.max(0, now - savedAt), lang))}</b>
@@ -51,10 +64,20 @@ export function Backlog({ tasks, text, lang }: Props) {
           {isOld(task, now) && ` · ${text.savedOld(OLD_AFTER_DAYS)}`}
         </span>
         <span>{reasonOf(hold, text, lang)}</span>
+        {request !== undefined && (
+          <div className="request">
+            <strong>{request.title}</strong>
+            <RequestText request={request} text={text} />
+          </div>
+        )}
         <span className="actions">
-          <button type="button" disabled={isStuck(hold?.kind ?? null)} onClick={() => void window.whipster.startSaved(id)}>
-            {text.startNow}
-          </button>
+          {request === undefined ? (
+            <button type="button" disabled={isStuck(hold?.kind ?? null)} onClick={start}>
+              {text.startNow}
+            </button>
+          ) : (
+            <ApproveButton key={JSON.stringify(request)} label={text.approveStart} onApprove={start} />
+          )}
           <ConfirmButton
             text={text}
             words={{ button: text.remove, question: text.askRemoveSaved, confirm: text.remove }}

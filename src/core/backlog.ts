@@ -1,5 +1,6 @@
 import type { Expiry } from "./flow.ts";
 import { parseTasks, type RouterTask } from "./ledger.ts";
+import type { RoleText } from "./types.ts";
 
 export const SAVED_LIMIT = 50;
 export const OLD_AFTER_DAYS = 60;
@@ -8,10 +9,21 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 /** Why a saved task cannot start at all now, not even by hand. */
 const STUCK = ["router-off", "pool", "folder", "role", "nobody", "spent"] as const;
 /** Why a saved task does not start by itself. The user can still start it. */
-const PATIENT = ["consent", "off", "limit", "busy", "low", "unknown"] as const;
+const PATIENT = ["consent", "off", "limit", "busy", "low", "unknown", "unsaved"] as const;
 
 export type Block = (typeof STUCK)[number] | (typeof PATIENT)[number];
-export type Hold = { readonly kind: Block } | { readonly kind: "early"; readonly at: number };
+
+/** What the user reads before they allow work to be passed on. */
+export interface Consent {
+  readonly title: string;
+  readonly detail: string;
+  readonly role?: RoleText;
+}
+
+export type Hold =
+  | { readonly kind: Exclude<Block, "consent"> }
+  | { readonly kind: "consent"; readonly request: Consent }
+  | { readonly kind: "early"; readonly at: number };
 
 export interface SavedTask extends RouterTask {
   /** Null until the limits have been checked for the first time. */

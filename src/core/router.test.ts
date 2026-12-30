@@ -867,7 +867,7 @@ describe("background work", () => {
 
   it("keeps the folder that let the lead in with a delegated task after a restart, and still loads tasks stored without it", async () => {
     routing = using({ background: true, delegate: true });
-    const configured = { ...options(), inScope: ({ cwd }: Session) => cwd.startsWith(FOLDER), runners: () => ({ codex: { read: ["own"], run: [], edit: [], report: [] } }) };
+    const configured = { ...options(), inScope: ({ cwd }: Pick<Session, "cwd">) => cwd.startsWith(FOLDER), runners: () => ({ codex: { read: ["own"], run: [], edit: [], report: [] } }) };
     router = new Router(configured);
     const moved = { ...lead, cwd: "D:/trees/shop-fix", root: FOLDER };
     sessions = [moved];

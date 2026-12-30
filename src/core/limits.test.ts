@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { claudeReading, clientOf, codexReading, currentLimits, grokReading, LIMITS_EVERY_MS, percent, parseWait, READING_FOR_MS, retainReadings, typedReading, updateWait, validReadings, waitFrom, type LimitWindow } from "./limits.ts";
+import { claudeReading, clientOf, CLOCK_DRIFT_MS,codexReading, currentLimits, grokReading, LIMITS_EVERY_MS, percent, parseWait, READING_FOR_MS, retainReadings, typedReading, updateWait, validReadings, waitFrom, type LimitWindow } from "./limits.ts";
 
 const NOW = new Date(2026, 11, 16, 15, 0).getTime();
 const HOUR = 3_600_000;
@@ -241,6 +241,14 @@ describe("currentLimits", () => {
     expect(currentLimits(read, typed, NOW + READING_FOR_MS).claude).toMatchObject({ remaining: 5, typed: true });
     expect(currentLimits(read, {}, NOW + READING_FOR_MS).claude).toBeNull();
     expect(validReadings(read, NOW + READING_FOR_MS)).toEqual(read);
+  });
+
+  it("does not know the limit from a reading of the future, apart from a small drift of the clock", () => {
+    const read = { claude: { remaining: 40, at: NOW, windows: [{ label: "week", remaining: 40, resetsAt: NOW + 100 * HOUR }] } };
+    const typed = { codex: typedReading(50, NOW) };
+    const before = (ms: number) => currentLimits(read, typed, NOW - ms);
+    expect(before(CLOCK_DRIFT_MS)).toMatchObject({ claude: { remaining: 40 }, codex: { remaining: 50 } });
+    expect(before(CLOCK_DRIFT_MS + 1)).toMatchObject({ claude: null, codex: null });
   });
 
   it("knows which subscription a session uses", () => {

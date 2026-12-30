@@ -155,6 +155,8 @@ export interface RouterTask {
   readonly waitUntil?: number | undefined;
   /** When the task was saved for later. It stays set after the start, and `sentAt` is then the time of the start. */
   readonly savedAt?: number;
+  /** Where the folder of a task saved for later really was when it was saved or approved. It starts only there. */
+  readonly realCwd?: string;
   readonly sentAt: number;
   readonly startedAt: number | null;
   readonly endedAt: number | null;
@@ -214,7 +216,7 @@ export function trimmed(tasks: readonly RouterTask[], now: number): readonly Rou
   return tasks.filter((task) => isOpen(task) || isWanted(task) || latest.has(task));
 }
 
-const OPTIONAL_TEXTS = ["roleHash", "title", "commit", "override", "seal", "workdir", "scope", "fromFolder"] as const;
+const OPTIONAL_TEXTS = ["roleHash", "title", "commit", "override", "seal", "workdir", "scope", "fromFolder", "realCwd"] as const;
 const OPTIONAL_MARKS = ["unfinished", "resumed", "restored", "isStale"] as const;
 
 function parseTexts(raw: JsonObject): Partial<Record<(typeof OPTIONAL_TEXTS)[number], string>> {

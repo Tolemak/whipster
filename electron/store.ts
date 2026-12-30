@@ -165,6 +165,11 @@ export class TaskFile {
     this.saved = this.read(pauseMs);
   }
 
+  /** Whether the last save worked. */
+  isStored(): boolean {
+    return this.unread === null && this.unsaved === null;
+  }
+
   private read(pauseMs: number): JsonObject {
     let text: string | null;
     try {

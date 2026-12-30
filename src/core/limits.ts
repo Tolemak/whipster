@@ -66,6 +66,10 @@ function readingFrom(windows: readonly LimitWindow[], at: number): Reading | nul
 export const LIMITS_EVERY_MS = 5 * 60_000;
 /** Three refreshes in a row may fail before the router stops trusting the last reading. */
 export const READING_FOR_MS = 4 * LIMITS_EVERY_MS;
+/** How far in the future a reading may be. One from later was made before the clock went back, so its age is unknown. */
+export const CLOCK_DRIFT_MS = 60_000;
+
+const isRecent = ({ at }: Reading, forMs: number, now: number): boolean => now - at < forMs && at - now <= CLOCK_DRIFT_MS;
 
 export function retainReadings(previous: Readings, found: readonly (readonly [Client, Reading | null])[]): Readings {
   const next: Partial<Record<Client, Reading>> = {};
@@ -96,16 +100,16 @@ export function validReadings(read: Readings, now: number): Readings {
   return Object.fromEntries(entries);
 }
 
-/** The limits the router goes by, where a reading older than READING_FOR_MS does not count. */
+/** The limits the router goes by, where a reading older than READING_FOR_MS or from the future does not count. */
 export function currentLimits(read: Readings, typed: Readings, now: number): Limits {
   const entries = CLIENTS.map((client) => {
     const last = read[client];
-    const own = last === undefined || now - last.at >= READING_FOR_MS ? null : validReading(last, now);
+    const own = last !== undefined && isRecent(last, READING_FOR_MS, now) ? validReading(last, now) : null;
     const given = typed[client];
     if (own !== null) {
       return [client, { ...own, typed: false }];
     }
-    return [client, given !== undefined && now - given.at < DAY_MS ? { ...given, typed: true } : null];
+    return [client, given !== undefined && isRecent(given, DAY_MS, now) ? { ...given, typed: true } : null];
   });
   return Object.fromEntries(entries) as Limits;
 }

@@ -27,7 +27,8 @@
   align-self: start;
 }
 
-.tasks details {
+.tasks details,
+.tasks .request {
   grid-column: 2 / -1;
 }
 

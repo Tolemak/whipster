@@ -1,9 +1,8 @@
-import { useEffect, useState } from "react";
 import type { Approval, Choice } from "../core/types.ts";
 import { SOURCE_NAMES, type Messages } from "../i18n.ts";
+import { RequestText } from "./RequestText.tsx";
+import { useGuard } from "./useGuard.ts";
 import "./ApprovalCard.css";
-
-const GUARD_MS = 600;
 
 interface Props {
   readonly approval: Approval;
@@ -11,12 +10,7 @@ interface Props {
 }
 
 export function ApprovalCard({ approval, text }: Props) {
-  const { role } = approval;
-  const [ready, setReady] = useState(false);
-  useEffect(() => {
-    const timer = setTimeout(() => setReady(true), GUARD_MS);
-    return () => clearTimeout(timer);
-  }, []);
+  const [ready, setReady] = useGuard();
   const choose = (choice: Choice) => {
     setReady(false);
     void window.whipster.decide(approval.id, choice);
@@ -27,15 +21,7 @@ export function ApprovalCard({ approval, text }: Props) {
         {SOURCE_NAMES[approval.source]}: {approval.toolName}
       </strong>
       <small>{approval.cwd}</small>
-      <pre>{approval.detail}</pre>
-      {role !== undefined && (
-        <details>
-          <summary>{text.fullRole(role.name)}</summary>
-          <pre role="region" aria-label={text.fullRole(role.name)} tabIndex={0}>
-            {role.text}
-          </pre>
-        </details>
-      )}
+      <RequestText request={approval} text={text} />
       {approval.remembers && <small>{text.remembers}</small>}
       <div className="choices">
         <button type="button" className="allow" disabled={!ready} onClick={() => choose("allow")}>

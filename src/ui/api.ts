@@ -1,3 +1,4 @@
+import type { Consent } from "../core/backlog.ts";
 import type { Routing } from "../core/flow.ts";
 import type { UsageReport } from "../core/usage.ts";
 import type { AppState, Choice, Client, Settings } from "../core/types.ts";
@@ -18,7 +19,7 @@ export interface WhipsterApi {
   setRouterConnected(client: Client, connected: boolean): Promise<void>;
   saveRouting(routing: Routing): Promise<void>;
   cancelTask(id: string): Promise<void>;
-  startSaved(id: string): Promise<void>;
+  startSaved(id: string, seen?: Consent): Promise<void>;
   removeSaved(id: string): Promise<void>;
   decideChange(id: string, verdict: "accept" | "redo" | "reject", notes?: string, seen?: SeenChange): Promise<void>;
   openConfig(): Promise<void>;

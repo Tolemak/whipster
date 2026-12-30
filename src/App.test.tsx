@@ -920,10 +920,26 @@ describe("App", () => {
       it("starts a task, but not one that nobody could take", () => {
         show({ hold: { kind: "off" } });
         press("Uruchom teraz");
-        expect(api.startSaved.mock.calls).toEqual([["1"]]);
+        expect(api.startSaved.mock.calls).toEqual([["1", undefined]]);
         show({ hold: { kind: "folder" } });
         expect(list()?.textContent).toContain("Nie ma już folderu tego zadania.");
         expect(list()?.querySelector<HTMLButtonElement>(".actions button")?.disabled).toBe(true);
+      });
+
+      it("shows the whole request before the button counts as consent, and names that request", () => {
+        const request = { title: "→ codex (tests)", detail: "Tidy the cart\n\n$ sudo make\nFolder: /work/shop", role: { name: "tester", text: "Be strict" } };
+        show({ hold: { kind: "off" } });
+        show({ hold: { kind: "consent", request } });
+        const asked = () => container.querySelector(".tasks .request");
+        expect(asked()?.querySelector("strong")?.textContent).toBe(request.title);
+        expect([...(asked()?.querySelectorAll("pre") ?? [])].map(({ textContent }) => textContent)).toEqual([request.detail, "Be strict"]);
+        press("Zgódź się i uruchom");
+        expect(api.startSaved).not.toHaveBeenCalled();
+        act(() => vi.advanceTimersByTime(600));
+        press("Zgódź się i uruchom");
+        expect(api.startSaved.mock.calls).toEqual([["1", request]]);
+        speak("en");
+        expect(container.querySelector(".tasks .actions button")?.textContent).toBe("Approve and start");
       });
 
       it("removes a task only after a confirmation", () => {

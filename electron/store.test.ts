@@ -162,6 +162,7 @@ describe("the file with the tasks", () => {
       expect(readFileSync).toHaveBeenCalledTimes(10);
       expect(opened).toMatchObject({ saved: {}, damaged: null, unread: expect.stringContaining(code) });
       opened.save();
+      expect(opened.isStored()).toBe(false);
       expect(renameSync).not.toHaveBeenCalled();
       expect(textOf(file)).toBe(WHOLE);
       expect(console.error).toHaveBeenCalledTimes(1);
@@ -185,7 +186,9 @@ describe("the file with the tasks", () => {
     opened.save();
     vi.advanceTimersByTime(10);
     expect([textOf(file), opened.unsaved, onChange.mock.calls.length]).toEqual([CUT, "Error: locked", 1]);
+    expect(opened.isStored()).toBe(false);
     vi.advanceTimersByTime(10);
+    expect(opened.isStored()).toBe(true);
     expect(opened).toMatchObject({ damaged: `${file}.damaged-1`, unsaved: null });
     expect([textOf(`${file}.damaged-1`), readJson(file)]).toEqual([CUT, { last: 13, tasks: [] }]);
     expect(onChange).toHaveBeenCalledTimes(2);

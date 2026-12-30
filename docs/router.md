@@ -63,16 +63,17 @@ Checked with real tools: Claude Code passing a task to Codex in the background, 
 
 ## Tasks saved for later
 
-With `later: true` in `send_task` the lead saves a task for a background pool instead of starting it, for useful work that can wait. Whipster checks it like any other task and asks for your consent at once when it is needed, not when the task starts. The answer gives the id, and `wait_for_result` says that the task is saved for later.
+With `later: true` in `send_task` the lead saves a task for a background pool instead of starting it, for useful work that can wait. Whipster checks it like any other task and asks for your consent at once when it is needed, not when the task starts. The answer gives the id, and `wait_for_result` says that the task is saved for later. When `tasks.json` cannot be written, the task is refused and not kept.
 
 A saved task starts by itself when all of this is true:
 
-- The weekly limit of an agent that may take it, for Grok also the monthly one, resets within the hours of **Use up a limit that resets within (h)** and at least 30% is left. This holds in every background pool, not only in **smart** ones. A reading older than 20 minutes and a value you typed in do not count, so OpenCode never starts one by itself. With the hours at 0 saved tasks start only by hand.
+- The weekly limit of an agent that may take it, for Grok also the monthly one, resets within the hours of **Use up a limit that resets within (h)** and at least 30% is left. This holds in every background pool, not only in **smart** ones. A reading older than 20 minutes, one from the future after the clock went back, and a value you typed in do not count, so OpenCode never starts one by itself. With the hours at 0 saved tasks start only by hand. The lead may work on the same subscription: a saved task then also uses the weekly limit they share, on purpose, because it starts by itself only when that limit would otherwise be lost.
 - That agent is free and works on no other saved task, in any folder. The 5-hour limit, the reserves, the paused agents and the number of tasks at once count as for any task.
 - The project folder, the pool and the role are still there. In a pool that asks, only the agents named in the approval can take the task.
-- Your settings still allow it without a question. When the pool asks now, the check command is no longer remembered or the folder is no longer allowed, the task waits until you start it.
+- Your settings still allow it without a question. When the pool asks now, the check command is no longer remembered, the folder is no longer allowed or a link now leads it to another place, the task waits. The list then shows the whole request with the agents, the role, the check and the folders, and **Approve and start** is your approval. Only the agents named there can take the task.
+- The start can be written to `tasks.json`, so that a task never starts twice after a crash. Otherwise Whipster tries again later.
 
-Whipster looks for such tasks at each reading of the limits, every 5 minutes, and whenever a task ends. If the time has already come when the task is saved, it starts at once and the answer says so. If the agent fails, the next one in the pool takes over, as with any task.
+Whipster looks for such tasks at each reading of the limits, every 5 minutes, whenever a task ends and when you change the settings. Tasks in the queue go first. If the time has already come when the task is saved, it starts at once and the answer says so. If the agent fails, the next one in the pool takes over, as with any task.
 
 **Saved for later** in the Dashboard tab lists these tasks with their folder, age and the reason why each has not started. **Start now** starts one by the usual rules, also with the setting off; it may then wait in the queue. **Remove** deletes it. You can have 50 saved tasks. One older than 60 days is marked, not deleted.
 

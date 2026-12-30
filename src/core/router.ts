@@ -1,4 +1,4 @@
-import { isStuck, nearestHold, parseBacklog, SAVED_LIMIT, type Block, type Hold, type SavedTask } from "./backlog.ts";
+import { isStuck, nearestHold, parseBacklog, SAVED_LIMIT, type Consent, type Hold, type SavedTask } from "./backlog.ts";
 import { checkProblem } from "./check.ts";
 import {
   activeFlow,
@@ -33,13 +33,10 @@ import { pageOf } from "./patch.ts";
 import { isInside } from "./policy.ts";
 import { quietly } from "./quietly.ts";
 import { canDelegate, COMMIT, modeOf, StaleChange, verdictIn, type Job, type JobResult, type Runners } from "./runners.ts";
-import type { Client, RoleText, Session, Source } from "./types.ts";
+import type { Client, Session, Source } from "./types.ts";
 
-export interface Request {
-  readonly title: string;
-  readonly detail: string;
+export interface Request extends Consent {
   readonly remembers: boolean;
-  readonly role?: RoleText;
 }
 
 export interface Caller extends Session {
@@ -57,7 +54,7 @@ export interface RouterOptions {
   readonly limits: () => Limits;
   readonly refreshLimits?: () => Promise<void>;
   readonly sessions: () => readonly Session[];
-  readonly inScope: (session: Session) => boolean;
+  readonly inScope: (session: Pick<Session, "cwd">) => boolean;
   readonly realPath: (path: string) => string | null;
   readonly confirm: (session: Session, request: Request, signal?: AbortSignal) => Promise<Answer | "nobody" | "withdrawn">;
   readonly isKnownCheck: (folder: string, check: string) => boolean;
@@ -73,6 +70,8 @@ export interface RouterOptions {
   /** A warning when a program of an earlier run may still change the files there, or nothing. */
   readonly leftNote?: (place: string) => string;
   readonly onChange: () => void;
+  /** Whether the save in the last `onChange` worked. */
+  readonly isStored?: () => boolean;
   readonly waitMs: (source: Source) => number;
   readonly now: () => number;
   readonly saved?: unknown;
@@ -125,6 +124,8 @@ const SENDER_CLOSED = "The session that sent this task was closed.";
 const GONE = "The folder you work in is gone, so a part cannot read it.";
 const RESTARTED = "Whipster was restarted during this task, so it went on in a new run.";
 const KEPT_CHANGE = "Whipster is closing, so this change was not sent back. It waits for a decision after the next start.";
+const NOT_SAVED = "Whipster cannot save its tasks now, so this task was not saved for later and will not start. The panel and the log of Whipster give the reason. Send it again later, or send it without later.";
+const FOLDER_CHANGED = "The folder of this task is gone or now leads to another place than when the task was saved or approved, so the task was not started. Send it again if it is still needed.";
 const ROLE_CHANGED = "The role of this task was changed or removed while it waited, or Whipster cannot confirm that it is the approved one, so the task was not started. Send it again if it is still needed.";
 
 type Requirements = Pick<RouterTask, "share" | "delegate" | "check" | "output">;
@@ -276,6 +277,15 @@ function roleCard(role: string, prefix: string): string {
   return role === "" ? "" : `${joined(`Role: ${role}`, start)}\n`;
 }
 
+/** The request for a consent: who may take the work, with which role, and the work itself. */
+function consentFor(pool: Pool, takers: readonly Source[], { role, prefix }: Pick<Order, "role" | "prefix">, from: string, ...work: readonly string[]): Consent {
+  return {
+    title: `→ ${takers.join(" / ")} (${pool.name})`,
+    detail: joined(from, roleCard(role, prefix), ...work),
+    ...(role === "" ? {} : { role: { name: role, text: prefix.trimEnd() } }),
+  };
+}
+
 function assignment(task: RouterTask, prefix: string): string {
   return [
     `Whipster: task ${task.id} (${task.kind}) from ${task.fromSource}, passed on under the flow the user set up.`,
@@ -367,11 +377,6 @@ function detailOf({ text, check, output, share }: Order, folder: string, level: 
   ].filter((part) => part !== "").join("\n\n");
 }
 
-/** The session that sent a task, as far as it is still known once that session has ended. */
-function senderOf({ from, fromSource, cwd }: RouterTask): Session {
-  return { id: from, source: fromSource, cwd, state: "idle", tasks: [], whips: 0, armed: false, lastSeen: 0, transcript: "", quietMinutes: 0 };
-}
-
 function lineageOf(id: string, parent: RouterTask | undefined, later: boolean): Pick<RouterTask, "hops" | "parentId" | "rootId"> {
   if (parent === undefined) {
     return { hops: 1, parentId: null, rootId: id };
@@ -435,7 +440,7 @@ function levelOf({ pool, difficulty }: Order, source: Source | undefined): strin
 
 export class Router {
   private tasks: readonly RouterTask[];
-  /** The tasks saved for later. A task moves from here to `tasks` in one save when it starts, so it cannot start twice. */
+  /** The tasks saved for later. A task moves from here to `tasks` in one save before it starts, so it cannot start twice. */
   private backlog: readonly RouterTask[];
   private holds: ReadonlyMap<string, Hold> = new Map();
   private history: History;
@@ -725,21 +730,13 @@ export class Router {
   }
 
   /** Starts the saved tasks that are due and notes why the others are not. */
-  checkBacklog(): void {
-    if (!this.stopping && !this.held && !this.asleep) {
-      this.batch(() => this.startDue());
-    }
-  }
-
   private startDue(): void {
     const holds = new Map<string, Hold>();
     for (const { id } of this.backlog) {
       const task = this.savedOne(id);
-      const next = task === undefined ? null : this.outlook(task, this.moment());
-      if (task !== undefined && typeof next === "string") {
-        this.start(this.enlist(task), next);
-      } else if (next !== null && typeof next !== "string") {
-        holds.set(id, next);
+      const hold = task === undefined ? null : this.startOrHold(task);
+      if (hold !== null) {
+        holds.set(id, hold);
       }
     }
     if (JSON.stringify([...holds]) !== JSON.stringify([...this.holds])) {
@@ -748,23 +745,48 @@ export class Router {
     }
   }
 
+  private startOrHold(task: RouterTask): Hold | null {
+    const next = this.outlook(task, this.moment());
+    if (typeof next !== "string") {
+      return next;
+    }
+    const moved = this.enlist(task);
+    if (moved === null) {
+      return { kind: "unsaved" };
+    }
+    this.start(moved, next);
+    return null;
+  }
+
   private savedOne(id: string): RouterTask | undefined {
     return this.backlog.find((task) => task.id === id);
   }
 
-  private enlist(task: RouterTask): RouterTask {
+  /** Moves a saved task to the queue. When that cannot be stored it stays saved, because after a crash it would start again. */
+  private enlist(task: RouterTask): RouterTask | null {
+    const { backlog } = this;
     const sentAt = this.options.now();
     const next = { ...task, sentAt };
-    this.backlog = this.backlog.filter(({ id }) => id !== task.id);
+    this.backlog = backlog.filter(({ id }) => id !== task.id);
     this.update([...trimmed(this.tasks, sentAt), next]);
-    return next;
+    this.flush();
+    if (this.isStored()) {
+      return next;
+    }
+    this.backlog = backlog;
+    this.update(this.tasks.filter(({ id }) => id !== task.id));
+    return null;
+  }
+
+  private isStored(): boolean {
+    return this.options.isStored?.() !== false;
   }
 
   /** The agent that takes a saved task now by itself, or why nobody does. */
   private outlook(task: RouterTask, moment: Moment): Source | Hold {
-    const kind = this.blockOf(task, moment);
-    if (kind !== null) {
-      return { kind };
+    const block = this.blockOf(task, moment);
+    if (block !== null) {
+      return block;
     }
     const routing = this.options.routing();
     const expiry = (source: Source) => expiryOf(source, routing, moment.limits, moment.now);
@@ -774,28 +796,38 @@ export class Router {
   }
 
   /** What keeps a saved task back whatever the weekly limits are. What stops also a start by hand comes first. */
-  private blockOf(task: RouterTask, moment: Moment): Block | null {
+  private blockOf(task: RouterTask, moment: Moment): Hold | null {
     const routing = this.options.routing();
     const pool = this.poolOf(task);
     if (pool?.background !== true) {
-      return activeFlow(routing) === null ? "router-off" : "pool";
+      return { kind: activeFlow(routing) === null ? "router-off" : "pool" };
     }
     if (this.options.realPath(task.cwd) === null) {
-      return "folder";
+      return { kind: "folder" };
     }
     if (!this.isRoleKept(task)) {
-      return "role";
+      return { kind: "role" };
     }
-    if (this.anyHeirs(task, moment).length === 0) {
-      return "nobody";
+    const takers = this.anyHeirs(task, moment);
+    if (takers.length === 0) {
+      return { kind: "nobody" };
     }
     if (this.heirs(task, moment).length === 0 && this.resetFor(task, moment) === undefined) {
-      return "spent";
+      return { kind: "spent" };
     }
     if (this.needsConsent(task, pool)) {
-      return "consent";
+      return { kind: "consent", request: this.requestFor(task, pool, takers) };
     }
-    return routing.expiringHours === 0 ? "off" : null;
+    return routing.expiringHours === 0 ? { kind: "off" } : null;
+  }
+
+  /** What `approve` would show for a saved task, with its folder, because no session is there to show it. */
+  private requestFor(task: RouterTask, pool: Pool, takers: readonly Source[]): Consent {
+    const { cwd, role, text, delegate } = task;
+    const { problem } = this.commandOf(pool, task, cwd, pool.decider !== "user");
+    const real = this.options.realPath(cwd);
+    const folder = `Folder: ${cwd}${real === null || real === cwd ? "" : ` → ${real}`}`;
+    return consentFor(pool, takers, { role, prefix: this.roleText(task) }, "", text, folder, delegate ? MAY_PASS_ON : "", pool.ask ? "" : (problem ?? ""));
   }
 
   /** Who may take a task, however much of its limit is left. */
@@ -811,20 +843,31 @@ export class Router {
 
   private isFolderAllowed(task: RouterTask): boolean {
     const { inScope, repoOf } = this.options;
-    const sender = senderOf(task);
-    const repo = inScope(sender) ? sender.cwd : repoOf(sender.cwd);
-    return repo !== null && inScope({ ...sender, cwd: repo });
+    const repo = inScope(task) ? task.cwd : repoOf(task.cwd);
+    return this.isFolderKept(task) && repo !== null && inScope({ cwd: repo });
   }
 
-  startSaved(id: string): void {
-    const task = this.savedOne(id);
-    if (task === undefined || this.stopping) {
+  /** Whether the folder of a saved task still leads where it did when `placeOf` or the user allowed it. */
+  private isFolderKept({ cwd, realCwd }: RouterTask): boolean {
+    return realCwd !== undefined && this.options.realPath(cwd) === realCwd;
+  }
+
+  /** Starts a saved task by hand. When it needs a consent, only `seen`, the request that the user read, gives it. */
+  startSaved(id: string, seen?: unknown): void {
+    const saved = this.savedOne(id);
+    if (saved === undefined || this.stopping) {
       return;
     }
-    if (isStuck(this.blockOf(task, this.moment()))) {
-      this.checkBacklog();
+    const moment = this.moment();
+    const hold = this.blockOf(saved, moment);
+    const isUnseen = hold?.kind === "consent" && JSON.stringify(hold.request) !== JSON.stringify(seen);
+    if (hold !== null && (isUnseen || isStuck(hold.kind))) {
+      this.holds = new Map(this.holds).set(id, hold);
+      this.changed();
       return;
     }
+    const consent = hold?.kind === "consent" ? { approved: this.anyHeirs(saved, moment), realCwd: this.options.realPath(saved.cwd) ?? "" } : {};
+    const task = { ...saved, ...consent };
     this.batch(() => {
       this.enlist(task);
       this.dispatch();
@@ -1208,19 +1251,14 @@ export class Router {
     { takers, cwd, detail, manager }: Pick<Placed, "cwd" | "detail"> & { readonly takers: readonly Source[]; readonly manager: Manager | undefined },
     signal?: AbortSignal,
   ): Promise<readonly Source[]> {
-    const { pool, role, prefix } = order;
+    const { pool } = order;
     const { command, isNew, problem } = this.commandOf(pool, order, cwd, pool.decider !== "user" && (order.lead || manager !== undefined));
     if (!pool.ask && !isNew) {
       return takers;
     }
     const reason = pool.ask ? "" : (problem ?? "");
     const from = manager === undefined ? "" : `Sent by the background agent of task ${manager.task.id}.`;
-    const request = {
-      title: `→ ${takers.join(" / ")} (${pool.name})`,
-      detail: joined(from, roleCard(role, prefix), detail, order.delegate ? MAY_PASS_ON : "", order.later ? FOR_LATER : "", reason),
-      remembers: isNew,
-      ...(role === "" ? {} : { role: { name: role, text: prefix.trimEnd() } }),
-    };
+    const request = { ...consentFor(pool, takers, order, from, detail, order.delegate ? MAY_PASS_ON : "", order.later ? FOR_LATER : "", reason), remembers: isNew };
     if (manager === undefined) {
       await this.ask(session, request, reason, signal);
       this.checkSender(session);
@@ -1275,6 +1313,7 @@ export class Router {
         workdir,
         scope: delegate ? this.allowedOf(session, session.cwd, session.root) : undefined,
         savedAt: later ? now : undefined,
+        realCwd: later ? (this.options.realPath(cwd) ?? undefined) : undefined,
       }),
       id,
       from: session.id,
@@ -1340,11 +1379,13 @@ export class Router {
   }
 
   private saveForLater(task: RouterTask): string {
-    this.batch(() => {
-      this.backlog = [...this.backlog, task];
-      this.changed();
-      this.dispatch();
-    });
+    this.backlog = [...this.backlog, task];
+    this.changed();
+    if (!this.isStored()) {
+      this.removeSaved(task.id);
+      throw new RouterError(NOT_SAVED);
+    }
+    this.dispatch();
     const started = this.find(task.id);
     return started === undefined
       ? this.savedNote(task.id)
@@ -1500,12 +1541,9 @@ export class Router {
       return;
     }
     this.kept.delete(task.id);
-    if (task.workdir !== undefined && this.options.realPath(task.workdir) === null) {
-      this.close(task, "setup", GONE);
-      return;
-    }
-    if (!this.isRoleKept(task)) {
-      this.close(task, "setup", ROLE_CHANGED);
+    const refusal = this.refusalOf(task);
+    if (refusal !== null) {
+      this.close(task, "setup", refusal);
       return;
     }
     const isReachable = task.output !== "" || (!this.hasOwnCommand(source) && this.options.realPath(task.place) !== null);
@@ -1514,30 +1552,8 @@ export class Router {
     const place = isLeft ? "" : task.place;
     const earlier = isLeft ? this.withPlace(task.earlier, task.place) : task.earlier;
     this.replace({ ...task, waitUntil: undefined, state: "working", toSource: source, startedAt: this.options.now(), place, unfinished: continues || undefined, earlier });
-    const pool = this.poolOf(task);
-    const choice = pool === undefined ? { model: "", effort: null } : choiceFor(pool, source, task.difficulty);
-    const token = task.delegate && pool?.delegate === true ? newToken() : "";
-    this.revoke(task.id);
-    if (token !== "") {
-      this.tokens.set(task.id, token);
-    }
-    const job: Job = {
-      id: task.id,
-      client: clientOf(source),
-      cwd: task.workdir ?? task.cwd,
-      text: this.roleText(task) + task.brief,
-      check: task.check,
-      ...(choice.model === "" ? {} : { model: choice.model }),
-      ...(choice.effort === null ? {} : { effort: choice.effort }),
-      place,
-      notes: task.notes,
-      ...(continues ? { unfinished: true } : {}),
-      judges: false,
-      output: task.output,
-      share: task.share,
-      ...(task.commit === undefined ? {} : { commit: task.commit }),
-      ...(token === "" ? {} : { token }),
-    };
+    const token = this.renewToken(task);
+    const job: Job = { ...this.jobOf(task, source), place, ...(continues ? { unfinished: true } : {}), ...(token === "" ? {} : { token }) };
     const onPlace = (next: string) => {
       const current = this.find(task.id);
       if (current !== undefined) {
@@ -1549,6 +1565,46 @@ export class Router {
     this.unfinished.add(task.id);
     this.flush();
     this.running.set(task.id, this.options.launch(job, (result) => this.ended(task.id, result), onPlace));
+  }
+
+  /** Why a task that was accepted earlier must not start any more. */
+  private refusalOf(task: RouterTask): string | null {
+    if (task.workdir !== undefined && this.options.realPath(task.workdir) === null) {
+      return GONE;
+    }
+    if (task.savedAt !== undefined && !this.isFolderKept(task)) {
+      return FOLDER_CHANGED;
+    }
+    return this.isRoleKept(task) ? null : ROLE_CHANGED;
+  }
+
+  private renewToken(task: RouterTask): string {
+    const token = task.delegate && this.poolOf(task)?.delegate === true ? newToken() : "";
+    this.revoke(task.id);
+    if (token !== "") {
+      this.tokens.set(task.id, token);
+    }
+    return token;
+  }
+
+  private jobOf(task: RouterTask, source: Source): Job {
+    const pool = this.poolOf(task);
+    const { model, effort } = pool === undefined ? { model: "", effort: null } : choiceFor(pool, source, task.difficulty);
+    return {
+      id: task.id,
+      client: clientOf(source),
+      cwd: task.workdir ?? task.cwd,
+      text: this.roleText(task) + task.brief,
+      check: task.check,
+      ...(model === "" ? {} : { model }),
+      ...(effort === null ? {} : { effort }),
+      place: task.place,
+      notes: task.notes,
+      judges: false,
+      output: task.output,
+      share: task.share,
+      ...(task.commit === undefined ? {} : { commit: task.commit }),
+    };
   }
 
   private withPlace(earlier: string, place: string): string {

@@ -24,6 +24,10 @@ let known: Set<string>;
 let scope: string;
 let roles: Map<string, () => string>;
 let turbo: boolean;
+let links: Map<string, string>;
+let repos: Map<string, string>;
+let canStore: boolean;
+let disk: unknown;
 let now: number;
 let router: Router;
 
@@ -48,10 +52,10 @@ const open = (saved?: unknown) =>
     turbo: () => turbo,
     limits: () => currentLimits(readings, {}, now),
     sessions: () => sessions,
-    repoOf: () => null,
+    repoOf: (path) => repos.get(path) ?? null,
     findCommit: (_folder, commit) => Promise.resolve(commit),
     inScope: ({ cwd }) => cwd.startsWith(scope),
-    realPath: (path) => (gone.has(path) ? null : path),
+    realPath: (path) => (gone.has(path) ? null : (links.get(path) ?? path)),
     confirm,
     isKnownCheck: (_folder, check) => known.has(check),
     rememberCheck: (_folder, check) => known.add(check),
@@ -59,7 +63,10 @@ const open = (saved?: unknown) =>
     launch,
     readChange: () => Promise.resolve({ seal: "s", text: "" }),
     settle: () => Promise.resolve("done"),
-    onChange: () => {},
+    onChange: () => {
+      disk = canStore ? JSON.parse(JSON.stringify(router.saved())) : disk;
+    },
+    isStored: () => canStore,
     waitMs: () => 20,
     now: () => now,
     saved,
@@ -74,6 +81,10 @@ const end = (call: number, extra: Partial<JobResult> = {}) =>
 const started = () => launch.mock.calls.map(([job]) => [job.id, job.client]);
 const saved = () => router.later().map(({ id }) => id);
 const holds = () => router.later().map(({ hold }) => hold);
+const shown = () => {
+  const hold = holds().at(-1);
+  return hold?.kind === "consent" ? hold.request : undefined;
+};
 const restart = () => {
   router = open(JSON.parse(JSON.stringify(router.saved())));
   router.resume();
@@ -89,6 +100,10 @@ beforeEach(() => {
   scope = "/work";
   roles = new Map();
   turbo = false;
+  links = new Map();
+  repos = new Map();
+  canStore = true;
+  disk = undefined;
   confirm.mockReset().mockResolvedValue("allow");
   launch.mockReset().mockReturnValue(() => {});
   router = open();
@@ -156,6 +171,15 @@ describe("saving a task for later", () => {
     expect((await save()).error).toBe(false);
   });
 
+  it("is refused, and the task is not kept, when it cannot be stored", async () => {
+    canStore = false;
+    readings = { codex: week(80, HOUR) };
+    expect(await save()).toEqual({ error: true, text: expect.stringContaining("was not saved for later") });
+    expect([saved(), router.snapshot(), started()]).toEqual([[], [], []]);
+    canStore = true;
+    expect((await save()).text).toContain("was saved for later and codex started it");
+  });
+
   it("says when the task could start at once", async () => {
     readings = { codex: week(80, HOUR) };
     expect((await save()).text).toContain("Task 1 was saved for later and codex started it at once");
@@ -203,6 +227,67 @@ describe("the start of a saved task", () => {
     expect(started()).toEqual([["1", "codex"]]);
   });
 
+  it("does not come from a reading from before the clock went back", () => {
+    readings = { codex: week(80, 6 * HOUR) };
+    now -= 2 * HOUR;
+    router.dispatch();
+    expect([started(), holds()]).toEqual([[], [{ kind: "unknown" }]]);
+    readings = { codex: week(80, 6 * HOUR) };
+    router.dispatch();
+    expect(started()).toEqual([["1", "codex"]]);
+  });
+
+  it("does not come while its move cannot be stored, so a crash cannot start it twice", () => {
+    readings = { codex: week(80, HOUR) };
+    canStore = false;
+    router.dispatch();
+    router.startSaved("1");
+    expect([started(), saved(), router.snapshot(), holds()]).toEqual([[], ["1"], [], [{ kind: "unsaved" }]]);
+    canStore = true;
+    router.dispatch();
+    expect(started()).toEqual([["1", "codex"]]);
+    router = open(disk);
+    router.resume();
+    expect([started().length, saved(), router.snapshot().map(({ state }) => state)]).toEqual([1, [], ["failed"]]);
+  });
+
+  it("does not come once a link leads its folder elsewhere, also within the allowed text of the path", () => {
+    readings = { codex: week(80, HOUR) };
+    links.set(FOLDER, "/secret");
+    router.dispatch();
+    router.startSaved("1");
+    expect(started()).toEqual([]);
+    expect(holds()).toMatchObject([{ kind: "consent", request: { detail: expect.stringContaining(`${FOLDER} → /secret`) } }]);
+    links.clear();
+    router.dispatch();
+    expect(started()).toEqual([["1", "codex"]]);
+  });
+
+  it("does not come from the queue either when a link leads its folder elsewhere in the meantime", async () => {
+    routing = flow({ providers: ["codex"] });
+    await send();
+    router.startSaved("1");
+    links.set(FOLDER, "/secret");
+    end(0);
+    expect(started()).toEqual([["2", "codex"]]);
+    expect(router.snapshot().find(({ id }) => id === "1")).toMatchObject({ state: "failed", failure: "setup", result: expect.stringContaining("another place") });
+  });
+
+  it("comes in a Git worktree outside the allowed folders while its repository is inside", async () => {
+    router.removeSaved("1");
+    const tree = "/trees/shop-fix";
+    links.set(tree, "/disk/shop-fix");
+    repos = new Map([tree, "/disk/shop-fix"].map((path) => [path, FOLDER]));
+    await save({ folder: tree });
+    readings = { codex: week(80, HOUR) };
+    repos.clear();
+    router.dispatch();
+    expect([started(), holds()]).toMatchObject([[], [{ kind: "consent" }]]);
+    repos.set(tree, FOLDER);
+    router.dispatch();
+    expect(launch.mock.calls[0]?.[0]).toMatchObject({ id: "2", cwd: tree });
+  });
+
   it("waits while its folder is gone and keeps the task", () => {
     gone.add(FOLDER);
     readings = { codex: week(80, HOUR) };
@@ -244,16 +329,42 @@ describe("the start of a saved task", () => {
     readings = { codex: week(80, HOUR), grok: week(80, HOUR) };
     routing = flow({ ask: true });
     router.dispatch();
-    expect(holds()).toEqual([{ kind: "consent" }, { kind: "consent" }]);
+    expect(holds()).toMatchObject([{ kind: "consent" }, { kind: "consent" }]);
     routing = flow();
     scope = "/elsewhere";
     router.dispatch();
-    expect(holds()).toEqual([{ kind: "consent" }, { kind: "consent" }]);
+    expect(holds()).toMatchObject([{ kind: "consent" }, { kind: "consent" }]);
     scope = "/work";
     router.dispatch();
-    expect([started(), holds()]).toEqual([[["1", "codex"]], [{ kind: "consent" }]]);
-    router.startSaved("2");
+    expect([started(), holds()]).toMatchObject([[["1", "codex"]], [{ kind: "consent" }]]);
+    router.startSaved("2", shown());
     expect(started()).toHaveLength(2);
+  });
+
+  it("takes a start by hand as consent only for the request that the user saw, and keeps the agents it named", async () => {
+    router.removeSaved("1");
+    roles.set("tester", () => "Be strict");
+    await save({ role: "tester", check: "sudo make", share: ["var"] });
+    known.clear();
+    routing = flow({ ask: true, providers: ["codex"] });
+    router.startSaved("2");
+    expect(started()).toEqual([]);
+    expect(shown()).toEqual({
+      title: "→ codex (code)",
+      detail: expect.stringMatching(/^Role: tester\nBe strict\n\nTidy the cart\n\n\$ sudo make\n\nshare: var\nFolder: \/work\/shop$/u),
+      role: { name: "tester", text: "Be strict" },
+    });
+    const old = shown();
+    routing = flow({ ask: true });
+    router.startSaved("2", old);
+    expect([started(), shown()]).toMatchObject([[], { title: "→ codex / grok (code)" }]);
+    routing = flow({ ask: true, providers: ["codex"] });
+    await send({ folder: `${FOLDER}/api` });
+    router.startSaved("2", old);
+    expect(router.snapshot().at(-1)).toMatchObject({ id: "2", state: "queued", approved: ["codex"] });
+    routing = flow({ ask: true });
+    end(0);
+    expect(started()).toEqual([["3", "codex"], ["2", "codex"]]);
   });
 
   it("goes only to agents that the approval named", async () => {
@@ -286,7 +397,7 @@ describe("the start of a saved task", () => {
     readings = { codex: week(80, HOUR) };
     for (const pool of [{ name: "docs" }, { background: false }]) {
       routing = flow(pool);
-      router.checkBacklog();
+      router.dispatch();
       expect([started(), holds()]).toEqual([[], [{ kind: "pool" }]]);
     }
   });
