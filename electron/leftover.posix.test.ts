@@ -2,47 +2,38 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { JobResult } from "../src/core/runners.ts";
-import { fakeCodex, GIT_TIMEOUT, home, JOB, perform, setUpJobs, shop, start } from "./test-jobs.ts";
+import { endPrograms, fakeCodex, gated, GIT_TIMEOUT, home, isRunning, JOB, perform, setUpJobs, shop, start } from "./test-jobs.ts";
 
 setUpJobs();
 
 describe("a child that still holds the output after its parent ended", GIT_TIMEOUT, () => {
-  const gate = () => join(home, "gate");
   const pids = () => join(home, "pids");
 
   beforeEach(() => {
-    writeFileSync(join(home, "server.cjs"), `
-      const { appendFileSync, existsSync } = require("fs");
+    writeFileSync(join(home, "server.cjs"), `${gated()}
       appendFileSync(${JSON.stringify(pids())}, process.pid + "\\n");
       console.log("listening");
       setTimeout(() => console.log("late line"), 700);
-      setInterval(() => existsSync(${JSON.stringify(gate())}) && process.exit(0), 50);
-      setTimeout(() => process.exit(0), 60000);
+      setInterval(() => isOver() && process.exit(0), 50);
+      endInTime();
     `);
-    writeFileSync(join(home, "parent.cjs"), `
-      const { existsSync } = require("fs");
-      require("child_process").spawn(process.execPath, [${JSON.stringify(join(home, "server.cjs"))}], { stdio: ["ignore", "inherit", "inherit"] });
-      const wait = setInterval(() => {
+    writeFileSync(join(home, "parent.cjs"), `${gated()}
+      record(process.pid);
+      record(require("child_process").spawn(process.execPath, [${JSON.stringify(join(home, "server.cjs"))}], { stdio: ["ignore", "inherit", "inherit"] }).pid);
+      setInterval(() => {
+        if (isOver()) process.exit(1);
         if (!existsSync(${JSON.stringify(pids())})) return;
-        clearInterval(wait);
         console.log("parent done");
         process.exit(Number(process.argv[2]));
       }, 20);
+      endInTime();
     `);
   });
 
-  afterEach(() => writeFileSync(gate(), ""));
+  afterEach(endPrograms);
 
   const agent = (code: number) =>
     fakeCodex(`process.argv[2] = "${code}";await import(${JSON.stringify(join(home, "parent.cjs"))});`);
-
-  const isRunning = (pid: number) => {
-    try {
-      return process.kill(pid, 0);
-    } catch {
-      return false;
-    }
-  };
 
   async function expectNobodyLeft(count: number): Promise<void> {
     const all = readFileSync(pids(), "utf8").trim().split("\n").map(Number);

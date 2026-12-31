@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import { cpSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import type { Job, JobResult, Runners } from "../src/core/runners.ts";
 import { startJob } from "./jobs.ts";
 import { GIT_SETUP_MS, gitIn, makeHome, removeHome } from "./test-home.ts";
@@ -71,6 +71,30 @@ export function perform(job: Partial<Job>, runners: Runners = {}, timeoutMs = 50
 }
 
 export const performOnWindows = (job: Partial<Job>) => perform(job, {}, 50_000, "win32");
+
+export const gate = () => join(home, "gate");
+const programs = () => join(home, "programs");
+
+export const gated = () => `
+  const { appendFileSync, existsSync } = require("fs");
+  const record = (pid) => appendFileSync(${JSON.stringify(programs())}, pid + "\\n");
+  const isOver = () => existsSync(${JSON.stringify(gate())}) || !existsSync(${JSON.stringify(home)});
+  const endInTime = () => setTimeout(() => process.exit(0), 60000);
+`;
+
+export function isRunning(pid: number): boolean {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+}
+
+export async function endPrograms(): Promise<void> {
+  writeFileSync(gate(), "");
+  const running = () => (existsSync(programs()) ? readFileSync(programs(), "utf8").trim().split("\n").map(Number).filter(isRunning) : []);
+  await vi.waitFor(() => expect(running(), "programs that this test started still run").toEqual([]), { timeout: 10_000 });
+}
 
 export function setUpJobs(): void {
   let template: string;
