@@ -1050,7 +1050,7 @@ describe("a task that its agent does not finish", () => {
     });
   });
 
-  it("retries a limited worker without extending the original day", async () => {
+  it("gives a limited worker another day after a retry", async () => {
     await send({ to: "codex" });
     limits = { codex: exhausted(now + 86400000) };
     end(0, { failure: "limit" });
@@ -1060,7 +1060,7 @@ describe("a task that its agent does not finish", () => {
     expect(clients()).toHaveLength(2);
     limits = { codex: exhausted(now + 1) };
     end(1, { failure: "limit" });
-    expect(router.snapshot()[0]?.state).toBe("failed");
+    expect(router.snapshot()[0]).toMatchObject({ state: "queued", waitSince: now, waitUntil: now + 1 });
   });
 
   it("takes an earlier available alternative and supports cancellation", async () => {
@@ -1348,6 +1348,112 @@ describe("a task that its agent does not finish", () => {
     });
   });
 
+  const hour = DAY / 24;
+  const runAfterLongWait = async () => {
+    limits = { codex: exhausted(now + 23 * hour), grok: exhausted(now + DAY) };
+    await send();
+    now += 23 * hour;
+    limits = {};
+    router.dispatch();
+    now += 2 * hour;
+  };
+
+  it("hands a long run to a free agent even a day after the first wait began", async () => {
+    await runAfterLongWait();
+    end(0, { failure: "agent" });
+    expect(clients()).toEqual(["codex", "grok"]);
+  });
+
+  it("waits for a later reset after a long run hits a limit", async () => {
+    await runAfterLongWait();
+    limits = { codex: exhausted(now + hour), grok: exhausted(now + hour) };
+    end(0, { failure: "limit" });
+    expect(router.snapshot()[0]).toMatchObject({ state: "queued", waitSince: now, waitUntil: now + hour });
+    now += hour;
+    limits = {};
+    router.dispatch();
+    expect(clients()).toHaveLength(2);
+  });
+
+  describe("when the agent runs out of its limit after every wait", () => {
+    const place = "C:/runs/a";
+    const runOut = () => {
+      limits = { codex: exhausted(now + hour) };
+      end(launch.mock.calls.length - 1, { failure: "limit", stopReason: "limit", place, report: "out of limit" });
+    };
+    const waitAndRun = () => {
+      expect(router.snapshot()[0]).toMatchObject({ state: "queued", waitUntil: now + hour });
+      now += hour;
+      limits = {};
+      router.dispatch();
+      expect(router.snapshot()[0]?.state).toBe("working");
+    };
+    const waitTimes = (times: number) => {
+      for (let wait = 0; wait < times; wait += 1) {
+        runOut();
+        waitAndRun();
+      }
+    };
+    const ended = { state: "failed", failure: "limit", stopReason: "limit", decision: "wait", place, result: expect.stringMatching(/out of limit[^]*5 times/u) };
+
+    beforeEach(async () => {
+      await send({ to: "codex", check: "npm test" });
+    });
+
+    afterEach(() => {
+      router.stopAll();
+    });
+
+    it("ends the task after five new waits and keeps its worktree", () => {
+      waitTimes(5);
+      runOut();
+      expect(router.snapshot()[0]).toMatchObject(ended);
+      expect(clients()).toHaveLength(6);
+    });
+
+    it("keeps the count across a restart", () => {
+      waitTimes(3);
+      runOut();
+      restarted();
+      router.resume();
+      waitAndRun();
+      waitTimes(1);
+      runOut();
+      expect(router.snapshot()[0]).toMatchObject(ended);
+    });
+
+    it("starts the count again for a change sent back", async () => {
+      waitTimes(5);
+      end(5, { place });
+      await decide("redo", "Add prices");
+      waitTimes(5);
+      runOut();
+      expect(router.snapshot()[0]).toMatchObject(ended);
+      expect(clients()).toHaveLength(12);
+    });
+
+    it("loads a task from an older ledger without the count", () => {
+      waitTimes(1);
+      runOut();
+      const old: unknown = JSON.parse(JSON.stringify(router.saved(), (key, value: unknown) => (key === "waits" ? undefined : value)));
+      router.stopAll();
+      router = open(old);
+      router.resume();
+      waitAndRun();
+      waitTimes(5);
+      runOut();
+      expect(router.snapshot()[0]).toMatchObject(ended);
+    });
+  });
+
+  it("does not count a limit that passes the task to a free agent before any wait", async () => {
+    await send();
+    limits = { codex: exhausted(now + hour) };
+    end(0, { failure: "limit" });
+    expect(clients()).toEqual(["codex", "grok"]);
+    expect(router.snapshot()[0]).not.toHaveProperty("waits", 1);
+  });
+
   describe("when the agent fails after the reset and the next one is busy", () => {
     const failAfterReset = async () => {
       await send({ to: "grok" });
@@ -1358,7 +1464,7 @@ describe("a task that its agent does not finish", () => {
       router.dispatch();
       end(1, { failure: "agent" });
       expect(clients()).toEqual(["grok", "codex"]);
-      expect(router.snapshot()[1]).toMatchObject({ state: "queued", failed: ["codex"], waitSince: now - 1000, waitUntil: undefined });
+      expect(router.snapshot()[1]).toMatchObject({ state: "queued", failed: ["codex"], waitSince: now, waitUntil: undefined });
     };
 
     beforeEach(async () => {
@@ -1371,8 +1477,8 @@ describe("a task that its agent does not finish", () => {
     });
 
     it("ends the task a day after its wait began without another dispatch", () => {
-      now += DAY - 1000;
-      vi.advanceTimersByTime(DAY - 1000);
+      now += DAY;
+      vi.advanceTimersByTime(DAY);
       expect(router.snapshot()[1]?.state).toBe("queued");
       now += 1;
       vi.advanceTimersByTime(1);
@@ -1389,7 +1495,7 @@ describe("a task that its agent does not finish", () => {
     });
 
     it("does not start the task when the restart comes over a day after its wait began", () => {
-      now += DAY;
+      now += DAY + 1;
       restarted();
       router.resume();
       expect(clients()).toHaveLength(2);
@@ -2178,6 +2284,18 @@ describe("a decision about a change", () => {
   describe("made by another agent", () => {
     beforeEach(() => {
       routing = flow({ decider: "grok" });
+    });
+
+    it("keeps a checked change available for acceptance after a crash during review", async () => {
+      await send({ check: "npm test" });
+      end(0, { ...changed, seal: "tree", report: "Prices added" });
+      expect(launch.mock.calls[1]?.[0]).toMatchObject({ judges: true });
+      router = open(JSON.parse(JSON.stringify(router.saved())));
+      expect(router.snapshot()[0]).toMatchObject({
+        ...changed, state: "done", failure: null, decision: "wait", seal: "tree", result: expect.stringContaining("Prices added"),
+      });
+      expect(router.snapshot()[0]?.result).toContain("restarted");
+      expect((await decide("accept")).error).toBe(false);
     });
 
     it("is carried out before the report arrives", async () => {

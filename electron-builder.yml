@@ -9,6 +9,11 @@ files:
   - dist-electron
   - bridge
   - "!node_modules"
+extraResources:
+  - from: LICENSE
+    to: LICENSE
+  - from: dist/licenses.md
+    to: licenses.md
 artifactName: Whipster-${version}-${os}-${arch}.${ext}
 win:
   target: nsis

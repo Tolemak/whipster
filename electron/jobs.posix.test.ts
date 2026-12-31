@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, symlinkSync } from "node:fs";
+import { readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -119,6 +119,62 @@ describe("the processes of an agent stopped on Windows", () => {
     const { pid, result } = await stopped(LEAVES_A_HELPER);
     process.kill(pid, "SIGKILL");
     expect(result).toMatchObject({ failure: "agent", isAlive: true });
+  });
+});
+
+describe("the processes of a check that was stopped with its job", GIT_TIMEOUT, () => {
+  const taskkillEndsWith = (status: number) => {
+    vi.mocked(spawnSync).mockImplementation((_program, args) => {
+      process.kill(-Number(args?.[1]), "SIGKILL");
+      return { pid: 1, output: [], stdout: "", stderr: "", status, signal: null };
+    });
+  };
+  const checking = async (platform: NodeJS.Platform, more = "") => {
+    const ready = join(home, "ready");
+    const script = join(home, "check.mjs");
+    writeFileSync(script, `
+      import { writeFileSync } from "node:fs";
+      ${more}
+      writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+      setTimeout(() => {}, 20000);
+    `);
+    fakeCodex('console.log("Done");');
+    const finished = Promise.withResolvers<JobResult>();
+    const job = { ...JOB, cwd: shop, check: `node "${script}"` };
+    const stop = start(job, { folder: join(home, "runs"), runners: {}, timeoutMs: 50_000, platform }, finished.resolve);
+    const pid = await vi.waitFor(() => {
+      const found = Number(readFileSync(ready, "utf8"));
+      expect(found).toBeGreaterThan(0);
+      return found;
+    }, 15_000);
+    return { pid, stop, finished: finished.promise };
+  };
+
+  it("are reported as alive when taskkill failed", async () => {
+    taskkillEndsWith(1);
+    const { stop, finished } = await checking("win32");
+    stop();
+    expect(await finished).toMatchObject({ failure: "check", isAlive: true });
+  });
+
+  it("count as ended when taskkill ended the whole tree", async () => {
+    taskkillEndsWith(0);
+    const { stop, finished } = await checking("win32");
+    stop();
+    const result = await finished;
+    expect(result.failure).toBe("check");
+    expect(result).not.toHaveProperty("isAlive");
+  });
+
+  it("are reported as alive when one in the group survives", async () => {
+    const { pid, stop, finished } = await checking(process.platform, 'process.on("SIGTERM", () => {});');
+    const kill = process.kill.bind(process);
+    const spy = vi.spyOn(process, "kill").mockImplementation((target, signal) => (signal === "SIGKILL" ? true : kill(target, signal)));
+    stop();
+    const result = await finished;
+    spy.mockRestore();
+    process.kill(pid, "SIGKILL");
+    expect(result).toMatchObject({ failure: "check", isAlive: true });
   });
 });
 

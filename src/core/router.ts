@@ -81,6 +81,7 @@ const MODES = {
   turbo: { running: 12, open: 40, waiting: 80 },
 } as const;
 const MAX_ROUNDS = 2;
+const MAX_WAITS = 5;
 const CHECK_LIMIT = 200;
 const EARLIER_LIMIT = 600;
 const ROLE_LIMIT = 600;
@@ -107,6 +108,7 @@ const TOKEN_BYTES = 32;
 const NOBODY_ASKED = "A command needed an approval, and a background run has no window where anyone could give it. The user was not asked.";
 const NOBODY = "Nobody can take this now: the providers are paused, out of limit or not in this pool. Call list_agents for details.";
 const OVERDUE = "This task waited for a limit reset for more than 24 hours, so it was not started. Send it again if it is still needed.";
+const WAITED_OUT = `This task hit a usage limit again after it had already got a new wait ${MAX_WAITS} times, so Whipster ended it. Send a smaller task or finish it yourself.`;
 const NO_WINDOW = "Whipster runs without a window, so nobody can approve this here and the task was not sent. The user has not refused it.";
 const OTHER_WAY = "Send it again with a pool and options that need no approval. Do the work yourself only when there are none.";
 const CORRECT_CHECK = "Correct the check and send the task again. Do the work yourself only when no such check can prove it.";
@@ -1295,8 +1297,17 @@ export class Router {
     const moment = this.moment();
     const limited = failure === "limit" && !isNested(task) && !isUsable(task.toSource, this.options.routing(), moment.limits);
     const failed = limited ? task.failed : [...task.failed, task.toSource];
+    const renewed = { ...task, failed, waitSince: task.waitSince === undefined ? undefined : moment.now };
+    const hasHeirs = this.heirs(renewed, moment).length > 0;
+    const isNewWait = limited && (task.waitSince !== undefined || !hasHeirs);
+    const waits = (task.waits ?? 0) + 1;
+    const nextTask = isNewWait ? { ...renewed, waits } : renewed;
     const mayMove = (failure === "agent" || failure === "limit") &&
-      (this.heirs({ ...task, failed }, moment).length > 0 || (failure === "limit" && !isNested(task) && this.resetFor({ ...task, failed }, moment) !== undefined));
+      (hasHeirs || (failure === "limit" && !isNested(task) && this.resetFor(nextTask, moment) !== undefined));
+    if (mayMove && isNewWait && waits > MAX_WAITS) {
+      this.close({ ...task, stopReason, decision: null }, failure, joined(text, WAITED_OUT), tokens);
+      return;
+    }
     if (mayMove) {
       this.record(task, failure, tokens, true);
       const note = `${task.toSource} did not finish (${stopReason ?? failure}): ${shorten(text, EARLIER_LIMIT)}`;
@@ -1305,7 +1316,7 @@ export class Router {
       const isKept = (failure === "limit" || found.unfinished === true) && place !== "" && task.check !== "" && !isOwn;
       const reached = isOwn && failure === "limit" ? found.place : place;
       const moved: RouterTask = {
-        ...task, checkFailure: undefined, state: "queued", failed, startedAt: null, place: isRedo || isKept ? reached : "", unfinished: isKept || undefined, earlier,
+        ...nextTask, checkFailure: undefined, state: "queued", startedAt: null, place: isRedo || isKept ? reached : "", unfinished: isKept || undefined, earlier,
       };
       if (!isNested(task)) {
         this.replace(moved);
@@ -1554,7 +1565,7 @@ export class Router {
     const isCutOff = (task.failure === "timeout" || (task.failure === "restart" && task.startedAt !== null)) && !this.hasOwnCommand(task.toSource);
     const unfinished = task.unfinished === true || isCutOff || undefined;
     const roleHash = task.role === "" ? undefined : this.options.hash?.(this.roleText(task));
-    const again = ratedByDecision({ ...task, roleHash, checkFailure: undefined, seal: undefined, isStale: undefined, state: "queued", failure: null, stopReason: null, decision: null, unfinished, rounds: task.rounds + 1, notes, returned: false, waitSince: undefined, waitUntil: undefined, startedAt: null, endedAt: null });
+    const again = ratedByDecision({ ...task, roleHash, checkFailure: undefined, seal: undefined, isStale: undefined, state: "queued", failure: null, stopReason: null, decision: null, unfinished, rounds: task.rounds + 1, notes, returned: false, waitSince: undefined, waitUntil: undefined, waits: undefined, startedAt: null, endedAt: null });
     if (free === undefined) {
       this.replace(again);
       this.dispatch();
@@ -1921,6 +1932,10 @@ export class Router {
   }
 
   private interrupted(task: RouterTask, { at, tokens }: Stopped = { at: this.options.now(), tokens: null }): RouterTask {
+    if (task.state === "working" && task.decision === "wait") {
+      const result = joined("Whipster restarted during review. The check passed.", task.result);
+      return { ...task, state: "done", failure: null, result, endedAt: at };
+    }
     this.record(task, "restart", tokens, false, at);
     const place = placeAfterRestart(task);
     const result = joined("Whipster was closed before this task ended.", this.options.leftNote?.(place) ?? "", task.result);

@@ -60,6 +60,8 @@ Tried with real tools so far:
 
 Grok and OpenCode have not been tried as background workers yet. Everything else was tested with simulated events.
 
+Whipster is an independent project, not affiliated with Anthropic, OpenAI, xAI or OpenCode. Background tasks run your own agent tools under your own login and count against your limits there. Check your provider's terms for automated use.
+
 ## How it is built
 
 TypeScript, with Electron for the app and React for the panel. `npm test` fails when coverage of lines, functions, branches or statements drops below 80%; a few files that start the app and its windows are not counted. What Whipster trusts and what stays open is in the [threat model](SECURITY.md#threat-model).

@@ -1,5 +1,5 @@
-import { isOpen } from "../src/core/ledger.ts";
-import { REMIND_AFTER_MINUTES, waitsForUser } from "../src/core/live.ts";
+import { isOpen, type RouterTask } from "../src/core/ledger.ts";
+import { isWaiting, REMIND_AFTER_MINUTES, waitsForUser } from "../src/core/live.ts";
 import type { AppState, Session } from "../src/core/types.ts";
 import { MESSAGES, type Lang } from "../src/i18n.ts";
 
@@ -39,6 +39,11 @@ function noticeOf(kind: Kind, { name, project }: Subject, body: string, what = b
 function subjectOf({ project, source }: Session): Subject {
   const name = project ?? source;
   return { name, project: name };
+}
+
+/** The session that sent the task, for a part the one that sent the whole task. */
+function senderOf({ from, rootId }: RouterTask, senders: ReadonlyMap<string, string>): string {
+  return from.startsWith("background:") ? (senders.get(rootId) ?? from) : from;
 }
 
 export function limitNotices(sessions: readonly Session[], lang: Lang): Notice[] {
@@ -105,15 +110,34 @@ export function notices(clock: () => number = Date.now) {
         }
       }
     }
+    const senders = new Map(tasks.map(({ id, from }) => [id, from]));
     for (const task of tasks) {
       const key = `${task.id}:${task.rounds}`;
+      const decision = `decision:${key}`;
+      const report = `report:${key}`;
       const subject = { name: task.title ?? task.id, project: task.project ?? task.fromSource };
-      if (waitsForUser(task, routing)) {
-        add(`decision:${key}`, noticeOf("change", subject, text.decisions.wait));
-        remind(`decision:${key}`, seen === undefined ? (task.endedAt ?? 0) : now, subject, text.decisions.wait);
-      } else if (!isOpen(task) && !task.returned) {
-        const report = `report:${key}`;
-        if (idle.has(task.from) || seen?.has(report) === true || seen === undefined) {
+      const isGone = !projects.has(senderOf(task, senders));
+      const isAskedNow = waitsForUser(task, routing) || (isWaiting(task) && isGone);
+      const isAsked = seen?.has(decision) === true;
+      const left = `left:${key}`;
+      const hasLeft = seen?.has(left) === true || (isGone && (isAskedNow || isAsked));
+      if (hasLeft) {
+        active.add(left);
+      }
+      if (isAskedNow) {
+        add(decision, noticeOf("change", subject, text.decisions.wait));
+        remind(decision, seen === undefined ? (task.endedAt ?? 0) : now, subject, text.decisions.wait);
+      } else if (isAsked) {
+        active.add(decision);
+        const wait = waits.get(decision);
+        if (wait !== undefined) {
+          waiting.set(decision, wait);
+        }
+      }
+      const isTold = isAskedNow || (isAsked && (isWaiting(task) || hasLeft));
+      if (!isTold && !isOpen(task) && !task.returned) {
+        const isLost = isGone && task.failure !== "closed";
+        if (isLost || idle.has(task.from) || seen?.has(report) === true || seen === undefined) {
           add(report, noticeOf("report", subject, text.alerts.report));
         }
       }
