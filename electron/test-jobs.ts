@@ -92,8 +92,12 @@ export function isRunning(pid: number): boolean {
 
 export async function endPrograms(): Promise<void> {
   writeFileSync(gate(), "");
-  const running = () => (existsSync(programs()) ? readFileSync(programs(), "utf8").trim().split("\n").map(Number).filter(isRunning) : []);
-  await vi.waitFor(() => expect(running(), "programs that this test started still run").toEqual([]), { timeout: 10_000 });
+  const recorded = () => (existsSync(programs()) ? readFileSync(programs(), "utf8").trim().split("\n").map(Number) : []);
+  await vi.waitFor(() => {
+    const seen = recorded();
+    expect(seen.filter(isRunning), "programs that this test started still run").toEqual([]);
+    expect(recorded(), "a program started another one meanwhile").toEqual(seen);
+  }, { timeout: 10_000 });
 }
 
 export function setUpJobs(): void {
