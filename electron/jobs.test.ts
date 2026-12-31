@@ -11,7 +11,8 @@ import { settleChange } from "./jobs.ts";
 import { programOf, shellOf, systemProgram } from "./lookup.ts";
 import { PRIVATE_MODE, removeHome, removeNow } from "./test-home.ts";
 import {
-  commit, fakeAgent, fakeCodex, git, GIT_TIMEOUT, home, JOB, LINK_TYPE, onGitCall, perform, performOnWindows, setUpJobs, setUpLinks, shop, start,
+  commit, endPrograms, fakeAgent, fakeCodex, gate, gated, git, GIT_TIMEOUT, home, JOB, LINK_TYPE, onGitCall, perform, performOnWindows, setUpJobs, setUpLinks,
+  shop, start,
 } from "./test-jobs.ts";
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -415,33 +416,37 @@ describe("background jobs", () => {
     });
 
     describe.each(["win32", "linux"] as const)("and leaves a program behind after its shell ended on %s", (platform) => {
-      const gate = () => join(home, "gate");
       const lateOn = () => {
         const child = join(home, "child.cjs");
         const parent = join(home, "parent.cjs");
-        writeFileSync(child, `
-          const { existsSync, writeFileSync } = require("fs");
+        writeFileSync(child, `${gated()}
+          const { writeFileSync } = require("fs");
           setInterval(() => {
-            if (!existsSync(${JSON.stringify(gate())})) return;
+            if (!isOver()) return;
             if (existsSync("cart.txt") && process.argv[2] === "write") writeFileSync("cart.txt", "late");
             process.exit(0);
           }, 50);
           if (process.argv[2] === "soon") setTimeout(() => { writeFileSync("cart.txt", "late"); process.exit(0); }, 1500);
-          setTimeout(() => process.exit(0), 60000);
+          endInTime();
         `);
-        writeFileSync(parent, `
+        writeFileSync(parent, `${gated()}
+          record(process.pid);
           const options = { detached: true, stdio: ["ignore", "inherit", "inherit"] };
-          require("child_process").spawn(process.execPath, [${JSON.stringify(child)}, process.argv[2]], options).unref();
-          const { existsSync } = require("fs");
+          const child = require("child_process").spawn(process.execPath, [${JSON.stringify(child)}, process.argv[2]], options);
+          record(child.pid);
+          child.unref();
           if (process.argv[3] === "fail") process.exitCode = 1;
-          if (process.argv[3] === "wait") setInterval(() => existsSync(${JSON.stringify(gate())}) && process.exit(0), 50);
+          if (process.argv[3] === "wait") {
+            setInterval(() => isOver() && process.exit(0), 50);
+            endInTime();
+          }
         `);
         return (mode: string, limitMs = 12_000, job: Partial<Job> = {}) => perform({ ...job, check: `node "${parent}" ${mode}` }, {}, 50_000, platform, limitMs);
       };
       const warning = "Whipster could not stop everything it started: a program may still run and change the files.";
       const settled = (place: string, verdict: "accept" | "reject", seal?: string) => settleChange(join(home, "runs"), shop, place, verdict, seal);
 
-      afterEach(() => writeFileSync(gate(), ""));
+      afterEach(endPrograms);
 
       it("says so, waits until that program ended and does not accept what it wrote after the check", async () => {
         fakeCodex(work("cart.txt"));
