@@ -42,6 +42,7 @@ const CHECKS_AT_ONCE = 2;
 const FILES_AT_ONCE = 16;
 const GIT_LIMIT_MS = 60_000;
 const LONG_GIT_LIMIT_MS = 300_000;
+const GIT_OPTIONS_WITH_VALUE = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace"]);
 const READ_FOR_MS = 5 * 60_000;
 const KILL_GRACE_MS = 1000;
 const EXIT_GRACE_MS = 3000;
@@ -715,6 +716,12 @@ function ownResult(outcome: Outcome, fields: readonly string[], check: string): 
 
 class GitInterrupted extends Error {}
 
+/** Names the Git subcommand, without the global options before it. */
+export function gitOperation(args: readonly string[]): string {
+  const at = args.findIndex((arg, index) => !arg.startsWith("-") && !GIT_OPTIONS_WITH_VALUE.has(args[index - 1] ?? ""));
+  return args.slice(at, at + (args[at] === "worktree" ? 2 : 1)).join(" ");
+}
+
 async function git(
   cwd: string,
   args: readonly string[],
@@ -723,7 +730,7 @@ async function git(
   onOutput?: (part: string) => void,
 ): Promise<string> {
   const command = ["git", "-c", `core.hooksPath=${noHooks.folder}`, "-c", "core.fsmonitor=false", "-C", cwd, ...args];
-  const operation = args[0] === "worktree" ? args.slice(0, 2).join(" ") : args[0];
+  const operation = gitOperation(args);
   const ms = operation === "worktree add" || operation === "apply" ? LONG_GIT_LIMIT_MS : GIT_LIMIT_MS;
   const limit = AbortSignal.timeout(ms);
   const parts: string[] = [];
@@ -1577,8 +1584,8 @@ function isPointer(path: string): boolean {
 
 async function pointersIn(copy: string): Promise<string> {
   const search = ["grep", "-l", "-z", "-a", "-F", "--no-color", "--no-recurse-submodules", "-e", LFS_POINTER];
+  const found = await git(copy, search, OFFLINE);
   try {
-    const found = await git(copy, search, OFFLINE);
     const paths = found.split("\0").filter((path) => path !== "" && isPointer(join(copy, path)));
     return paths.length === 0 ? "" : ` Git LFS files are only pointers in the worktree, so their content cannot be read there: ${shownPaths(paths)}.`;
   } catch (error) {
@@ -1596,7 +1603,15 @@ async function readCommit(run: Run, wanted: string): Promise<FiledResult> {
   const submodules = await submodulesIn(root, commit);
   await makeCommitCopy(root, copy, commit, options.platform);
   onPlace(copy);
-  const commitGaps = submodules + (await pointersIn(copy));
+  let pointers: string;
+  try {
+    pointers = await pointersIn(copy);
+  } catch (error) {
+    const left = await discardCommitCopy(root, copy, options.platform);
+    const report = `Could not check whether Git LFS files in the worktree are only pointers, so the agent was not started. ${String(error)}${left}`;
+    return { failure: "setup", stopReason: null, report, tokens: null, place: "" };
+  }
+  const commitGaps = submodules + pointers;
   const before = await snapshot(copy, file).catch(() => null);
   const there: Job = { ...job, cwd: join(copy, inside), commit, commitGaps };
   const result = await read({ ...run, job: there }, briefOf(there)).catch(

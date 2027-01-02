@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { shorten } from "../src/core/ledger.ts";
 import { verdictIn, type Job, type JobResult } from "../src/core/runners.ts";
 import { missingBash } from "./check.ts";
-import { settleChange } from "./jobs.ts";
+import { gitOperation, settleChange } from "./jobs.ts";
 import { programOf, shellOf, systemProgram } from "./lookup.ts";
 import { PRIVATE_MODE, removeHome, removeNow } from "./test-home.ts";
 import {
@@ -107,11 +107,38 @@ describe("background jobs", () => {
     ["check-ignore", ": exit code 2"],
     ["grep", ": exit code 2"],
   ] as const)("reports git %s%s", GIT_TIMEOUT, async (operation, reason) => {
-    fakeCodex('console.log("done");');
+    const started = join(home, "started");
+    fakeCodex(`import { writeFileSync } from "node:fs";writeFileSync(${JSON.stringify(started)}, "");console.log("done");`);
     const spy = await failGit(operation, reason.startsWith(":"));
     try {
       const job = operation === "grep" ? { commit: git("rev-parse", "HEAD").trim() } : { check: "node --version", share: operation === "check-ignore" ? ["src"] : [] };
-      expect((await perform(job)).report).toContain(`git ${operation}${reason}`);
+      const { failure, report, place } = await perform(job);
+      expect({ failure, place }).toEqual({ failure: "setup", place: "" });
+      expect(report).toContain(`git ${operation}${reason}`);
+      expect(existsSync(started)).toBe(false);
+      expect(readdirSync(join(home, "runs"))).toEqual([]);
+      expect(git("worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each([
+    [["--literal-pathspecs", "ls-files", "--others"], "ls-files"],
+    [["--git-dir", "/shop/.git", "rev-list", "--all"], "rev-list"],
+    [["--literal-pathspecs", "worktree", "add", "--detach"], "worktree add"],
+    [["grep", "-l"], "grep"],
+  ])("names the Git operation in %j", (args, operation) => {
+    expect(gitOperation(args)).toBe(operation);
+  });
+
+  it("names git ls-files when it fails while a change is accepted", GIT_TIMEOUT, async () => {
+    fakeCodex('import { writeFileSync } from "node:fs";writeFileSync("cart.txt", "new");');
+    const { place } = await perform({ check: "node --version" });
+    const spy = await failGit("ls-files", true);
+    try {
+      await expect(settleChange(join(home, "runs"), shop, place, "accept")).rejects.toThrow("git ls-files: exit code 2");
+      expect(readFileSync(join(shop, "cart.txt"), "utf8")).toBe("old");
     } finally {
       spy.mockRestore();
     }
