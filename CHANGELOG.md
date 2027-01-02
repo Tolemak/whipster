@@ -24,6 +24,7 @@
 - When a background agent leaves files that Git ignores, such as `results.csv`, Whipster keeps its worktree and names the files in the report. Until now they were deleted without a word. Dependencies, caches and build output still go.
 - Background runs are safer: programs come only from `PATH` on Windows, Whipster's own Git commands skip repository hooks, links are taken out before a worktree is deleted on Windows, and the time limit always ends a task.
 - A report says when Whipster could not compare the project files before and after a run.
+- When a Git step of a task fails or runs out of time, the report names that step. Creating a worktree and applying a change may take up to five minutes, so large projects no longer stop after one.
 - The README and the guide lead to a first session step by step and say what was tried with real tools.
 - The lead reads a change with the new tool `read_change`: the list of changed files, then the patch in pages, with secrets hidden. It also gives a seal. With it, `decide_change` refuses to accept a change that was edited after it was read, for example by tests.
 - A decision about a change now rates the task by itself: accepted, rework or rejected. A task that was sent back stays rework after a later accept, and `rate_task` can no longer turn rework or rejected into accepted. It still adds the cause and a note. The report asks for a rating only where one is missing.
