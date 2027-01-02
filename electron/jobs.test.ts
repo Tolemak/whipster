@@ -78,6 +78,62 @@ function mostAtOnce<Args extends readonly unknown[], Result>(work: (...args: Arg
 setUpJobs();
 
 describe("background jobs", () => {
+  async function failGit(operation: string, silent = false) {
+    const processes = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const timeout = AbortSignal.timeout;
+    let controller = new AbortController();
+    const spy = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      controller = new AbortController();
+      return AbortSignal.any([controller.signal, timeout(ms)]);
+    });
+    vi.mocked(spawn).mockImplementation((program, args, options) => {
+      if (Array.isArray(args) && operation.split(" ").every((word) => args.includes(word))) {
+        if (silent) {
+          return processes.spawn(process.execPath, ["-e", "process.exit(2)"], options);
+        }
+        const current = controller;
+        setTimeout(() => current.abort(), 10);
+        return processes.spawn(process.execPath, ["-e", "setTimeout(() => {}, 5000)"], options);
+      }
+      return processes.spawn(program, args, options);
+    });
+    return spy;
+  }
+
+  it.each([
+    ["check-ignore", " timed out after 60s"],
+    ["grep", " timed out after 60s"],
+    ["worktree add", " timed out after 300s"],
+    ["check-ignore", ": exit code 2"],
+    ["grep", ": exit code 2"],
+  ] as const)("reports git %s%s", GIT_TIMEOUT, async (operation, reason) => {
+    fakeCodex('console.log("done");');
+    const spy = await failGit(operation, reason.startsWith(":"));
+    try {
+      const job = operation === "grep" ? { commit: git("rev-parse", "HEAD").trim() } : { check: "node --version", share: operation === "check-ignore" ? ["src"] : [] };
+      expect((await perform(job)).report).toContain(`git ${operation}${reason}`);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("reports interrupted git apply and keeps the patch", GIT_TIMEOUT, async () => {
+    fakeCodex('import { writeFileSync } from "node:fs";writeFileSync("cart.txt", "new");');
+    const { place } = await perform({ check: "node --version" });
+    const spy = await failGit("apply");
+    try {
+      const runs = join(home, "runs");
+      const error = await settleChange(runs, shop, place, "accept").catch(String);
+      expect(error).toContain("git apply timed out after 300s");
+      expect(error).toContain("partially");
+      const patch = readdirSync(runs).find((name) => name.endsWith(".patch"));
+      expect(error).toContain(join(runs, String(patch)));
+      expect(readFileSync(join(runs, String(patch)), "utf8")).toContain("+new");
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("reads without a check and cleans up its notes", async () => {
     fakeCodex('process.stdin.on("data", (d) => console.log("asked:", String(d).split("\\n")[0], process.env.WHIPSTER_RUN));');
     expect(await perform({})).toEqual({ failure: null, stopReason: null, report: "asked: Fix the cart 1", tokens: null, place: "" });

@@ -41,6 +41,7 @@ const ROUNDS = 2;
 const CHECKS_AT_ONCE = 2;
 const FILES_AT_ONCE = 16;
 const GIT_LIMIT_MS = 60_000;
+const LONG_GIT_LIMIT_MS = 300_000;
 const READ_FOR_MS = 5 * 60_000;
 const KILL_GRACE_MS = 1000;
 const EXIT_GRACE_MS = 3000;
@@ -712,6 +713,8 @@ function ownResult(outcome: Outcome, fields: readonly string[], check: string): 
   };
 }
 
+class GitInterrupted extends Error {}
+
 async function git(
   cwd: string,
   args: readonly string[],
@@ -720,12 +723,21 @@ async function git(
   onOutput?: (part: string) => void,
 ): Promise<string> {
   const command = ["git", "-c", `core.hooksPath=${noHooks.folder}`, "-c", "core.fsmonitor=false", "-C", cwd, ...args];
-  const limit = AbortSignal.timeout(GIT_LIMIT_MS);
+  const operation = args[0] === "worktree" ? args.slice(0, 2).join(" ") : args[0];
+  const ms = operation === "worktree add" || operation === "apply" ? LONG_GIT_LIMIT_MS : GIT_LIMIT_MS;
+  const limit = AbortSignal.timeout(ms);
   const parts: string[] = [];
   const output = onOutput ?? ((part: string) => void parts.push(part));
-  const { ok, stderr } = await execute(command, cwd, input, limit, undefined, { ...ONLY_FROM_PATH, ...extra }, { output });
+  const { ok, stderr, code, signal, isCut, isLeft } = await execute(command, cwd, input, limit, undefined, { ...ONLY_FROM_PATH, ...extra }, { output });
+  if (isCut || isLeft || signal !== null) {
+    const reason = limit.aborted ? `timed out after ${ms / 1000}s` : `was interrupted by ${signal ?? "an unknown signal"}`;
+    throw new GitInterrupted(`git ${operation} ${reason}. ${stderr.trim()}`.trim());
+  }
+  if (code === 1 && (operation === "grep" || operation === "check-ignore")) {
+    return "";
+  }
   if (!ok) {
-    throw new Error(stderr.trim());
+    throw new Error(`git ${operation}: ${stderr.trim() || `exit code ${code}`}`);
   }
   return parts.join("").trim();
 }
@@ -783,10 +795,7 @@ const withoutShared = (shared: readonly string[], lines: string) =>
     .join("\n");
 
 const isIgnored = (cwd: string, path: string) =>
-  git(cwd, ["check-ignore", "-q", "--", path]).then(
-    () => true,
-    () => false,
-  );
+  git(cwd, ["check-ignore", "--", path]).then((output) => output !== "");
 
 async function checkShared(job: Job): Promise<void> {
   const share = job.share ?? [];
@@ -1253,6 +1262,9 @@ async function applyPatch(root: string, file: string): Promise<void> {
   try {
     await next;
   } catch (error) {
+    if (error instanceof GitInterrupted) {
+      throw error;
+    }
     throw new Error(`The patch could not be applied to the current files. ${String(error)}`);
   } finally {
     if (applying.get(key) === next) {
@@ -1290,6 +1302,7 @@ export async function settleChange(
 }
 
 async function bringIn(root: string, file: string, nested: readonly string[]): Promise<void> {
+  let keepPatch = false;
   try {
     if (nested.length > 0) {
       throw new Error(`${nestedNote(nested)} Nothing was applied. Send the change back, for example to take out the .git inside, or reject it.`);
@@ -1298,8 +1311,16 @@ async function bringIn(root: string, file: string, nested: readonly string[]): P
       throw new Error("There are no changes to apply.");
     }
     await applyPatch(root, file);
+  } catch (error) {
+    if (error instanceof GitInterrupted) {
+      keepPatch = true;
+      throw new Error(`${error.message} Files may have been partially changed. Patch kept at ${file}`);
+    }
+    throw error;
   } finally {
-    rmSync(file, { force: true });
+    if (!keepPatch) {
+      rmSync(file, { force: true });
+    }
   }
 }
 
@@ -1557,16 +1578,11 @@ function isPointer(path: string): boolean {
 async function pointersIn(copy: string): Promise<string> {
   const search = ["grep", "-l", "-z", "-a", "-F", "--no-color", "--no-recurse-submodules", "-e", LFS_POINTER];
   try {
-    const found = await git(copy, search, OFFLINE).catch((error: unknown) => {
-      if (error instanceof Error && error.message === "") {
-        return "";
-      }
-      throw error;
-    });
+    const found = await git(copy, search, OFFLINE);
     const paths = found.split("\0").filter((path) => path !== "" && isPointer(join(copy, path)));
     return paths.length === 0 ? "" : ` Git LFS files are only pointers in the worktree, so their content cannot be read there: ${shownPaths(paths)}.`;
-  } catch {
-    return " Could not check whether Git LFS files in the worktree are only pointers.";
+  } catch (error) {
+    return ` Could not check whether Git LFS files in the worktree are only pointers. ${String(error)}`;
   }
 }
 
